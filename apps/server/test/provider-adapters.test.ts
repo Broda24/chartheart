@@ -269,6 +269,12 @@ describe("provider adapter registry and fixture contracts", () => {
       ],
     });
 
+    const decodedRss = parseData(adapterFor("rss"), {
+      status: 200,
+      body: `<?xml version="1.0"?><rss version="2.0"><channel><item><title>A &amp;lt;b&amp;gt; &amp; C</title><link>https://www.federalreserve.gov/newsevents/pressreleases/test.htm</link><pubDate>Fri, 18 Dec 2026 19:00:00 GMT</pubDate></item></channel></rss>`,
+    }) as { readonly items: readonly { readonly title: string }[] };
+    expect(decodedRss.items[0]?.title).toBe("A &lt;b&gt; & C");
+
     expect(
       parseData(adapterFor("fear_greed"), {
         status: 200,

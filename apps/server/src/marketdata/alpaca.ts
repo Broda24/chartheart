@@ -4,6 +4,7 @@ import {
   normalizeProviderQuote,
   percentChangeDecimalString,
   subtractDecimalStrings,
+  trimTrailingSlashes,
   type CanonicalBarSnapshot,
   type CanonicalQuote,
   type MarketInstrumentDefinition,
@@ -446,7 +447,7 @@ export async function fetchAlpacaSnapshots(
     return { snapshots: new Map(), missingSymbols: [] };
   }
   const symbols = instruments.map((instrument) => instrument.symbol).join(",");
-  const base = baseUrl.replace(/\/+$/, "");
+  const base = trimTrailingSlashes(baseUrl);
   const body = await requestAlpaca(
     transport,
     {
@@ -482,7 +483,7 @@ export async function fetchAlpacaBars(
     fetchedAtMs,
   } = options;
   const timeframeToken = timeframe === "1d" ? "1Day" : "1Hour";
-  const base = baseUrl.replace(/\/+$/, "");
+  const base = trimTrailingSlashes(baseUrl);
   const body = await requestAlpaca(
     transport,
     {

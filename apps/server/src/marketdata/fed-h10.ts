@@ -2,6 +2,7 @@ import {
   createSnapshotIdentity,
   isSignedDecimalString,
   normalizeDecimalString,
+  trimTrailingSlashes,
 } from "@chartheart/shared";
 import { parseCsvRows } from "./csv.js";
 import {
@@ -40,7 +41,7 @@ function parseRecordDateMs(value: string): number | null {
 }
 
 export function buildFedH10Url(baseUrl: string): string {
-  const trimmed = baseUrl.replace(/\/+$/, "");
+  const trimmed = trimTrailingSlashes(baseUrl);
   return `${trimmed}/datadownload/Output.aspx?rel=H10&filetype=csv&label=include&layout=seriescolumn&lastobs=5`;
 }
 

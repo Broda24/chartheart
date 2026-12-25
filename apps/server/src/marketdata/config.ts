@@ -1,5 +1,6 @@
 import {
   DEFAULT_COINBASE_BASE_URL,
+  trimTrailingSlashes,
   type MarketSurfaceError,
   type MarketSurfaceErrorCode,
 } from "@chartheart/shared";
@@ -53,7 +54,7 @@ function normalizeEndpointUrl(
       `${envName} must be a valid http:// or https:// URL without credentials, query or fragment`,
     );
   }
-  const path = url.pathname.replace(/\/+$/, "");
+  const path = trimTrailingSlashes(url.pathname);
   return `${url.origin}${path}`;
 }
 

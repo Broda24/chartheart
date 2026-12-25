@@ -2,6 +2,7 @@ import {
   createSnapshotIdentity,
   isSignedDecimalString,
   normalizeDecimalString,
+  trimTrailingSlashes,
 } from "@chartheart/shared";
 import { parseCsvRows } from "./csv.js";
 import {
@@ -42,7 +43,7 @@ function isTenYearHeader(cell: string): boolean {
 }
 
 export function buildTreasuryYieldUrl(baseUrl: string, year: number): string {
-  const trimmed = baseUrl.replace(/\/+$/, "");
+  const trimmed = trimTrailingSlashes(baseUrl);
   const yearToken = String(year);
   return `${trimmed}/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/${yearToken}/all?type=daily_treasury_yield_curve&field_tdr_date_value=${yearToken}&page&_format=csv`;
 }

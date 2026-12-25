@@ -20,14 +20,36 @@ export interface RssProbeData {
   readonly items: readonly RssNewsItem[];
 }
 
+const XML_ENTITIES: Readonly<Record<string, string>> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  "#39": "'",
+  apos: "'",
+};
+
 function decodeXmlEntities(value: string): string {
-  return value
-    .replaceAll("&amp;", "&")
-    .replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">")
-    .replaceAll("&quot;", '"')
-    .replaceAll("&#39;", "'")
-    .replaceAll("&apos;", "'");
+  let result = "";
+  let index = 0;
+  while (index < value.length) {
+    const amp = value.indexOf("&", index);
+    if (amp === -1) {
+      result += value.slice(index);
+      break;
+    }
+    result += value.slice(index, amp);
+    const semicolon = value.indexOf(";", amp + 1);
+    if (semicolon === -1) {
+      result += value.slice(amp);
+      break;
+    }
+    const entity = value.slice(amp + 1, semicolon);
+    const replacement = XML_ENTITIES[entity];
+    result += replacement ?? value.slice(amp, semicolon + 1);
+    index = semicolon + 1;
+  }
+  return result;
 }
 
 function cleanText(value: string): string {

@@ -2,6 +2,7 @@ import {
   macroObservedValueSchema,
   macroReleaseItemSchema,
   normalizeDecimalString,
+  trimTrailingSlashes,
   type MacroObservedValue,
   type MacroReleaseItem,
 } from "@chartheart/shared";
@@ -462,7 +463,7 @@ async function fetchBea(
 async function fetchRss(
   context: MacroSourcesContext,
 ): Promise<MacroSourceFetchResult> {
-  const base = context.endpoints.rssBaseUrl.replace(/\/+$/, "");
+  const base = trimTrailingSlashes(context.endpoints.rssBaseUrl);
   const url =
     context.endpoints.rssBaseUrl === "https://www.federalreserve.gov"
       ? OFFICIAL_RSS_FEED_URL
@@ -505,7 +506,7 @@ async function fetchRss(
 async function fetchFearGreed(
   context: MacroSourcesContext,
 ): Promise<MacroSourceFetchResult> {
-  const base = context.endpoints.fearGreedBaseUrl.replace(/\/+$/, "");
+  const base = trimTrailingSlashes(context.endpoints.fearGreedBaseUrl);
   const response = await requestSource(context, {
     url: `${base}/fng/?limit=1&format=json`,
     method: "GET",

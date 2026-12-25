@@ -1,6 +1,7 @@
 import {
   isValidPositiveDecimalString,
   normalizeDecimalString,
+  trimTrailingSlashes,
 } from "@chartheart/shared";
 import { parseCsvLine } from "./csv.js";
 import {
@@ -18,7 +19,7 @@ export const FED_H10_BROAD_DOLLAR_SERIES_ID = "DTWEXBGS";
 export function buildFedH10CsvUrl(
   baseUrl: string = FED_H10_BASE_URL,
 ): string {
-  return `${baseUrl.replace(/\/+$/, "")}/datadownload/Output.aspx?rel=H10&filetype=csv&label=include&layout=seriescolumn&lastobs=5`;
+  return `${trimTrailingSlashes(baseUrl)}/datadownload/Output.aspx?rel=H10&filetype=csv&label=include&layout=seriescolumn&lastobs=5`;
 }
 
 export interface FedH10BroadDollarObservation {

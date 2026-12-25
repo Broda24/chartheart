@@ -2,6 +2,7 @@ import {
   isValidPositiveDecimalString,
   normalizeDecimalString,
   subtractDecimalStrings,
+  trimTrailingSlashes,
 } from "@chartheart/shared";
 import { parseCsvLine } from "./csv.js";
 import {
@@ -23,7 +24,7 @@ export function buildTreasuryYieldCurveUrl(
   if (!Number.isInteger(year) || year < 1990 || year > 2100) {
     throw new RangeError("Treasury yield curve year is out of range");
   }
-  const origin = baseUrl.replace(/\/+$/, "");
+  const origin = trimTrailingSlashes(baseUrl);
   const params = new URLSearchParams({
     type: "daily_treasury_yield_curve",
     field_tdr_date_value: String(year),

@@ -1,6 +1,7 @@
 import {
   isSignedDecimalString,
   normalizeDecimalString,
+  trimTrailingSlashes,
 } from "@chartheart/shared";
 import {
   failureResult,
@@ -19,7 +20,7 @@ export function buildBeaGdpRequest(input: {
   readonly year: number;
   readonly baseUrl?: string;
 }): string {
-  const base = (input.baseUrl ?? BEA_BASE_URL).replace(/\/+$/, "");
+  const base = trimTrailingSlashes(input.baseUrl ?? BEA_BASE_URL);
   const params = new URLSearchParams({
     method: "GetData",
     datasetname: "NIPA",

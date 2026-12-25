@@ -1,6 +1,7 @@
 import {
   isSignedDecimalString,
   normalizeDecimalString,
+  trimTrailingSlashes,
 } from "@chartheart/shared";
 import {
   failureResult,
@@ -38,7 +39,7 @@ export function buildBlsPublicApiRequest(input: {
   readonly body: string;
 } {
   const hasKey = input.apiKey !== undefined && input.apiKey.length > 0;
-  const base = (input.baseUrl ?? BLS_BASE_URL).replace(/\/+$/, "");
+  const base = trimTrailingSlashes(input.baseUrl ?? BLS_BASE_URL);
   const payload: BlsPublicApiRequest = {
     seriesid: input.seriesIds,
     startyear: String(input.startYear),

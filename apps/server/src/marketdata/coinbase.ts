@@ -1,5 +1,6 @@
 import {
   normalizeProviderBars,
+  trimTrailingSlashes,
   type CanonicalBarSnapshot,
   type MarketInstrumentDefinition,
 } from "@chartheart/shared";
@@ -34,7 +35,7 @@ export function buildCoinbaseCandlesUrl(
   baseUrl: string,
   symbol: string,
 ): string {
-  const trimmed = baseUrl.replace(/\/+$/, "");
+  const trimmed = trimTrailingSlashes(baseUrl);
   return `${trimmed}/products/${encodeURIComponent(symbol)}/candles?granularity=${String(COINBASE_CANDLE_GRANULARITY_SECONDS)}`;
 }
 

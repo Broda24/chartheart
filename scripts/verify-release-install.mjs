@@ -14,12 +14,19 @@ import { existsSync, readFileSync } from "node:fs";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
+function trimTrailingSlashes(value) {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 0x2f) {
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const composeFile = fileURLToPath(new URL("../compose.release.yaml", import.meta.url));
 const projectName = process.env.RELEASE_VERIFY_PROJECT ?? "chartheart-release-verify";
-const baseUrl = (process.env.RELEASE_VERIFY_BASE_URL ?? "http://127.0.0.1:3000").replace(
-  /\/+$/,
-  "",
+const baseUrl = trimTrailingSlashes(
+  process.env.RELEASE_VERIFY_BASE_URL ?? "http://127.0.0.1:3000",
 );
 const setupToken = process.env.CHARTHEART_SETUP_TOKEN;
 const adminPassword = process.env.RELEASE_VERIFY_ADMIN_PASSWORD;

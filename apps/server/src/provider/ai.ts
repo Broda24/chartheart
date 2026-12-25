@@ -1,3 +1,4 @@
+import { trimTrailingSlashes } from "@chartheart/shared";
 import {
   failureResult,
   httpFailureForResponse,
@@ -80,7 +81,7 @@ export const openAiCompatibleAdapter: ProviderAdapter<AiProbeData> = {
     }
     return {
       request: {
-        url: `${input.baseUrl.replace(/\/+$/, "")}/models`,
+        url: `${trimTrailingSlashes(input.baseUrl)}/models`,
         method: "GET",
         headers: {
           accept: "application/json",

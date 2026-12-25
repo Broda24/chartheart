@@ -1,3 +1,4 @@
+import { trimTrailingSlashes } from "@chartheart/shared";
 import {
   httpFailureForResponse,
   invalidResponseResult,
@@ -14,7 +15,7 @@ export const DERIBIT_DVOL_PATH = "/api/v2/public/get_volatility_index_data";
 export function buildDeribitFundingUrl(
   baseUrl: string = DERIBIT_BASE_URL,
 ): string {
-  return `${baseUrl.replace(/\/+$/, "")}/api/v2/public/ticker?instrument_name=BTC-PERPETUAL`;
+  return `${trimTrailingSlashes(baseUrl)}/api/v2/public/ticker?instrument_name=BTC-PERPETUAL`;
 }
 
 function parseFiniteNumber(value: unknown): number | null {
@@ -123,7 +124,7 @@ export function buildDeribitDvolRequest(input: {
     end_timestamp: String(input.endTimestampMs),
     resolution: "3600",
   });
-  const base = (input.baseUrl ?? DERIBIT_BASE_URL).replace(/\/+$/, "");
+  const base = trimTrailingSlashes(input.baseUrl ?? DERIBIT_BASE_URL);
   return `${base}${DERIBIT_DVOL_PATH}?${params.toString()}`;
 }
 
