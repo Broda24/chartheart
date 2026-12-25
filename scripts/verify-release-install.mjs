@@ -337,6 +337,32 @@ async function main() {
   if (!["live", "stale", "empty", "error"].includes(quote.status)) {
     fail(`release Market Pulse endpoint returned unexpected status ${String(quote.status)}`);
   }
+  const newsCalendarUnauth = await fetchText(`${baseUrl}/api/news/calendar`);
+  if (newsCalendarUnauth.status !== 401) {
+    fail("release news calendar endpoint is accessible without a session");
+  }
+  const newsCalendarResponse = await fetchText(`${baseUrl}/api/news/calendar`, {
+    headers: { cookie: loginCookie },
+  });
+  if (newsCalendarResponse.status !== 200) {
+    fail(
+      `release news calendar endpoint failed with status ${newsCalendarResponse.status}`,
+    );
+  }
+  const newsCalendar = parseJson(
+    newsCalendarResponse.body,
+    "release news calendar",
+  );
+  if (
+    !Array.isArray(newsCalendar.news) ||
+    !Array.isArray(newsCalendar.releases) ||
+    !Array.isArray(newsCalendar.sources) ||
+    !Array.isArray(newsCalendar.gaps) ||
+    typeof newsCalendar.snapshotId !== "string" ||
+    !/^sha256:[0-9a-f]{64}$/.test(newsCalendar.snapshotId)
+  ) {
+    fail("release news calendar endpoint returned an invalid snapshot shape");
+  }
 
   const migrated = parseJson(
     composeOut(["exec", "-T", "app", "node", "packages/db/dist/cli.js", "migrate"]),
@@ -402,7 +428,7 @@ async function main() {
 
   const marker = randomBytes(8).toString("hex");
   process.stdout.write(
-    `release-install: PASS (${expectedImageValue}; health, SPA, setup/login, vault, Market Pulse, DB migrations, queue/worker, caps, secret isolation; marker=${marker})\n`,
+    `release-install: PASS (${expectedImageValue}; health, SPA, setup/login, vault, Market Pulse, news calendar, DB migrations, queue/worker, caps, secret isolation; marker=${marker})\n`,
   );
 }
 

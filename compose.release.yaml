@@ -6,7 +6,7 @@
 #
 #   CHARTHEART_IMAGE=ghcr.io/broda24/chartheart@sha256:<digest>
 #
-# The default tag tracks the v0.1.0 release; `latest` is only a moving pointer
+# The default tag tracks the v0.2.0 release; `latest` is only a moving pointer
 # for stable releases and must not be used for reproducible rollbacks.
 name: chartheart
 
@@ -35,7 +35,7 @@ services:
     stop_grace_period: 15s
 
   app:
-    image: ${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.1.0}
+    image: ${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.2.0}
     restart: unless-stopped
     command: ["node", "apps/server/dist/main.js"]
     environment:
@@ -90,7 +90,7 @@ services:
     stop_grace_period: 10s
 
   worker:
-    image: ${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.1.0}
+    image: ${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.2.0}
     restart: unless-stopped
     command: ["node", "apps/worker/dist/main.js"]
     environment:

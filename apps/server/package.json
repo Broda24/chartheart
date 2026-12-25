@@ -1,9 +1,9 @@
 {
   "name": "@chartheart/server",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Chartheart API server placeholder",
+  "description": "Chartheart Fastify API server: auth, vault, settings, market data, macro and news calendar",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

@@ -1210,6 +1210,71 @@ async function main(providerFixture) {
     fail("macro regime endpoint was accessible without a session");
   }
 
+  step("checking official news and macro-release calendar against the fixture");
+  const calendarUnauth = await fetchText(`${baseUrl}/api/news/calendar`);
+  if (calendarUnauth.status !== 401) {
+    fail("news calendar endpoint was accessible without a session");
+  }
+  const calendarResponse = await fetchText(`${baseUrl}/api/news/calendar`, {
+    headers: { cookie: activeCookie },
+  });
+  if (calendarResponse.status !== 200) {
+    fail(`news calendar snapshot failed with status ${calendarResponse.status}`);
+  }
+  const calendar = parseJson(calendarResponse.body, "news calendar snapshot");
+  const calendarNews = calendar.news?.[0];
+  const calendarReleases = Object.fromEntries(
+    Array.isArray(calendar.releases)
+      ? calendar.releases.map((release) => [release.id, release])
+      : [],
+  );
+  const calendarSources = Object.fromEntries(
+    Array.isArray(calendar.sources)
+      ? calendar.sources.map((source) => [source.id, source])
+      : [],
+  );
+  if (
+    !Array.isArray(calendar.news) ||
+    calendar.news.length !== 1 ||
+    calendarNews?.title !==
+      "Federal Reserve issues FOMC statement & projections" ||
+    calendarNews?.link !==
+      "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261218a.htm" ||
+    calendarNews?.sourceId !== "fed_rss" ||
+    calendarNews?.sourceLabel !== "Federal Reserve RSS" ||
+    Number.isNaN(Date.parse(calendarNews?.publishedAt ?? "")) ||
+    Number.isNaN(Date.parse(calendarNews?.fetchedAt ?? ""))
+  ) {
+    fail("news calendar did not match the validated official RSS fixture");
+  }
+  if (
+    calendarReleases.treasury_10y?.rawValue !== "4.18" ||
+    calendarReleases.fed_h10_broad_dollar?.rawValue !== "103.11" ||
+    calendarReleases.bls_cpi?.rawValue !== "324.054" ||
+    calendarReleases.bls_cpi?.keyState !== "optional_key_missing" ||
+    calendarReleases.bls_unemployment?.rawValue !== "4.2" ||
+    calendarReleases.bea_gdp?.status !== "gap" ||
+    calendarReleases.bea_gdp?.rawValue !== null ||
+    calendarReleases.bea_gdp?.keyState !== "key_missing"
+  ) {
+    fail("news calendar release values or BLS/BEA placeholders did not match the fixture");
+  }
+  if (
+    calendarSources.bls?.keyState !== "optional_key_missing" ||
+    !String(calendarSources.bls?.placeholder ?? "").includes(
+      "BLS optional API key is not configured",
+    ) ||
+    calendarSources.bea?.status !== "key_missing" ||
+    !String(calendarSources.bea?.placeholder ?? "").includes(
+      "BEA API UserID is not configured",
+    ) ||
+    !Array.isArray(calendar.gaps) ||
+    !calendar.gaps.some((gap) => gap.sourceId === "bls") ||
+    !calendar.gaps.some((gap) => gap.sourceId === "bea")
+  ) {
+    fail("news calendar did not expose explicit BLS/BEA key-missing placeholders and gaps");
+  }
+
   step(
     "checking market snapshot tiles, persisted watchlist, top movers and audit trail",
   );

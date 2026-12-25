@@ -4,6 +4,7 @@ import {
   macroReleaseItemSchema,
   type Logger,
   type MacroRegimeSnapshot,
+  type NewsCalendarSnapshot,
 } from "@chartheart/shared";
 import type { MacroCacheStore } from "@chartheart/db";
 import {
@@ -13,6 +14,9 @@ import {
 import {
   assembleMacroRegimeSnapshot,
 } from "./assemble.js";
+import {
+  assembleNewsCalendarSnapshot,
+} from "./news-calendar.js";
 import {
   DEFAULT_MACRO_REFRESH_MS,
   type MacroEndpoints,
@@ -78,6 +82,7 @@ export class MacroRegimeService {
   readonly #refreshMs: number;
   readonly #loadSecrets: () => Promise<MacroSecretResolution>;
   #snapshot: MacroRegimeSnapshot | null = null;
+  #calendar: NewsCalendarSnapshot | null = null;
   #snapshotAtMs: number | null = null;
   #inFlight: Promise<MacroRegimeSnapshot> | null = null;
   #timer: NodeJS.Timeout | null = null;
@@ -359,8 +364,25 @@ export class MacroRegimeService {
       secrets,
       now: completedAt,
     });
+    const calendar = assembleNewsCalendarSnapshot({
+      sources: outcomes,
+      secrets,
+      now: completedAt,
+    });
     this.#snapshot = snapshot;
+    this.#calendar = calendar;
     this.#snapshotAtMs = completedAt.getTime();
+    this.#logger.info(
+      {
+        service: "app",
+        event: "news.calendar.computed",
+        newsCount: calendar.news.length,
+        releaseCount: calendar.releases.length,
+        gaps: calendar.gaps.length,
+        snapshotId: calendar.snapshotId,
+      },
+      "news and macro release calendar snapshot computed",
+    );
     this.#logger.info(
       {
         service: "app",
@@ -393,6 +415,24 @@ export class MacroRegimeService {
       return this.#snapshot;
     }
     return this.refresh();
+  }
+
+  async getNewsCalendar(): Promise<NewsCalendarSnapshot> {
+    const nowMs = this.#clock().getTime();
+    if (
+      this.#calendar !== null &&
+      this.#snapshotAtMs !== null &&
+      Number.isFinite(nowMs) &&
+      nowMs >= this.#snapshotAtMs &&
+      nowMs - this.#snapshotAtMs < this.#refreshMs
+    ) {
+      return this.#calendar;
+    }
+    await this.refresh();
+    if (this.#calendar === null) {
+      throw new Error("News calendar snapshot is unavailable after refresh");
+    }
+    return this.#calendar;
   }
 }
 

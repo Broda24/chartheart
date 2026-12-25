@@ -393,6 +393,7 @@ describe("container build and CI smoke guards", () => {
     expect(e2e?.env?.CHARTHEART_MACRO_FIXTURE_PORT).toBe("18081");
     expect(e2e?.env?.E2E_COINBASE_FIXTURE_URL).toBe("http://127.0.0.1:18080");
     expect(e2e?.env?.E2E_MACRO_FIXTURE_URL).toBe("http://127.0.0.1:18081");
+    expect(String(e2e?.env?.E2E_STARTPAGE_BUDGET_MS)).toBe("2500");
     expect(existsSync(join(repoRoot, "e2e", "auth.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "settings.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "market-pulse.spec.ts"))).toBe(true);
@@ -400,6 +401,8 @@ describe("container build and CI smoke guards", () => {
     expect(
       existsSync(join(repoRoot, "e2e", "market-snapshot-watchlist.spec.ts")),
     ).toBe(true);
+    expect(existsSync(join(repoRoot, "e2e", "news-calendar.spec.ts"))).toBe(true);
+    expect(existsSync(join(repoRoot, "e2e", "performance.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "playwright.config.ts"))).toBe(true);
   });
 });

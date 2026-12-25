@@ -3,6 +3,10 @@ import {
   type MarketQuoteSnapshot,
 } from "./market";
 import { parseMacroRegimeSnapshot, type MacroRegimeSnapshot } from "./macro";
+import {
+  parseNewsCalendarSnapshot,
+  type NewsCalendarSnapshot,
+} from "./news-calendar";
 
 export interface AdminIdentity {
   readonly email: string;
@@ -672,6 +676,19 @@ export async function fetchMacroRegime(): Promise<MacroRegimeSnapshot> {
       0,
       "invalid_response",
       "The Chartheart API returned an unexpected macro regime snapshot.",
+    );
+  }
+  return snapshot;
+}
+
+export async function fetchNewsCalendar(): Promise<NewsCalendarSnapshot> {
+  const body = await requestJson("/api/news/calendar", { method: "GET" });
+  const snapshot = parseNewsCalendarSnapshot(body);
+  if (snapshot === null) {
+    throw new ApiError(
+      0,
+      "invalid_response",
+      "The Chartheart API returned an unexpected news and release calendar response.",
     );
   }
   return snapshot;
