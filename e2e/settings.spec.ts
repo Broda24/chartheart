@@ -83,12 +83,15 @@ async function loginThroughUi(page: Page): Promise<void> {
   await page.goto("/");
   const setupHeading = page.getByRole("heading", {
     name: "Create the Admin account",
+    exact: true,
   });
   const loginHeading = page.getByRole("heading", {
     name: "Sign in to Chartheart",
+    exact: true,
   });
   const workspaceHeading = page.getByRole("heading", {
     name: "Chartheart workspace",
+    exact: true,
   });
 
   // Wait for the SPA to resolve its initial session request and redirect to
@@ -100,37 +103,25 @@ async function loginThroughUi(page: Page): Promise<void> {
     if (token === undefined || token.length === 0) {
       throw new Error("E2E_SETUP_TOKEN is required to initialize the stack");
     }
-    await page.getByLabel("Setup token").fill(token);
-    await page.getByLabel("Admin email").fill(ADMIN_EMAIL);
+    await page.getByLabel("Setup token", { exact: true }).fill(token);
+    await page.getByLabel("Admin email", { exact: true }).fill(ADMIN_EMAIL);
     await page.getByLabel("Password", { exact: true }).fill(ADMIN_PASSWORD);
-    await page.getByRole("button", { name: "Create Admin" }).click();
+    await page.getByRole("button", { name: "Create Admin", exact: true }).click();
     await expect(loginHeading).toBeVisible();
     await expect(page).toHaveURL(/\/login$/);
   }
 
   if (await loginHeading.isVisible()) {
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
-      await page.getByLabel("Email").fill(ADMIN_EMAIL);
-      await page.getByLabel("Password").fill(ADMIN_PASSWORD);
-      const responsePromise = page.waitForResponse(
-        (response) =>
-          response.url().endsWith("/api/auth/login") &&
-          response.request().method() === "POST",
-      );
-      await page.getByRole("button", { name: "Sign in" }).click();
-      const response = await responsePromise;
-      if (response.status() === 200) {
-        break;
-      }
-      if (response.status() === 429 && attempt < 3) {
-        const retryAfterSeconds = Number(
-          response.headers()["retry-after"] ?? "1",
-        );
-        await page.waitForTimeout(
-          (Math.max(1, Math.min(retryAfterSeconds, 120)) + 1) * 1_000,
-        );
-        continue;
-      }
+    await page.getByLabel("Email", { exact: true }).fill(ADMIN_EMAIL);
+    await page.getByLabel("Password", { exact: true }).fill(ADMIN_PASSWORD);
+    const responsePromise = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/api/auth/login") &&
+        response.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    const response = await responsePromise;
+    if (response.status() !== 200) {
       throw new Error(`E2E login failed with HTTP ${response.status()}`);
     }
   }
@@ -139,16 +130,20 @@ async function loginThroughUi(page: Page): Promise<void> {
 }
 
 async function openSettings(page: Page): Promise<void> {
-  await page.getByRole("link", { name: "Settings" }).click();
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
   await expect(page).toHaveURL(/\/settings$/);
   await expect(
-    page.getByRole("heading", { name: "Provider settings" }),
+    page.getByRole("heading", { name: "Provider settings", exact: true }),
   ).toBeVisible();
 }
+
+const E2E_RESET_SQL =
+  "TRUNCATE sessions, admin_users, login_throttles, vault_secrets, provider_configs, audit_events CASCADE";
 
 test.describe.configure({ mode: "serial" });
 
 test.beforeAll(async () => {
+  psql(E2E_RESET_SQL);
   fixtureServer = createServer((request, response) => {
     if (
       request.method !== "GET" ||
@@ -205,16 +200,23 @@ test.beforeAll(async () => {
   providerFixtureBaseUrl = `http://${gateway}:${address.port}/v1`;
 });
 
+test.beforeEach(() => {
+  psql("DELETE FROM login_throttles");
+});
+
 test.afterAll(async () => {
-  if (fixtureServer === undefined) {
-    return;
+  try {
+    psql(E2E_RESET_SQL);
+  } finally {
+    if (fixtureServer !== undefined) {
+      const server = fixtureServer;
+      fixtureServer = undefined;
+      server.closeAllConnections();
+      await new Promise<void>((resolveClose) => {
+        server.close(() => resolveClose());
+      });
+    }
   }
-  const server = fixtureServer;
-  fixtureServer = undefined;
-  server.closeAllConnections();
-  await new Promise<void>((resolveClose) => {
-    server.close(() => resolveClose());
-  });
 });
 
 test("Admin saves, stores, tests, replaces and deletes provider credentials without secret leaks", async ({
@@ -229,33 +231,61 @@ test("Admin saves, stores, tests, replaces and deletes provider credentials with
   await loginThroughUi(page);
   await openSettings(page);
 
-  await expect(page.getByText("Secret Vault ready")).toBeVisible();
-  await expect(page.getByText("Active key version")).toBeVisible();
+  const vaultReady = page
+    .getByRole("status")
+    .filter({ hasText: "Secret Vault ready" });
+  await expect(vaultReady).toBeVisible();
+  await expect(vaultReady).toContainText(/Active key version \d+/);
   const coinbaseCard = page.locator('[data-provider="coinbase"]');
-  await expect(coinbaseCard.getByText("Keyless public")).toBeVisible();
-  await expect(coinbaseCard.getByText("No API key or secret is required")).toBeVisible();
+  await expect(
+    coinbaseCard.getByText("Keyless public", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    coinbaseCard.getByText("No API key or secret is required for this provider.", {
+      exact: true,
+    }),
+  ).toBeVisible();
   await expect(
     coinbaseCard
-      .getByText("Coinbase quote and candle adapters arrive")
+      .getByText("Coinbase quote and candle adapters arrive in Ticket 27.", {
+        exact: true,
+      })
       .first(),
   ).toBeVisible();
   const alpacaCard = page.locator('[data-provider="alpaca"]');
-  await expect(alpacaCard.getByText("Missing credentials")).toBeVisible();
-  await expect(alpacaCard.getByText("Alpaca API key ID and API secret are not configured")).toBeVisible();
+  await expect(
+    alpacaCard.getByText("Missing credentials", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    alpacaCard.getByText(
+      "Alpaca API key ID and API secret are not configured.",
+      { exact: true },
+    ),
+  ).toBeVisible();
   const card = page.locator('[data-provider="openai_compatible"]');
-  await expect(card.getByText("Missing credentials")).toBeVisible();
-  await expect(card.getByText("OpenAI-compatible API key is not configured")).toBeVisible();
+  await expect(
+    card.getByText("Missing credentials", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    card.getByText("OpenAI-compatible API key is not configured.", {
+      exact: true,
+    }),
+  ).toBeVisible();
 
   await card
-    .getByLabel("OpenAI-compatible Base URL")
+    .getByLabel("OpenAI-compatible Base URL", { exact: true })
     .fill(providerFixtureBaseUrl);
-  await card.getByLabel("OpenAI-compatible API key").fill(secretOne);
+  await card
+    .getByLabel("OpenAI-compatible API key", { exact: true })
+    .fill(secretOne);
   const saveResponsePromise = page.waitForResponse(
     (response) =>
       response.url().endsWith("/api/settings/providers/openai_compatible/credentials") &&
       response.request().method() === "PUT",
   );
-  await card.getByRole("button", { name: "Save credentials" }).click();
+  await card
+    .getByRole("button", { name: "Save credentials", exact: true })
+    .click();
   const saveResponse = await saveResponsePromise;
   expect(saveResponse.status()).toBe(200);
   const saveBody = await saveResponse.text();
@@ -263,11 +293,15 @@ test("Admin saves, stores, tests, replaces and deletes provider credentials with
   for (const secret of allSecrets) {
     expect(saveBody.includes(secret)).toBe(false);
   }
-  await expect(card.getByText("Configured")).toBeVisible();
   await expect(
-    page.getByText("OpenAI-compatible credentials saved."),
+    card.getByText("Configured", { exact: true }),
   ).toBeVisible();
-  await expect(card.getByLabel("OpenAI-compatible API key")).toHaveValue("");
+  await expect(
+    page.getByText("OpenAI-compatible credentials saved.", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    card.getByLabel("OpenAI-compatible API key", { exact: true }),
+  ).toHaveValue("");
   expect((await page.content()).includes(secretOne)).toBe(false);
 
   const storedRows = JSON.parse(
@@ -295,14 +329,18 @@ test("Admin saves, stores, tests, replaces and deletes provider credentials with
       response.url().endsWith("/api/settings/providers/openai_compatible/test") &&
       response.request().method() === "POST",
   );
-  await card.getByRole("button", { name: "Test connection" }).click();
+  await card
+    .getByRole("button", { name: "Test connection", exact: true })
+    .click();
   const testResponse = await testResponsePromise;
   expect(testResponse.status()).toBe(200);
   const testBody = await testResponse.text();
   expect(testBody).toContain('"outcome":"success"');
   expect(testBody.includes(secretOne)).toBe(false);
   await expect(
-    page.getByText("OpenAI-compatible connection test succeeded."),
+    page.getByText("OpenAI-compatible connection test succeeded.", {
+      exact: true,
+    }),
   ).toBeVisible();
   expect(fixtureTokens.at(-1) === secretOne).toBe(true);
 
@@ -313,13 +351,17 @@ test("Admin saves, stores, tests, replaces and deletes provider credentials with
   const settingsText = await settingsResponse.text();
   expect(settingsText.includes(secretOne)).toBe(false);
 
-  await card.getByLabel("OpenAI-compatible API key").fill(secretTwo);
+  await card
+    .getByLabel("OpenAI-compatible API key", { exact: true })
+    .fill(secretTwo);
   const replaceResponsePromise = page.waitForResponse(
     (response) =>
       response.url().endsWith("/api/settings/providers/openai_compatible/credentials") &&
       response.request().method() === "PUT",
   );
-  await card.getByRole("button", { name: "Replace credentials" }).click();
+  await card
+    .getByRole("button", { name: "Replace credentials", exact: true })
+    .click();
   const replaceResponse = await replaceResponsePromise;
   expect(replaceResponse.status()).toBe(200);
   const replaceBody = await replaceResponse.text();
@@ -328,9 +370,11 @@ test("Admin saves, stores, tests, replaces and deletes provider credentials with
     expect(replaceBody.includes(secret)).toBe(false);
   }
   await expect(
-    page.getByText("OpenAI-compatible credentials replaced."),
+    page.getByText("OpenAI-compatible credentials replaced.", { exact: true }),
   ).toBeVisible();
-  await expect(card.getByLabel("OpenAI-compatible API key")).toHaveValue("");
+  await expect(
+    card.getByLabel("OpenAI-compatible API key", { exact: true }),
+  ).toHaveValue("");
   expect((await page.content()).includes(secretTwo)).toBe(false);
 
   const replacedRows = JSON.parse(
@@ -352,26 +396,34 @@ test("Admin saves, stores, tests, replaces and deletes provider credentials with
       response.url().endsWith("/api/settings/providers/openai_compatible/test") &&
       response.request().method() === "POST",
   );
-  await card.getByRole("button", { name: "Test connection" }).click();
+  await card
+    .getByRole("button", { name: "Test connection", exact: true })
+    .click();
   const retestResponse = await retestResponsePromise;
   expect(retestResponse.status()).toBe(200);
   expect(await retestResponse.text()).toContain('"outcome":"success"');
   expect(fixtureTokens.at(-1) === secretTwo).toBe(true);
 
-  await card.getByLabel("OpenAI-compatible API key").fill(invalidSecret);
+  await card
+    .getByLabel("OpenAI-compatible API key", { exact: true })
+    .fill(invalidSecret);
   const invalidReplacePromise = page.waitForResponse(
     (response) =>
       response.url().endsWith("/api/settings/providers/openai_compatible/credentials") &&
       response.request().method() === "PUT",
   );
-  await card.getByRole("button", { name: "Replace credentials" }).click();
+  await card
+    .getByRole("button", { name: "Replace credentials", exact: true })
+    .click();
   expect((await invalidReplacePromise).status()).toBe(200);
   const invalidTestPromise = page.waitForResponse(
     (response) =>
       response.url().endsWith("/api/settings/providers/openai_compatible/test") &&
       response.request().method() === "POST",
   );
-  await card.getByRole("button", { name: "Test connection" }).click();
+  await card
+    .getByRole("button", { name: "Test connection", exact: true })
+    .click();
   const invalidTestResponse = await invalidTestPromise;
   expect(invalidTestResponse.status()).toBe(200);
   const invalidTestText = await invalidTestResponse.text();
@@ -379,35 +431,48 @@ test("Admin saves, stores, tests, replaces and deletes provider credentials with
   expect(invalidTestText).toContain('"reason":"invalid_credentials"');
   expect(invalidTestText.includes(invalidSecret)).toBe(false);
   await expect(
-    page.getByRole("alert").filter({ hasText: "connection test failed" }),
+    page.getByRole("alert").filter({ hasText: /connection test failed/ }),
   ).toBeVisible();
-  await expect(card.getByText("Last connection test failed").first()).toBeVisible();
+  await expect(
+    card.getByText(
+      /Last connection test failed: the provider rejected the credentials/,
+    ),
+  ).toBeVisible();
   await expect(
     card.getByText(
       "Last connection test failed: The provider rejected the credentials.",
+      { exact: true },
     ),
   ).toBeVisible();
   expect(fixtureTokens.at(-1) === invalidSecret).toBe(true);
 
-  await card.getByLabel("OpenAI-compatible API key").fill(secretTwo);
+  await card
+    .getByLabel("OpenAI-compatible API key", { exact: true })
+    .fill(secretTwo);
   const restoreResponsePromise = page.waitForResponse(
     (response) =>
       response.url().endsWith("/api/settings/providers/openai_compatible/credentials") &&
       response.request().method() === "PUT",
   );
-  await card.getByRole("button", { name: "Replace credentials" }).click();
+  await card
+    .getByRole("button", { name: "Replace credentials", exact: true })
+    .click();
   expect((await restoreResponsePromise).status()).toBe(200);
   await expect(
-    page.getByText("OpenAI-compatible credentials replaced."),
+    page.getByText("OpenAI-compatible credentials replaced.", { exact: true }),
   ).toBeVisible();
-  await expect(card.getByText("Configured")).toBeVisible();
+  await expect(
+    card.getByText("Configured", { exact: true }),
+  ).toBeVisible();
 
   const deleteResponsePromise = page.waitForResponse(
     (response) =>
       response.url().endsWith("/api/settings/providers/openai_compatible/credentials") &&
       response.request().method() === "DELETE",
   );
-  await card.getByRole("button", { name: "Delete credentials" }).click();
+  await card
+    .getByRole("button", { name: "Delete credentials", exact: true })
+    .click();
   const deleteResponse = await deleteResponsePromise;
   expect(deleteResponse.status()).toBe(200);
   const deleteBody = await deleteResponse.text();
@@ -415,9 +480,15 @@ test("Admin saves, stores, tests, replaces and deletes provider credentials with
   for (const secret of allSecrets) {
     expect(deleteBody.includes(secret)).toBe(false);
   }
-  await expect(card.getByText("Missing credentials")).toBeVisible();
-  await expect(card.getByRole("button", { name: "Delete credentials" })).toHaveCount(0);
-  await expect(card.getByRole("button", { name: "Test connection" })).toBeDisabled();
+  await expect(
+    card.getByText("Missing credentials", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    card.getByRole("button", { name: "Delete credentials", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    card.getByRole("button", { name: "Test connection", exact: true }),
+  ).toBeDisabled();
   expect(Number(psql("SELECT count(*) FROM vault_secrets"))).toBe(0);
   expect(psql("SELECT count(*) FROM provider_configs WHERE provider = 'openai_compatible'")).toBe("1");
 
@@ -480,19 +551,30 @@ test("locked vault shows a clear Admin message and blocks provider operations", 
     await loginThroughUi(page);
     await openSettings(page);
 
-    await expect(
-      page.getByRole("alert").filter({ hasText: "Secret Vault is locked" }),
-    ).toBeVisible();
-    await expect(page.getByText("Secret Vault locked")).toBeVisible();
-    await expect(
-      page.getByText("the vault keyring file is invalid").first(),
-    ).toBeVisible();
+    const lockedAlert = page
+      .getByRole("alert")
+      .filter({ hasText: "Secret Vault is locked" });
+    await expect(lockedAlert).toBeVisible();
+    await expect(lockedAlert).toContainText("Secret Vault locked");
+    await expect(lockedAlert).toContainText(
+      "the vault keyring file is invalid",
+    );
     const card = page.locator('[data-provider="openai_compatible"]');
-    await expect(card.getByText("Vault locked")).toBeVisible();
-    await expect(card.getByLabel("OpenAI-compatible Base URL")).toBeDisabled();
-    await expect(card.getByLabel("OpenAI-compatible API key")).toBeDisabled();
-    await expect(card.getByRole("button", { name: "Save credentials" })).toBeDisabled();
-    await expect(card.getByRole("button", { name: "Test connection" })).toBeDisabled();
+    await expect(
+      card.getByText("Vault locked", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      card.getByLabel("OpenAI-compatible Base URL", { exact: true }),
+    ).toBeDisabled();
+    await expect(
+      card.getByLabel("OpenAI-compatible API key", { exact: true }),
+    ).toBeDisabled();
+    await expect(
+      card.getByRole("button", { name: "Save credentials", exact: true }),
+    ).toBeDisabled();
+    await expect(
+      card.getByRole("button", { name: "Test connection", exact: true }),
+    ).toBeDisabled();
 
     const sessionResponse = await page.request.get(`${baseURL}/api/auth/session`);
     expect(sessionResponse.status()).toBe(200);
@@ -546,12 +628,16 @@ test("locked vault shows a clear Admin message and blocks provider operations", 
     expect(health.status()).toBe(200);
     await page.goto("/");
     await expect(
-      page.getByRole("heading", { name: "Chartheart workspace" }),
+      page.getByRole("heading", { name: "Chartheart workspace", exact: true }),
     ).toBeVisible();
   } finally {
     writeFileSync(keyringPath, originalKeyring, "utf8");
   }
 
   await page.goto("/settings");
-  await expect(page.getByText("Secret Vault ready")).toBeVisible();
+  await expect(
+    page
+      .getByRole("status")
+      .filter({ hasText: "Secret Vault ready" }),
+  ).toBeVisible();
 });
