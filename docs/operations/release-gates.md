@@ -6,6 +6,300 @@ run in `pnpm verify` and the CI workflow on every pull request and push to
 adds image publication, signing, SBOM and clean-install verification before a
 GitHub Release is created.
 
+## M2 Chart Workspace (v0.3.0) — tickets 34–39 (core + optional Pine add-on)
+
+Tickets 34–37 land the lazy-loaded Vela single-chart workspace, own
+paginating Coinbase and Alpaca BYOK US equities/ETFs chart bridge, live chart
+SSE stream, cross-market symbol search and timeframe/range/market switching,
+built-in indicator picker/settings, drawing tools/object tree, Watchlist/Data
+Window/News panels and per-Operator Postgres workspace persistence. Ticket 38
+adds the 2×2 grid, shared feed/SSE cache, named saved layouts, workspace
+schema v2 with v1 migration, performance gates and the live-update soak.
+Ticket 39 completes the optional AGPL-3.0-only PineTS add-on (`pinets-worker`
+image/profile, opt-in browser `PineWorkerEngine` preview, strict
+license/SBOM separation and the v0.3.0 release gate).
+
+**M2 integration status (2026-12-25): all five gate categories pass in
+integration CI run `51864554725` (commit `be0507b`).** All eight CI jobs
+(`typecheck`, `lint`, `test` with real Postgres, `build`, `secret-scan`,
+`compose-smoke`, `pinets-addon`, `e2e`) are green: 74 test files / 508 tests
+passed; 39 Playwright E2E passed including both `charts-pinets.spec.ts` tests;
+core bundle shell 97,833 B / lazy Chart 538,265 B gzip; add-on preview
+715,457 B / worker 273,089 B gzip; warm-cache Market Pulse 159 ms, Chart
+single 893 ms, 2×2 grid 914 ms, pan/zoom 60.0 fps both layouts; compose soak
+PASS `updates=20 durationMs=6000 appMemMiB=69.1->69.7 capMiB=768` with the
+optional profile disabled by default and core SBOM free of PineTS (326
+packages); add-on image verification PASS and add-on SBOM PASS (90 packages,
+4 PineTS entries, AGPL-3.0-only). Final `v0.3.0` tag, digests, Cosign
+verification and GitHub Release publication are recorded by the orchestrator
+after the tag workflow.
+
+- [x] **Lazy route + budgets**: the Charts route dynamically imports
+  `ChartsWorkspace` (Vela core + adapter); `e2e/charts.spec.ts` verifies the
+  `ChartsWorkspace-*.js` chunk is not requested on Market Pulse and is loaded
+  after navigating to Charts. `pnpm bundle-budget` enforces shell + Market
+  Pulse ≤300,000 B gzip and lazy Chart route ≤650,000 B gzip and rejects any
+  Chart chunk referenced by `index.html`. Ticket 38 local `pnpm bundle-budget`
+  measurement: **97,834 B** shell (`apps/web/dist/assets/index-*.js`) and
+  **537,030 B** lazy Chart route (`ChartsWorkspace-*.js`, Vela 0.11.7 +
+  adapter), both within budget. Final v0.3.0 local measurement including the
+  opt-in Pine add-on panel: **97,833 B** shell and **538,265 B** lazy Chart
+  route, both within budget.
+- [x] **Validated provider bridge**: `GET /api/market/chart/bars?symbol=...&timeframe=...&range=...`
+  (Admin session, no-store) serves own paginated Coinbase Exchange candles
+  (bounded 300-row `start`/`end` windows, advancing by earliest returned
+  timestamp, fixing the 299-bar stop), validated canonical bars with strict
+  OHLC/alignment/ordering/dedup checks and snapshot identity, `1M`/`3M` deep
+  history >300 bars, direct `5m/15m/1h/6h/1d` plus deterministically aggregated
+  `2h/4h/12h` labelled with source timeframe/provider granularity, explicit
+  `1D/1W/1M/3M` range + bounded 5,000-bar coverage/truncation and explicit
+  502/503 provider errors; cached bars after provider failure are labelled
+  stale, never live.
+- [x] **Live stream**: authenticated `GET /api/market/chart/stream?symbol=...&timeframe=...`
+  SSE emits validated `status` (`live`/`stale` with safe error) and `bars`
+  events for forming-candle updates and new-bar appends, refreshes the latest
+  validated provider bars on a configurable poll interval, and recovers after
+  provider failure; the SPA reconnects with backoff, refetches history to
+  backfill and labels stale/reconnecting/error states without showing
+  unvalidated data.
+- [x] **Symbol search + controls**: authenticated `GET /api/market/chart/symbols`
+  validates Coinbase `/products`, merges catalog US equities/ETFs with
+  venue/source/asset-class/precision/tick-size/delay/supported-timeframe
+  metadata and explicit provider gaps, and reports mixed sources/partial
+  provider failures; visible host search, timeframe and range controls sync
+  `/charts?symbol=...&timeframe=...&range=...` and switch Coinbase/Alpaca
+  markets, symbols, timeframes and ranges without full page reloads, while
+  unsupported timeframes and unknown symbols show explicit states.
+- [x] **Alpaca BYOK equities/ETFs bridge**: Alpaca API key ID and secret are
+  read from the Secret Vault server-side only; missing, invalid or vault-locked
+  credentials return explicit settings gaps with a Settings link and never
+  fake bars. The adapter paginates validated `/v2/stocks/{symbol}/bars`
+  responses with `page_token`/limit bounds, serves direct `5m/15m/1h/1d`
+  history for catalog US equities/ETFs across `1D/1W/1M/3M` ranges with strict
+  symbol/order/dedup/OHLC/precision/snapshot validation, explicit
+  `unsupported_timeframe`/feed-entitlement (`iex`/`sip`/`delayed_sip`)
+  handling, rate-limit `429` + `Retry-After`, safe malformed-payload `502`
+  rejections and stale-labelled cached bars. The authenticated chart SSE
+  stream serves Alpaca symbols with forming-candle/new-bar updates and
+  missing-credential stale gaps; legend/footer/DOM markers show Alpaca venue,
+  IEX/SIP source label, precision/tick size, delay tier and freshness.
+- [x] **Alpaca contract and E2E coverage**: `alpaca-chart.test.ts` covers
+  deterministic paginated bars/quotes, invalid payloads, duplicates/ordering/
+  OHLC/precision rejection, tier limits, feed gaps, rate limits, unsupported
+  timeframes, stale/recovery, server-side-only credentials and no secret
+  leakage; fixture server supports deep Alpaca bars, live tick/append and
+  `alpacaMode` error controls; `e2e/charts-alpaca.spec.ts` verifies missing/
+  invalid key Settings gaps, Settings UI credential save/replace, AAPL/SPY
+  fixture values/precision/venue/delay/freshness, cross-market search
+  switching without reload, live AAPL updates, rate-limit/stale/recovery,
+  malformed/unauthorized/unsupported states and no key leakage in network,
+  DOM or container logs; compose-smoke and release verification check Alpaca
+  chart history/search/stream/gaps without live network.
+- [x] **Vela workspace + states**: the single-chart Vela workspace renders
+  default BTC-USD 1h 1M candles (Watchlist and Top Movers links pass
+  `?symbol=`), accessible DOM legend/status (symbol, timeframe, aggregation,
+  range/coverage, venue, source, freshness, delay, price, OHLC, bar count,
+  timestamp), and loading/provider-error/empty/unsupported-symbol states that
+  preserve the workspace controls and name the missing dependency.
+- [x] **Theme, attribution and license**: `ws.setTheme` follows host
+  dark/light tokens (`#131722` / `#ffffff`, accent `#2962ff`, up/down tokens),
+  the Vela attribution mark stays visible plus host “Vela™”/Apache-2.0/notices
+  links, and `THIRD-PARTY-NOTICES.md`, `licenses/vela/{LICENSE,NOTICE}`,
+  `/third-party-notices.txt`, `/vela-LICENSE.txt` and `/vela-NOTICE.txt` ship
+  in the image and web dist (`pnpm license-boundary` enforces).
+- [x] **Contract/E2E coverage**: `chart-history.test.ts`, `chart-stream.test.ts`,
+  `coinbase-fixture-server.test.ts`, `chart-workspace.test.tsx`,
+  `packages/shared/test/chart.test.ts` and `e2e/charts.spec.ts` cover deep
+  pagination/299 regression, aggregation/dedup/corrupt payload rejection,
+  search/errors, live tick/append without reload, symbol/timeframe/range
+  switching, stale/reconnect backfill and zero console errors in normal flows.
+- [x] **Indicators + drawings + object tree**: the host indicator picker adds,
+  configures (native Vela input schemas), hides and removes 14 curated built-in
+  Vela native studies (`sma`, `ema`, `moving-average`, `bollinger-bands`,
+  `vwap`, `rsi`, `macd`, `stochastic`, `average-true-range`, `momentum`,
+  `williams-percent-r`, `supertrend`, `keltner-channels`, `donchian-channels`);
+  values and study panes come from Vela's data-window readout/inspect state and
+  are validated against deterministic fixture mathematics. Host drawing tools
+  arm Vela's native drawing engine for trend line, horizontal line, rectangle,
+  Fibonacci retracement, text and ruler plus magnet/stay modes, undo/redo,
+  object tree selection/edit/visibility/lock/delete/clear, per-symbol drawing
+  documents and native Vela attribution (the host replaces only Vela chrome
+  around the unchanged chart engine).
+- [x] **Watchlist, Data Window, News panels**: responsive host side panels
+  around the active chart list persisted Postgres Watchlist symbols with
+  price/change/source/gaps and switch symbols in place without reload, show
+  validated OHLCV + Vela indicator values (latest/hovered bar, source,
+  precision, freshness), and render the official `/api/news/calendar` snapshot
+  as plain Untrusted Content with official links, timestamps, BLS/BEA
+  placeholders and gaps; no alerts engine is added.
+- [x] **Per-Operator Postgres workspace persistence**: expand/contract
+  migrations `0010_expand_chart_workspace` / `0011_contract_chart_workspace`
+  add `chart_workspaces` keyed by the Admin email with schema version and
+  JSONB state; strict Zod state/response schemas version indicators, drawings,
+  layout/panel, tool modes, watchlist context and (schema v2, ticket 38) the
+  single/2×2 layout, active cell and four cell selections/indicator ledgers
+  (bounded drawings/anchors/inputs/symbols). Authenticated
+  `GET/PUT /api/market/chart/workspace` (`no-store`,
+  Origin/`Sec-Fetch-Site`/CSRF, 256 KB body limit, audit event
+  `chart.workspace.saved` without state/secrets) saves debounced changes and
+  reloads layouts, indicators, drawings and panels; valid v1 state migrates to
+  v2 on read/save; corrupted JSON, invalid state or unknown future schema
+  versions return an explicit safe fallback without crashing or overwriting
+  the invalid row until the next edit, and the UI surfaces the recovery
+  notice. Named saved layouts use `chart_layouts` (`0012`/`0013`) and audited
+  `GET/PUT/DELETE /api/market/chart/layouts`.
+- [x] **Workspace tests/E2E/docs**: shared schema tests
+  (`packages/shared/test/chart-workspace.test.ts`), DB store/migration unit +
+  Postgres integration tests (`packages/db/test/chart-workspace*.test.ts`),
+  server route/CSRF/audit/corruption tests
+  (`apps/server/test/chart-workspace-*.test.ts`), web parser/component tests
+  (`apps/web/test/chart-workspace-panels.test.tsx`) and Playwright
+  `e2e/charts-workspace.spec.ts` cover fixture-validated indicator values and
+  panes, draw/edit/undo/redo/hide/lock/delete/clear, Watchlist symbol switch,
+  Data Window, News, reload persistence, corrupted/unsupported state fallback,
+  keyboard/focus/ARIA states, themes/viewports and zero console errors.
+  `compose-smoke` and `verify-release-install` verify the workspace endpoint
+  round-trip; release notes/README document the new migrations and budget.
+- [x] **2×2 multi-chart grid and shared feed (ticket 38)**: the layout bar
+  switches single chart ↔ 2×2 grid; each of four cells keeps its own
+  symbol/timeframe/range, indicator ledger, drawings and legend with
+  source/venue/freshness/delay labels; toolbar/panels act on the active cell;
+  per-cell search and Watchlist switching update the active cell and URL
+  without reload; cell failures are isolated. `ChartFeedHub` coalesces history
+  requests by symbol/timeframe/range and shares one validated SSE stream per
+  symbol/timeframe (verified in `chart-feed-hub.test.ts` and
+  `e2e/charts-grid.spec.ts` duplicate BTC-USD 1h cells: one history request
+  and one stream).
+- [x] **Saved layouts, schema v2 and safe fallback**: strict versioned Zod
+  workspace schema v2 stores layout, active cell, four cells and indicator
+  ledgers (with top-level active-cell mirrors); valid v1 documents migrate on
+  read/save and corrupt/unknown versions fall back with the existing notice.
+  Named saved layouts persist in `chart_layouts` via
+  `0012_expand_chart_layouts` / `0013_contract_chart_layouts` and
+  authenticated Origin/CSRF-protected `GET/PUT/DELETE /api/market/chart/layouts`
+  with `chart.layout.saved`/`chart.layout.deleted` audits; corrupt stored
+  layout rows are skipped (`invalidCount`) with a visible warning and never
+  overwritten. UI save/load/delete, reload persistence and corrupt-layout
+  fallback are covered by `e2e/charts-grid.spec.ts`, server/DB/shared tests
+  and compose-smoke/release-install round-trips.
+- [x] **Performance and soak gates**: `e2e/performance.spec.ts` measures
+  warm-cache Chart route first interactive median ≤3.0 s (single and 2×2 grid)
+  and samples `requestAnimationFrame` frame timestamps during mouse pan/wheel
+  on both layouts for the ≥55 fps gate, annotating actual samples/frame count/
+  p95 frame time. Bundle budgets remain shell ≤300 kB and lazy Chart route
+  ≤650 kB gzip (measured in local verification below). `compose-smoke.mjs`
+  runs a bounded live SSE soak (default 6 s, configurable via
+  `CHARTHEART_SMOKE_SOAK_SECONDS`) asserting `OOMKilled=false`,
+  `RestartCount=0`, app memory <95% of the 768 MB cap and growth ≤128 MiB,
+  printing measured `appMemMiB=before->after` and update count under the
+  enforced 2 vCPU / 4 GB stack caps.
+- [x] **Grid/saved-layout E2E and docs**: `e2e/charts-grid.spec.ts` covers
+  layout switch, per-cell symbol/timeframe/range/indicator updates, live tick
+  updates across shared cells, watchlist switching from a grid cell, saved
+  layout save/load/delete + reload persistence, corrupt saved layout fallback,
+  attribution presence in multi-chart view, dark/light themes at 1366×768 and
+  1920×1080, keyboard layout switching/focus and zero console/external network
+  errors. README, deploy README and release-gates document routes, migrations,
+  budgets, soak output and fallback semantics.
+- [x] **Optional AGPL PineTS add-on boundary (ticket 39)**: `addons/pinets` is
+  a standalone AGPL-3.0-only package outside the pnpm workspace with its own
+  npm `package-lock.json`, `LICENSE` (AGPL-3.0-only), `NOTICE`/Vela notices,
+  Vite build, self-hosted worker emission, Dockerfile and checks
+  (`npm ci && npm run typecheck && npm test`). Pinned versions:
+  `@luxalgo/vela` 0.11.7 (matching core), `@luxalgo/vela-ui` 0.4.7,
+  `@luxalgo/vela-pinets` 0.3.8, `pinets` 0.13.2. The core manifests,
+  `pnpm-lock.yaml`, `.dockerignore`/`deploy/Dockerfile`, core image and core
+  SBOM contain no `pinets`, `@luxalgo/vela-pinets` or `@vela-pinets`;
+  `scripts/check-license-boundary.mjs` validates both sides of the boundary;
+  `scripts/generate-pinets-sbom.mjs` generates the add-on SPDX SBOM from its
+  pinned lockfile and `scripts/check-sbom-boundary.mjs` validates core (no
+  PineTS) and add-on (AGPL/PineTS) SPDX SBOMs. Measured add-on budgets: main preview bundle
+  ≤1,100,000 B gzip and self-hosted `pine-worker.js` Pine chunk ≤600,000 B
+  gzip (measured add-on preview `715,457 B` gzip; worker `273,089 B` gzip;
+  separate from the core chart chunk); the worker is loaded via `workerUrl` under
+  `worker-src 'self'` (no `blob:` worker), and the Vite build strips the
+  unused inline Blob worker literal from the main bundle.
+- [x] **Optional `pinets-worker` image and profile (ticket 39)**:
+  `compose.yaml` builds `chartheart-pinets:local` from `addons/pinets` under
+  profile `pinets` and `compose.release.yaml` uses
+  `${CHARTHEART_PINETS_IMAGE:-ghcr.io/broda24/chartheart-pinets:0.3.0}` with
+  no build section; the service is disabled by default, internal `core`
+  network only, no host ports, no vault/DB secrets, `mem_limit`/`memswap_limit`
+  768m, `cpus: 1.0`, `/health` check and stop grace. Optional caps add 768 MB
+  to the 2,048 MB core total = **2,816 MB (2.75 GB)** inside the 2 vCPU / 4 GB
+  budget. `scripts/verify-pinets-image.mjs` verifies the built/published image
+  (OCI AGPL labels, non-root user, caps, `/health`, `/LICENSE`, `/NOTICE`,
+  `/SOURCE`, self-hosted worker, CSP, static/traversal/method guards, no core
+  secrets); CI `pinets-addon` builds/starts it, verifies it and generates
+  `chartheart-pinets-0.3.0.spdx.json` (artifact `release-sbom-pinets`).
+- [x] **Core add-on status/proxy and security (ticket 39)**:
+  `CHARTHEART_PINETS_ADDON_URL` is empty/disabled by default (validated
+  http/https URL, no credentials/query/fragment). Authenticated no-store
+  `GET /api/market/chart/pinets/status` returns disabled by default or enabled
+  with preview/worker URL, source URL, version `0.3.0`, `AGPL-3.0-only` and
+  preview-only metadata. The authenticated restricted `/pinets-addon/*` proxy
+  allows only safe GET static paths (blocks traversal/encoded paths, internal
+  `package.json`/`server.mjs`/`scripts`/`src`, redirects and other methods),
+  forwards only minimal headers (no cookies/auth/CSRF/forwarded headers),
+  strips upstream cookies/internal headers, enforces upstream timeout and
+  response-size limits, and sets strict headers/CSP (`default-src 'none'`,
+  `script-src 'self'`, `style-src 'self' 'unsafe-inline'`, `connect-src
+  'self'`, `worker-src 'self'`, `frame-ancestors 'self'`, `base-uri 'none'`,
+  `form-action 'none'`, `object-src 'none'`, `x-frame-options: SAMEORIGIN`,
+  `cache-control: no-store`). The self-hosted `pine-worker.js` response gets
+  its own worker-only CSP (`default-src 'none'; script-src 'self'
+  'unsafe-eval'; connect-src 'none'; worker-src 'none'`) because PineTS
+  evaluates transpiled scripts inside the dedicated worker; the preview
+  document CSP remains eval-free and the worker has no network/DOM/secret
+  access (dedicated workers use response CSP, not the owner document policy).
+  `apps/server/test/pinets-routes.test.ts` covers
+  auth, disabled default, enabled metadata, header stripping, traversal,
+  timeout, oversized response, unreachable upstream and log secrecy; config
+  tests cover URL validation.
+- [x] **Browser Pine preview and opt-in UI (ticket 39)**: the Charts workspace
+  renders a clearly labelled `PineTS preview · AGPL-3.0-only · opt-in` panel
+  that stays hidden/iframe-free until the Operator opts in and the add-on is
+  configured; it shows source/NOTICE/licence links, preview-only notice and
+  coherent active-cell symbol/timeframe/range/theme context. The add-on
+  preview (`addons/pinets`) uses its own separate Vela instance +
+  `PineWorkerEngine` in a Web Worker, fetches only validated bars from
+  `/api/market/chart/bars` (same-origin session), runs sample Pine v6
+  indicator `Chartheart EMA 20` (EMA plots + last value diagnostics) and
+  strategy `Chartheart EMA Cross` (strategy trade markers from Vela inspect +
+  trade ledger, visible diagnostics/labels), and has a custom Pine v6 script
+  editor with 16,000-char input cap, execution timeouts, worker restart on
+  timeout and sanitised structured errors (`role=alert`, no stack/paths).
+  `e2e/charts-pinets.spec.ts` covers enabled/AGPL opt-in state, iframe load,
+  sample indicator + strategy marker DOM diagnostics, validated fixture bars
+  and last close equality, invalid script clean error + preview still usable,
+  CSP/worker attribute checks, network isolation (only chart data/static addon
+  requests; no settings/vault/auth/audit/external calls), themes/viewports,
+  keyboard opt-in and accessibility/no horizontal overflow. `compose.e2e.yaml`
+  keeps the URL empty by default; CI E2E exports
+  `CHARTHEART_PINETS_ADDON_URL=http://pinets-worker:8090` and starts
+  `--profile pinets`.
+- [x] **Core-only acceptance stays independent + release gate (ticket 39)**:
+  `compose-smoke` verifies the default Compose profile contains only
+  app/postgres/worker, the core image/package/lock are Pine-free, the add-on
+  status is `disabled` and `/pinets-addon/*` is 404/401; `verify-release-install.mjs`
+  verifies the same default-disabled state and core image Pine-free in the
+  published release; core bundle/lazy-chart/performance/soak/design gates are
+  unchanged when the add-on is disabled. Version bump to **0.3.0** across root
+  and workspace manifests (`services/pinets-worker`), `addons/pinets/package.json`,
+  `deploy/Dockerfile`, `addons/pinets/Dockerfile` and `compose.release.yaml`
+  defaults; `node scripts/release-meta.mjs --tag v0.3.0` validates add-on and
+  core versions/notes; `docs/releases/v0.3.0.md` records M2 highlights, gates,
+  artifacts/upgrade/rollback/known limits and the orchestrator-finalization
+  note. Release workflow validates add-on tests, publishes immutable
+  `ghcr.io/broda24/chartheart-pinets:0.3.0` with OCI AGPL labels, non-existence
+  precheck, separate SPDX SBOM `chartheart-pinets-0.3.0.spdx.json`
+  (`release-sbom-pinets`, generated by `scripts/generate-pinets-sbom.mjs`
+  from the pinned add-on lockfile), keyless Cosign sign/verify and image verification,
+  and attaches both SBOMs/digests to the GitHub Release; `compose-smoke`/
+  release core SBOM (`chartheart-0.3.0.spdx.json`, `release-sbom-core`)
+  validates no PineTS. Dependabot has grouped `vela-pine` entries for `/` and
+  `/addons/pinets` so Vela/Pine updates cover both lockfiles together.
+
 ## M1 Market Pulse (v0.2.0) exit gates
 
 **M1 exit summary (2026-12-25): all five categories are complete and v0.2.0 is
@@ -327,10 +621,13 @@ green on the main PRs.
 ```bash
 pnpm install --frozen-lockfile
 pnpm verify                    # typecheck, lint, test, build, bundle budget, license boundary, secret scan
-pnpm test:e2e                  # Playwright E2E + design gate against Compose stack
-node scripts/compose-smoke.mjs # full stack smoke on Docker host (CI compose-smoke)
-node scripts/release-meta.mjs --tag v0.2.0
-node scripts/release-meta.mjs --tag v0.2.0
+(cd addons/pinets && npm ci && npm run typecheck && npm test)  # AGPL add-on build/checks/budgets
+pnpm test:e2e                  # Playwright E2E + design gate against Compose stack (CI: --profile pinets)
+node scripts/compose-smoke.mjs # core-only full stack smoke on Docker host (CI compose-smoke)
+node scripts/verify-pinets-image.mjs --image chartheart-pinets:local --expected-version 0.3.0 --port 18090
+node scripts/check-sbom-boundary.mjs --mode core --file chartheart-0.3.0.spdx.json
+node scripts/check-sbom-boundary.mjs --mode addon --file chartheart-pinets-0.3.0.spdx.json
+node scripts/release-meta.mjs --tag v0.3.0
 node scripts/verify-github-hardening.mjs --repo Broda24/chartheart --expect-visibility public
-gh workflow run verify-release.yml -f image_ref=ghcr.io/broda24/chartheart@sha256:c9b5a377348f51aa3434c66614bd15cfba28185e51afba72f1fcb10450a3576d
+gh workflow run verify-release.yml -f image_ref=ghcr.io/broda24/chartheart@sha256:<v0.3.0-core-digest>
 ```

@@ -68,7 +68,34 @@ export const CRYPTO_TEST_DEFS: Readonly<Record<string, SeriesDefinition>> = {
     low: "2.3000",
     high: "2.4200",
   },
+  "LTC-USD": {
+    symbol: "LTC-USD",
+    name: "Litecoin",
+    precision: 2,
+    prevClose: "100.00",
+    lastClose: "104.25",
+    low: "98.50",
+    high: "105.00",
+  },
+  "LINK-USD": {
+    symbol: "LINK-USD",
+    name: "Chainlink",
+    precision: 2,
+    prevClose: "21.00",
+    lastClose: "22.84",
+    low: "20.80",
+    high: "23.10",
+  },
 };
+
+export const COINBASE_TEST_PRODUCT_ORDER = [
+  "BTC-USD",
+  "ETH-USD",
+  "SOL-USD",
+  "XRP-USD",
+  "LTC-USD",
+  "LINK-USD",
+] as const;
 
 export interface AlpacaTestDefinition {
   readonly symbol: string;
@@ -234,6 +261,149 @@ export function createCoinbaseCandlesPayload(
   ]);
 }
 
+function deepCloseScaled(
+  def: SeriesDefinition,
+  granularityMs: number,
+  offset: number,
+): number {
+  const precision = def.precision;
+  const prev = parseScaled(def.prevClose, precision);
+  const last = parseScaled(def.lastClose, precision);
+  if (offset === 0) {
+    return last;
+  }
+  const hoursAgo = offset * (granularityMs / HOUR_MS);
+  const noise = Math.round(
+    prev *
+      0.0005 *
+      Math.sin(offset * 0.37) *
+      Math.sin(offset * 0.11 + 0.4),
+  );
+  let value: number;
+  if (hoursAgo <= 24) {
+    const ratio = 1 - hoursAgo / 24;
+    value = prev + Math.round((last - prev) * ratio) + noise;
+  } else {
+    const swing =
+      Math.sin((hoursAgo - 24) * 0.021) * Math.sin(offset * 0.053);
+    value = prev + Math.round(prev * 0.025 * swing) + noise;
+  }
+  return Math.max(1, value);
+}
+
+export function createDeepCoinbaseCandlesPayload(
+  symbol: string,
+  granularitySeconds: number,
+  startMs: number,
+  endMs: number,
+  anchorMs = MARKET_TEST_NOW_MS,
+): unknown {
+  const def = CRYPTO_TEST_DEFS[symbol];
+  if (def === undefined) {
+    throw new Error(`Unknown crypto fixture ${symbol}`);
+  }
+  const granularityMs = granularitySeconds * 1_000;
+  if (!Number.isFinite(granularityMs) || granularityMs <= 0) {
+    throw new Error("Invalid granularity");
+  }
+  const latestOpenMs = Math.floor(anchorMs / granularityMs) * granularityMs;
+  if (endMs <= startMs) {
+    return [];
+  }
+  const firstTimestamp = Math.ceil(startMs / granularityMs) * granularityMs;
+  const lastTimestamp = Math.min(
+    latestOpenMs,
+    Math.floor((endMs - 1) / granularityMs) * granularityMs,
+  );
+  if (lastTimestamp < firstTimestamp) {
+    return [];
+  }
+  const oldestOffset = (latestOpenMs - firstTimestamp) / granularityMs;
+  const newestOffset = (latestOpenMs - lastTimestamp) / granularityMs;
+  const ascending: Array<{
+    timestampMs: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: string;
+  }> = [];
+  const base = parseScaled(def.prevClose, def.precision);
+  for (let offset = oldestOffset; offset >= newestOffset; offset -= 1) {
+    const timestampMs = latestOpenMs - offset * granularityMs;
+    const close = deepCloseScaled(def, granularityMs, offset);
+    const open = deepCloseScaled(def, granularityMs, offset + 1);
+    let high: number;
+    let low: number;
+    if (offset === 0) {
+      high = parseScaled(def.high, def.precision);
+      low = parseScaled(def.low, def.precision);
+      if (high < Math.max(open, close)) {
+        high = Math.max(open, close);
+      }
+      if (low > Math.min(open, close)) {
+        low = Math.min(open, close);
+      }
+    } else {
+      const wick = Math.max(
+        1,
+        Math.round(
+          base * 0.0006 * (0.5 + Math.abs(Math.sin(offset * 0.41))),
+        ),
+      );
+      high = Math.max(open, close) + wick;
+      low = Math.max(1, Math.min(open, close) - wick);
+    }
+    ascending.push({
+      timestampMs,
+      open,
+      high,
+      low,
+      close,
+      volume: String(100 + ((offset * 7) % 500)),
+    });
+  }
+  const trimmed = ascending.slice(Math.max(0, ascending.length - 300));
+  return [...trimmed].reverse().map((bar) => [
+    Math.floor(bar.timestampMs / 1_000),
+    toProviderNumber(bar.low, def.precision),
+    toProviderNumber(bar.high, def.precision),
+    toProviderNumber(bar.open, def.precision),
+    toProviderNumber(bar.close, def.precision),
+    Number(bar.volume),
+  ]);
+}
+
+export function createCoinbaseProductsPayload(): unknown {
+  return COINBASE_TEST_PRODUCT_ORDER.map((symbol) => {
+    const def = CRYPTO_TEST_DEFS[symbol];
+    if (def === undefined) {
+      throw new Error(`Missing fixture def ${symbol}`);
+    }
+    const quoteIncrement = def.precision === 4 ? "0.0001" : "0.01";
+    return {
+      id: symbol,
+      base_currency: def.symbol.split("-")[0] ?? def.symbol,
+      quote_currency: "USD",
+      display_name: def.name,
+      status: "online",
+      trading_disabled: false,
+      quote_increment: quoteIncrement,
+      base_increment: "0.00000001",
+      base_min_size: "0.0001",
+      base_max_size: "1000000",
+      min_market_funds: "1",
+      max_market_funds: "1000000",
+      margin_enabled: false,
+      post_only: false,
+      limit_only: false,
+      cancel_only: false,
+      auction_mode: false,
+      fx_stablecoin: false,
+    };
+  });
+}
+
 export function createAlpacaSnapshotEntry(
   definition: AlpacaTestDefinition,
   options: {
@@ -342,6 +512,198 @@ export function createAlpacaBarsPayload(
   };
 }
 
+function deepAlpacaCloseScaled(
+  definition: AlpacaTestDefinition,
+  granularityMs: number,
+  offset: number,
+): number {
+  const precision = 2;
+  const prev = parseScaled(definition.prev, precision);
+  const last = parseScaled(definition.last, precision);
+  if (offset === 0) {
+    return last;
+  }
+  const hoursAgo = offset * (granularityMs / HOUR_MS);
+  const noise = Math.round(
+    prev *
+      0.0005 *
+      Math.sin(offset * 0.37) *
+      Math.sin(offset * 0.11 + 0.4),
+  );
+  let value: number;
+  if (hoursAgo <= 24) {
+    const ratio = 1 - hoursAgo / 24;
+    value = prev + Math.round((last - prev) * ratio) + noise;
+  } else {
+    const swing =
+      Math.sin((hoursAgo - 24) * 0.021) * Math.sin(offset * 0.053);
+    value = prev + Math.round(prev * 0.025 * swing) + noise;
+  }
+  return Math.max(1, value);
+}
+
+export function createAlpacaDeepBarsPayload(
+  symbol: string,
+  timeframeToken: string,
+  startMs: number,
+  endMs: number,
+  anchorMs = MARKET_TEST_NOW_MS,
+): Array<Record<string, unknown>> {
+  const definition = ALPACA_TEST_DEFS[symbol];
+  if (definition === undefined) {
+    throw new Error(`Unknown Alpaca fixture ${symbol}`);
+  }
+  const granularitySeconds =
+    timeframeToken === "5Min"
+      ? 300
+      : timeframeToken === "15Min"
+        ? 900
+        : timeframeToken === "1Hour"
+          ? 3_600
+          : timeframeToken === "1Day"
+            ? 86_400
+            : null;
+  if (granularitySeconds === null) {
+    throw new Error("Unsupported Alpaca fixture timeframe");
+  }
+  const granularityMs = granularitySeconds * 1_000;
+  const latestOpenMs = Math.floor(anchorMs / granularityMs) * granularityMs;
+  if (endMs <= startMs) {
+    return [];
+  }
+  const firstTimestamp = Math.ceil(startMs / granularityMs) * granularityMs;
+  const lastTimestamp = Math.min(
+    latestOpenMs,
+    Math.floor((endMs - 1) / granularityMs) * granularityMs,
+  );
+  if (lastTimestamp < firstTimestamp) {
+    return [];
+  }
+  const oldestOffset = (latestOpenMs - firstTimestamp) / granularityMs;
+  const newestOffset = (latestOpenMs - lastTimestamp) / granularityMs;
+  const base = parseScaled(definition.prev, 2);
+  const bars: Array<Record<string, unknown>> = [];
+  let previousCloseScaled: number | null = null;
+  for (let offset = oldestOffset; offset >= newestOffset; offset -= 1) {
+    const timestampMs = latestOpenMs - offset * granularityMs;
+    const closeScaled = deepAlpacaCloseScaled(definition, granularityMs, offset);
+    const generatedOpen =
+      offset === 0
+        ? parseScaled(definition.prev, 2)
+        : deepAlpacaCloseScaled(definition, granularityMs, offset + 1);
+    const openScaled = previousCloseScaled ?? generatedOpen;
+    let highScaled;
+    let lowScaled;
+    if (offset === 0) {
+      highScaled = parseScaled(definition.high, 2);
+      lowScaled = parseScaled(definition.low, 2);
+    } else {
+      const wick = Math.max(
+        1,
+        Math.round(
+          base * 0.0006 * (0.5 + Math.abs(Math.sin(offset * 0.41))),
+        ),
+      );
+      highScaled = Math.max(openScaled, closeScaled) + wick;
+      lowScaled = Math.max(1, Math.min(openScaled, closeScaled) - wick);
+    }
+    highScaled = Math.max(highScaled, openScaled, closeScaled);
+    lowScaled = Math.max(1, Math.min(lowScaled, openScaled, closeScaled));
+    bars.push({
+      t: new Date(timestampMs).toISOString(),
+      o: toProviderNumber(openScaled, 2),
+      h: toProviderNumber(highScaled, 2),
+      l: toProviderNumber(lowScaled, 2),
+      c: toProviderNumber(closeScaled, 2),
+      v: 100 + ((offset * 7) % 500),
+      n: 10,
+      vw: toProviderNumber(closeScaled, 2),
+    });
+    previousCloseScaled = closeScaled;
+  }
+  return bars;
+}
+
+export interface AlpacaChartBarsFixtureResult {
+  readonly status: number;
+  readonly body: unknown;
+}
+
+export function createAlpacaChartBarsFixtureResponse(
+  symbol: string,
+  url: URL,
+  options: { readonly pageSize?: number; readonly anchorMs?: number } = {},
+): AlpacaChartBarsFixtureResult {
+  const definition = ALPACA_TEST_DEFS[symbol];
+  if (definition === undefined) {
+    return { status: 404, body: { error: "unknown fixture symbol" } };
+  }
+  const timeframeToken = url.searchParams.get("timeframe") ?? "1Hour";
+  const startRaw = url.searchParams.get("start");
+  const endRaw = url.searchParams.get("end");
+  if (startRaw !== null || endRaw !== null) {
+    if (startRaw === null || endRaw === null) {
+      return { status: 400, body: { error: "incomplete window" } };
+    }
+    const startMs = Date.parse(startRaw);
+    const endMs = Date.parse(endRaw);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+      return { status: 400, body: { error: "invalid window" } };
+    }
+    if (!["5Min", "15Min", "1Hour", "1Day"].includes(timeframeToken)) {
+      return { status: 400, body: { error: "unsupported timeframe" } };
+    }
+    const allBars = createAlpacaDeepBarsPayload(
+      symbol,
+      timeframeToken,
+      startMs,
+      endMs,
+      options.anchorMs,
+    );
+    const requestedLimit = Number(url.searchParams.get("limit") ?? "1000");
+    const pageSize = Math.min(
+      Math.max(
+        Number.isFinite(requestedLimit) && requestedLimit >= 1
+          ? Math.trunc(requestedLimit)
+          : 1,
+        1,
+      ),
+      options.pageSize ?? 1_000,
+    );
+    const rawToken = url.searchParams.get("page_token");
+    let offset = 0;
+    if (rawToken !== null) {
+      if (!/^\d{1,9}$/.test(rawToken)) {
+        return { status: 400, body: { error: "invalid page token" } };
+      }
+      offset = Number(rawToken);
+      if (offset < 0 || offset > allBars.length) {
+        return { status: 400, body: { error: "invalid page offset" } };
+      }
+    }
+    const page = allBars.slice(offset, offset + pageSize);
+    const nextOffset = offset + page.length;
+    return {
+      status: 200,
+      body: {
+        bars: page,
+        symbol,
+        next_page_token: nextOffset < allBars.length ? String(nextOffset) : null,
+      },
+    };
+  }
+  if (timeframeToken === "1Day") {
+    if (symbol !== "SPY") {
+      return { status: 404, body: { error: "unknown fixture symbol" } };
+    }
+    return { status: 200, body: createAlpacaBarsPayload(symbol, "1Day") };
+  }
+  if (timeframeToken !== "1Hour") {
+    return { status: 400, body: { error: "unsupported timeframe" } };
+  }
+  return { status: 200, body: createAlpacaBarsPayload(symbol, "1Hour") };
+}
+
 export const TEST_TREASURY_YIELD_CSV = [
   "Date,1 Mo,2 Mo,3 Mo,4 Mo,6 Mo,1 Yr,2 Yr,3 Yr,5 Yr,7 Yr,10 Yr,20 Yr,30 Yr",
   "2026-12-24,4.20,4.22,4.24,4.26,4.28,4.10,4.05,4.08,4.11,4.14,4.15,4.55,4.72",
@@ -359,10 +721,12 @@ export interface MarketFixtureFailure {
   readonly status?: number;
   readonly throwError?: Error;
   readonly invalid?: boolean;
+  readonly headers?: Readonly<Record<string, string>>;
 }
 
 export interface MarketFixtureTransportOptions {
   readonly sparseAlpaca?: boolean;
+  readonly alpacaPageSize?: number;
 }
 
 export interface MarketFixtureTransport {
@@ -381,6 +745,7 @@ export function createMarketFixtureTransport(
   const requests: ProviderHttpRequest[] = [];
   const failures = new Map<string, MarketFixtureFailure>();
   let sparseAlpaca = options.sparseAlpaca === true;
+  const alpacaPageSize = options.alpacaPageSize ?? 1_000;
 
   const transport: ProviderTransport = {
     async request(input): Promise<ProviderHttpResponse> {
@@ -409,9 +774,24 @@ export function createMarketFixtureTransport(
         return {
           status: failure.status ?? 503,
           body: { error: "fixture market failure" },
+          ...(failure.headers === undefined ? {} : { headers: failure.headers }),
         };
       }
       if (source === "coinbase") {
+        if (url.pathname === "/products") {
+          return { status: 200, body: createCoinbaseProductsPayload() };
+        }
+        const productMatch = /^\/products\/([^/]+)$/.exec(url.pathname);
+        if (productMatch !== null) {
+          const symbol = decodeURIComponent(productMatch[1] ?? "");
+          const all = createCoinbaseProductsPayload() as Array<
+            Record<string, unknown>
+          >;
+          const product = all.find((entry) => entry.id === symbol);
+          return product === undefined
+            ? { status: 404, body: { error: "unknown fixture symbol" } }
+            : { status: 200, body: product };
+        }
         const match = /^\/products\/([^/]+)\/candles$/.exec(url.pathname);
         if (match === null) {
           return { status: 404, body: { error: "unknown fixture path" } };
@@ -420,7 +800,32 @@ export function createMarketFixtureTransport(
         if (CRYPTO_TEST_DEFS[symbol] === undefined) {
           return { status: 404, body: { error: "unknown fixture symbol" } };
         }
-        return { status: 200, body: createCoinbaseCandlesPayload(symbol) };
+        const startRaw = url.searchParams.get("start");
+        const endRaw = url.searchParams.get("end");
+        if (startRaw === null && endRaw === null) {
+          return { status: 200, body: createCoinbaseCandlesPayload(symbol) };
+        }
+        if (startRaw === null || endRaw === null) {
+          return { status: 400, body: { error: "incomplete window" } };
+        }
+        const granularity = Number(url.searchParams.get("granularity") ?? "");
+        if (![300, 900, 3_600, 21_600, 86_400].includes(granularity)) {
+          return { status: 400, body: { error: "unsupported granularity" } };
+        }
+        const startMs = Date.parse(startRaw);
+        const endMs = Date.parse(endRaw);
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
+          return { status: 400, body: { error: "invalid window" } };
+        }
+        return {
+          status: 200,
+          body: createDeepCoinbaseCandlesPayload(
+            symbol,
+            granularity,
+            startMs,
+            endMs,
+          ),
+        };
       }
       if (source === "alpaca") {
         if (url.pathname === "/v2/stocks/snapshots") {
@@ -441,26 +846,10 @@ export function createMarketFixtureTransport(
         const barsMatch = /^\/v2\/stocks\/([^/]+)\/bars$/.exec(url.pathname);
         if (barsMatch !== null) {
           const symbol = decodeURIComponent(barsMatch[1] ?? "");
-          const timeframe = url.searchParams.get("timeframe") ?? "1Hour";
-          if (timeframe !== "1Hour" && timeframe !== "1Day") {
-            return { status: 400, body: { error: "unsupported timeframe" } };
-          }
-          if (timeframe === "1Day") {
-            if (symbol !== "SPY") {
-              return { status: 404, body: { error: "unknown fixture symbol" } };
-            }
-            return {
-              status: 200,
-              body: createAlpacaBarsPayload(symbol, "1Day"),
-            };
-          }
-          if (ALPACA_TEST_DEFS[symbol] === undefined) {
-            return { status: 404, body: { error: "unknown fixture symbol" } };
-          }
-          return {
-            status: 200,
-            body: createAlpacaBarsPayload(symbol, "1Hour"),
-          };
+          const result = createAlpacaChartBarsFixtureResponse(symbol, url, {
+            pageSize: alpacaPageSize,
+          });
+          return { ...result, body: result.body };
         }
         return { status: 404, body: { error: "unknown fixture path" } };
       }

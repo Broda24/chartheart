@@ -1,0 +1,64 @@
+Chartheart PineTS add-on — AGPL-3.0-only
+=========================================
+
+This add-on is an optional, separately packaged component of Chartheart. It
+is distributed under the GNU Affero General Public License, version 3 only
+(see LICENSE in this directory). The core Chartheart image and default stack
+do not include this add-on and remain free of PineTS packages.
+
+Corresponding source code and build files for this add-on are available at:
+https://github.com/Broda24/chartheart/tree/v0.3.0/addons/pinets
+
+The complete Chartheart repository source is available at:
+https://github.com/Broda24/chartheart
+
+Included / bundled third-party software
+---------------------------------------
+
+- `@luxalgo/vela-pinets` 0.3.8 — AGPL-3.0-only
+  Copyright LuxAlgo — https://github.com/LuxAlgo/Vela-pinets
+  Provides `PineWorkerEngine` on Vela's public scripting-engine port.
+
+- `pinets` 0.13.2 — AGPL-3.0-only (also available under a separate commercial
+  license from LuxAlgo)
+  Copyright LuxAlgo — https://github.com/LuxAlgo/PineTS
+  Pine Script® transpiler and runtime executed inside the Web Worker.
+
+- `@luxalgo/vela` 0.11.7 and `@luxalgo/vela-ui` 0.4.7 — Apache-2.0
+  Copyright LuxAlgo — https://velacharts.dev
+  The Vela charting core used only inside this separate add-on preview page.
+  Vela's Apache-2.0 LICENSE and NOTICE are included in this add-on image as
+  VELA-LICENSE and VELA-NOTICE.
+
+Modifications / build note: the add-on build passes a self-hosted `workerUrl`
+to `PineWorkerEngine` and strips the package's unused inline Blob-worker
+string literal from the main preview bundle; the worker source itself is
+served unmodified as `pine-worker.js`.
+
+Vela NOTICE
+-----------
+
+Vela
+Copyright (c) 2026 LuxAlgo
+https://velacharts.dev
+
+This product includes the Vela charting library, developed by LuxAlgo.
+
+ATTRIBUTION REQUIREMENT
+
+Any product, website, or application that displays charts rendered by this
+software must show a visible attribution to the Vela project on every page or
+screen where such a chart is displayed.
+
+The library satisfies this requirement automatically: it renders an attribution
+mark (the project logomark linking to the Vela project page) on the chart
+itself, enabled by default. You may restyle or reposition this mark to fit your
+design.
+
+You may disable the built-in mark (renderer feature `attribution`) ONLY if you
+display an equivalent visible attribution — the name "Vela" together with a
+link to the project page above — elsewhere on the same page or screen, in a
+place available to your users.
+
+Removing, hiding, or obscuring the attribution without providing the
+equivalent notice described above is not permitted.

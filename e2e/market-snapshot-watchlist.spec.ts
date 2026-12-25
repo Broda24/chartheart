@@ -222,6 +222,8 @@ function psql(query: string): string {
 
 function cleanupMarketState(): void {
   psql("DELETE FROM watchlist_symbols");
+  psql("DELETE FROM chart_layouts");
+  psql("DELETE FROM chart_workspaces");
   psql("DELETE FROM vault_secrets WHERE provider = 'alpaca'");
   psql("DELETE FROM provider_configs WHERE provider = 'alpaca'");
   psql("DELETE FROM login_throttles");
@@ -596,6 +598,12 @@ test("Market snapshot tiles, Watchlist and Top Movers match validated fixtures a
     "/api/market/watchlist",
   );
   expect(initialWatchlist.items).toEqual([]);
+  const baselineWatchlistAdded = Number(
+    psql("SELECT count(*) FROM audit_events WHERE action = 'watchlist.symbol.added'"),
+  );
+  const baselineWatchlistRemoved = Number(
+    psql("SELECT count(*) FROM audit_events WHERE action = 'watchlist.symbol.removed'"),
+  );
 
   await page.getByTestId("watchlist-add-symbol").selectOption("BTC-USD");
   const addBtcResponse = page.waitForResponse(
@@ -757,12 +765,12 @@ test("Market snapshot tiles, Watchlist and Top Movers match validated fixtures a
     Number(
       psql("SELECT count(*) FROM audit_events WHERE action = 'watchlist.symbol.added'"),
     ),
-  ).toBe(2);
+  ).toBe(baselineWatchlistAdded + 2);
   expect(
     Number(
       psql("SELECT count(*) FROM audit_events WHERE action = 'watchlist.symbol.removed'"),
     ),
-  ).toBe(1);
+  ).toBe(baselineWatchlistRemoved + 1);
 
   await page.getByTestId("watchlist-link-BTC-USD").click();
   await expect(page).toHaveURL(/\/charts\?symbol=BTC-USD$/);
@@ -770,16 +778,14 @@ test("Market snapshot tiles, Watchlist and Top Movers match validated fixtures a
     "data-symbol",
     "BTC-USD",
   );
-  await expect(page.getByTestId("chart-placeholder")).toBeVisible();
-  await expect(page.getByTestId("chart-placeholder")).toContainText("BTC-USD");
-  await expect(page.getByTestId("chart-placeholder")).toContainText("Bitcoin");
-  await expect(page.getByTestId("chart-placeholder")).toContainText(
-    "Milestone M2",
-  );
-  await expect(page.getByTestId("chart-placeholder")).toContainText("Vela");
-  await expect(page.getByTestId("chart-placeholder")).toContainText(
-    "no fabricated chart data",
-  );
+  const chartWorkspace = page.getByTestId("chart-workspace");
+  await expect(chartWorkspace).toHaveAttribute("data-chart-state", "ready", {
+    timeout: 30_000,
+  });
+  await expect(chartWorkspace).toHaveAttribute("data-symbol", "BTC-USD");
+  await expect(chartWorkspace).toHaveAttribute("data-venue", "Coinbase");
+  await expect(chartWorkspace).toHaveAttribute("data-timeframe", "1h");
+  await expect(page.getByTestId("chart-legend-symbol")).toHaveText("BTC-USD");
   await page.getByTestId("charts-back-market-pulse").click();
   await expect(page).toHaveURL(/\/$/);
   await waitForSectionsReady(page);

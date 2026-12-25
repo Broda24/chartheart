@@ -314,6 +314,11 @@ async function main() {
   if (!loginCookie.startsWith("chartheart_session=")) {
     fail("release login did not set the session cookie");
   }
+  const loginBody = parseJson(loginResponse.body, "release login");
+  if (typeof loginBody.csrfToken !== "string" || loginBody.csrfToken.length < 20) {
+    fail("release login did not return a CSRF token");
+  }
+  const csrfToken = loginBody.csrfToken;
   const session = await fetchText(`${baseUrl}/api/auth/me`, {
     headers: { cookie: loginCookie },
   });
@@ -369,6 +374,316 @@ async function main() {
     !/^sha256:[0-9a-f]{64}$/.test(newsCalendar.snapshotId)
   ) {
     fail("release news calendar endpoint returned an invalid snapshot shape");
+  }
+
+  const chartUnauth = await fetchText(
+    `${baseUrl}/api/market/chart/bars?symbol=BTC-USD&timeframe=1h`,
+  );
+  if (chartUnauth.status !== 401) {
+    fail("release chart history endpoint is accessible without a session");
+  }
+  const chartStreamUnauth = await fetchText(
+    `${baseUrl}/api/market/chart/stream?symbol=BTC-USD&timeframe=1h`,
+  );
+  if (chartStreamUnauth.status !== 401) {
+    fail("release chart stream endpoint is accessible without a session");
+  }
+  const chartSymbolsUnauth = await fetchText(
+    `${baseUrl}/api/market/chart/symbols?query=btc`,
+  );
+  if (chartSymbolsUnauth.status !== 401) {
+    fail("release chart symbol search endpoint is accessible without a session");
+  }
+  const chartResponse = await fetchText(
+    `${baseUrl}/api/market/chart/bars?symbol=BTC-USD&timeframe=1h&range=1M`,
+    { headers: { cookie: loginCookie } },
+  );
+  if (chartResponse.status === 200) {
+    const chartHistory = parseJson(chartResponse.body, "release chart history");
+    if (
+      chartHistory.symbol !== "BTC-USD" ||
+      chartHistory.timeframe !== "1h" ||
+      chartHistory.source !== "coinbase" ||
+      chartHistory.venue !== "Coinbase" ||
+      !Array.isArray(chartHistory.bars) ||
+      !["ready", "empty"].includes(chartHistory.status) ||
+      chartHistory.aggregation?.aggregated !== false ||
+      chartHistory.aggregation?.sourceTimeframe !== "1h" ||
+      typeof chartHistory.aggregation?.label !== "string" ||
+      typeof chartHistory.coverage?.requestedBars !== "number" ||
+      typeof chartHistory.coverage?.returnedBars !== "number" ||
+      typeof chartHistory.coverage?.truncated !== "boolean" ||
+      chartHistory.coverage?.rangePreset !== "1M" ||
+      chartHistory.bars.length > 5_000
+    ) {
+      fail("release chart history endpoint returned an invalid shape");
+    }
+  } else if (chartResponse.status === 502 || chartResponse.status === 503) {
+    const chartError = parseJson(chartResponse.body, "release chart error");
+    if (
+      typeof chartError.error?.code !== "string" ||
+      typeof chartError.error?.message !== "string"
+    ) {
+      fail("release chart history endpoint returned an invalid provider error");
+    }
+  } else {
+    fail(
+      `release chart history endpoint failed with status ${chartResponse.status}`,
+    );
+  }
+  const chartEquityResponse = await fetchText(
+    `${baseUrl}/api/market/chart/bars?symbol=AAPL&timeframe=1h&range=1M`,
+    { headers: { cookie: loginCookie } },
+  );
+  if (chartEquityResponse.status !== 409) {
+    fail(
+      `release chart equity request without Alpaca key returned ${chartEquityResponse.status} instead of 409`,
+    );
+  }
+  const chartEquityGap = parseJson(
+    chartEquityResponse.body,
+    "release chart equity gap",
+  );
+  if (
+    chartEquityGap.error?.code !== "missing_credentials" ||
+    !String(chartEquityGap.error?.message ?? "").includes("Settings") ||
+    JSON.stringify(chartEquityGap).includes('"bars"')
+  ) {
+    fail("release Alpaca chart request did not return a clear settings gap without bars");
+  }
+  const chartEquitySearch = await fetchText(
+    `${baseUrl}/api/market/chart/symbols?query=spy`,
+    { headers: { cookie: loginCookie } },
+  );
+  if (chartEquitySearch.status !== 200) {
+    fail(
+      `release chart equity search failed with status ${chartEquitySearch.status}`,
+    );
+  }
+  const equitySearch = parseJson(
+    chartEquitySearch.body,
+    "release chart equity search",
+  );
+  if (
+    equitySearch.source !== "alpaca" ||
+    equitySearch.venue !== "Alpaca" ||
+    equitySearch.symbols?.[0]?.symbol !== "SPY" ||
+    equitySearch.symbols?.[0]?.assetClass !== "us_etf" ||
+    equitySearch.symbols?.[0]?.source !== "alpaca" ||
+    JSON.stringify(equitySearch.symbols?.[0]?.supportedTimeframes) !==
+      JSON.stringify(["5m", "15m", "1h", "1d"]) ||
+    equitySearch.providers?.find((provider) => provider.id === "alpaca")?.state !==
+      "gap"
+  ) {
+    fail("release Alpaca symbol search metadata or key gap was invalid");
+  }
+  const chartWorkspaceUnauth = await fetchText(
+    `${baseUrl}/api/market/chart/workspace`,
+  );
+  if (chartWorkspaceUnauth.status !== 401) {
+    fail("release chart workspace endpoint is accessible without a session");
+  }
+  const chartWorkspaceEmpty = await fetchText(
+    `${baseUrl}/api/market/chart/workspace`,
+    { headers: { cookie: loginCookie } },
+  );
+  if (
+    chartWorkspaceEmpty.status !== 200 ||
+    parseJson(chartWorkspaceEmpty.body, "release chart workspace").status !== "empty"
+  ) {
+    fail("release chart workspace endpoint did not start empty");
+  }
+  const releaseWorkspaceIndicators = [
+    { id: "ind-1", type: "ema", inputs: { length: 20 }, hidden: false },
+  ];
+  const releaseWorkspaceCells = [
+    {
+      id: "cell-1",
+      selection: { symbol: "BTC-USD", timeframe: "1h", rangePreset: "1M" },
+      indicators: releaseWorkspaceIndicators,
+    },
+    {
+      id: "cell-2",
+      selection: { symbol: "ETH-USD", timeframe: "1h", rangePreset: "1M" },
+      indicators: [],
+    },
+    {
+      id: "cell-3",
+      selection: { symbol: "SOL-USD", timeframe: "1h", rangePreset: "1M" },
+      indicators: [],
+    },
+    {
+      id: "cell-4",
+      selection: { symbol: "BTC-USD", timeframe: "4h", rangePreset: "1M" },
+      indicators: [],
+    },
+  ];
+  const releaseWorkspaceState = {
+    schemaVersion: 2,
+    layout: "single",
+    activeCellId: "cell-1",
+    cells: releaseWorkspaceCells,
+    selection: { symbol: "BTC-USD", timeframe: "1h", rangePreset: "1M" },
+    panel: "objects",
+    indicators: releaseWorkspaceIndicators,
+    drawingsBySymbol: { "BTC-USD": { version: 1, drawings: [] } },
+    drawingTools: { magnet: "off", stay: false },
+    watchlist: { selectedSymbol: "BTC-USD" },
+  };
+  const workspaceSave = await fetchText(
+    `${baseUrl}/api/market/chart/workspace`,
+    {
+      method: "PUT",
+      headers: {
+        ...mutationHeaders,
+        cookie: loginCookie,
+        "x-csrf-token": csrfToken,
+      },
+      body: JSON.stringify(releaseWorkspaceState),
+    },
+  );
+  if (workspaceSave.status !== 200) {
+    fail(`release chart workspace save failed with status ${workspaceSave.status}`);
+  }
+  const workspaceSaveBody = parseJson(workspaceSave.body, "release chart workspace save");
+  if (
+    workspaceSaveBody.status !== "saved" ||
+    JSON.stringify(workspaceSaveBody.state) !== JSON.stringify(releaseWorkspaceState)
+  ) {
+    fail("release chart workspace save did not return the validated state");
+  }
+  const workspaceLoaded = await fetchText(
+    `${baseUrl}/api/market/chart/workspace`,
+    { headers: { cookie: loginCookie } },
+  );
+  if (
+    workspaceLoaded.status !== 200 ||
+    parseJson(workspaceLoaded.body, "release chart workspace loaded").status !== "ok" ||
+    parseJson(workspaceLoaded.body, "release chart workspace loaded").state
+      ?.indicators?.[0]?.type !== "ema"
+  ) {
+    fail("release chart workspace did not persist in Postgres");
+  }
+  const releaseSavedLayout = {
+    schemaVersion: 1,
+    id: "release-layout-grid",
+    name: "Release 2x2 grid",
+    layout: "grid",
+    activeCellId: "cell-2",
+    cells: releaseWorkspaceCells,
+  };
+  const releaseLayoutSave = await fetchText(
+    `${baseUrl}/api/market/chart/layouts/${releaseSavedLayout.id}`,
+    {
+      method: "PUT",
+      headers: {
+        ...mutationHeaders,
+        cookie: loginCookie,
+        "x-csrf-token": csrfToken,
+      },
+      body: JSON.stringify(releaseSavedLayout),
+    },
+  );
+  if (releaseLayoutSave.status !== 200) {
+    fail(
+      `release chart layout save failed with status ${releaseLayoutSave.status}`,
+    );
+  }
+  const releaseLayoutList = await fetchText(
+    `${baseUrl}/api/market/chart/layouts`,
+    { headers: { cookie: loginCookie } },
+  );
+  if (
+    releaseLayoutList.status !== 200 ||
+    parseJson(releaseLayoutList.body, "release chart layouts").layouts?.[0]?.id !==
+      releaseSavedLayout.id
+  ) {
+    fail("release chart layouts did not persist in Postgres");
+  }
+  step("checking optional PineTS add-on is disabled by default and the core image is Pine-free");
+  const pinetsStatusUnauth = await fetchText(
+    `${baseUrl}/api/market/chart/pinets/status`,
+  );
+  if (pinetsStatusUnauth.status !== 401) {
+    fail("release PineTS add-on status endpoint is accessible without a session");
+  }
+  const pinetsStatusResponse = await fetchText(
+    `${baseUrl}/api/market/chart/pinets/status`,
+    { headers: { cookie: loginCookie } },
+  );
+  if (pinetsStatusResponse.status !== 200) {
+    fail(
+      `release PineTS add-on status failed with status ${pinetsStatusResponse.status}`,
+    );
+  }
+  const pinetsStatus = parseJson(pinetsStatusResponse.body, "release pinets status");
+  if (
+    pinetsStatus.status !== "disabled" ||
+    pinetsStatus.enabled !== false ||
+    pinetsStatus.license !== "AGPL-3.0-only" ||
+    pinetsStatus.previewUrl !== null
+  ) {
+    fail("release stack did not report the optional PineTS add-on as disabled by default");
+  }
+  const pinetsProxyUnauth = await fetchText(`${baseUrl}/pinets-addon/index.html`);
+  if (pinetsProxyUnauth.status !== 401) {
+    fail("release PineTS proxy is accessible without a session");
+  }
+  const pinetsProxyDisabled = await fetchText(`${baseUrl}/pinets-addon/index.html`, {
+    headers: { cookie: loginCookie },
+  });
+  if (pinetsProxyDisabled.status !== 404) {
+    fail("release PineTS proxy answered while the optional add-on was disabled");
+  }
+  const appEnv = parseJson(inspect(appId, "{{json .Config.Env}}"), "release app env");
+  if (
+    Array.isArray(appEnv) &&
+    appEnv.some(
+      (entry) =>
+        typeof entry === "string" &&
+        entry.startsWith("CHARTHEART_PINETS_ADDON_URL=") &&
+        entry !== "CHARTHEART_PINETS_ADDON_URL=",
+    )
+  ) {
+    fail("release core-only app must not receive a configured PineTS add-on URL");
+  }
+  const runningServices = composeOut(["ps", "--services", "--status", "running"])
+    .split(/\r?\n/)
+    .filter(Boolean);
+  if (runningServices.includes("pinets-worker")) {
+    fail("release stack started the optional pinets-worker without opting in");
+  }
+  const coreImageProbe = runOut("docker", [
+    "run",
+    "--rm",
+    "--entrypoint",
+    "node",
+    expectedImageValue,
+    "-e",
+    [
+      "const fs=require('node:fs');",
+      "if(fs.existsSync('/app/addons')){console.error('addons directory present');process.exit(2)}",
+      "for(const file of ['/app/package.json','/app/pnpm-lock.yaml']){",
+      "const text=fs.readFileSync(file,'utf8');",
+      "if(/(^|[^A-Za-z0-9_-])(pinets|@luxalgo\\/vela-pinets|@vela-pinets)(?=$|[^A-Za-z0-9_-])/.test(text)){console.error('PineTS reference in '+file);process.exit(3)}",
+      "}",
+      "for(const path of ['/app/node_modules/pinets','/app/node_modules/@luxalgo/vela-pinets','/app/apps/web/node_modules/pinets','/app/apps/web/node_modules/@luxalgo/vela-pinets']){",
+      "if(fs.existsSync(path)){console.error('PineTS package present: '+path);process.exit(4)}",
+      "}",
+      "console.log('release-core-image-pine-free');",
+    ].join(""),
+  ]);
+  if (coreImageProbe !== "release-core-image-pine-free") {
+    fail(`release core image contains PineTS add-on files or dependencies: ${coreImageProbe}`);
+  }
+
+  const noticesResponse = await fetchText(`${baseUrl}/third-party-notices.txt`);
+  if (
+    noticesResponse.status !== 200 ||
+    !noticesResponse.body.includes("LuxAlgo") ||
+    !noticesResponse.body.includes("ATTRIBUTION REQUIREMENT")
+  ) {
+    fail("release image did not serve the Vela attribution notice");
   }
 
   const migrated = parseJson(
@@ -435,7 +750,7 @@ async function main() {
 
   const marker = randomBytes(8).toString("hex");
   process.stdout.write(
-    `release-install: PASS (${expectedImageValue}; health, SPA, setup/login, vault, Market Pulse, news calendar, DB migrations, queue/worker, caps, secret isolation; marker=${marker})\n`,
+    `release-install: PASS (${expectedImageValue}; health, SPA, setup/login, vault, Market Pulse, news calendar, chart workspace, DB migrations, queue/worker, optional PineTS add-on disabled by default, core image Pine-free, caps, secret isolation; marker=${marker})\n`,
   );
 }
 

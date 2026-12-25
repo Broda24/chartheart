@@ -573,6 +573,12 @@ export function WorkspaceShell({
         <main className="workspace workspace-charts">
           <ChartsPage
             symbol={searchParam(path, "symbol")}
+            timeframe={searchParam(path, "timeframe")}
+            range={searchParam(path, "range")}
+            layout={searchParam(path, "layout")}
+            theme={theme}
+            csrfToken={session.csrfToken}
+            onRefreshSession={onRefreshSession}
             {...(onNavigate === undefined ? {} : { onNavigate })}
           />
         </main>

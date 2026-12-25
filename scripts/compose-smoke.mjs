@@ -72,6 +72,7 @@ const composeEnv = {
   CHARTHEART_PUBLIC_ORIGIN: `http://127.0.0.1:${hostPort}`,
   CHARTHEART_FIXTURE_PORT: fixturePort,
   CHARTHEART_MACRO_FIXTURE_PORT: process.env.CHARTHEART_SMOKE_MACRO_FIXTURE_PORT ?? "18082",
+  CHARTHEART_PINETS_ADDON_URL: "",
 };
 
 function fail(message) {
@@ -223,6 +224,73 @@ async function fetchText(url, init = {}) {
   return { status: response.status, headers: response.headers, body };
 }
 
+async function openSseStream(url, headers) {
+  const controller = new AbortController();
+  let response;
+  try {
+    response = await fetch(url, {
+      headers,
+      signal: controller.signal,
+    });
+  } catch (error) {
+    fail(`SSE request to ${url} failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (response.status !== 200 || response.body === null) {
+    fail(`SSE request to ${url} failed with status ${response.status}`);
+  }
+  if (!String(response.headers.get("content-type") ?? "").includes("text/event-stream")) {
+    fail("chart stream did not return text/event-stream");
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  return {
+    async next(predicate, timeoutMs = 15_000) {
+      const deadline = Date.now() + timeoutMs;
+      for (;;) {
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary !== -1) {
+          const block = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          if (predicate(block)) {
+            return block;
+          }
+          boundary = buffer.indexOf("\n\n");
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw new Error("SSE event did not arrive before timeout");
+        }
+        let timer;
+        let read;
+        try {
+          read = await Promise.race([
+            reader.read(),
+            new Promise((_, reject) => {
+              timer = setTimeout(
+                () => reject(new Error("SSE event did not arrive before timeout")),
+                remaining,
+              );
+            }),
+          ]);
+        } finally {
+          if (timer !== undefined) {
+            clearTimeout(timer);
+          }
+        }
+        if (read.done) {
+          throw new Error("SSE stream ended before the expected event");
+        }
+        buffer += decoder.decode(read.value, { stream: true });
+      }
+    },
+    close() {
+      controller.abort();
+      void reader.cancel().catch(() => undefined);
+    },
+  };
+}
+
 function assertHealthyLogs(logText) {
   const lines = logText
     .split(/\r?\n/)
@@ -272,8 +340,54 @@ async function waitForHealth(baseUrl) {
 }
 
 async function main(providerFixture) {
+  step("checking the optional pinets profile is disabled by default");
+  const defaultServices = composeOut(["config", "--services"])
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .sort();
+  if (
+    defaultServices.includes("pinets-worker") ||
+    !["app", "postgres", "worker"].every((service) => defaultServices.includes(service))
+  ) {
+    fail(
+      `core Compose stack must keep pinets-worker disabled by default and include app/postgres/worker (got ${defaultServices.join(", ")})`,
+    );
+  }
+  const profiledServices = composeOut(["--profile", "pinets", "config", "--services"])
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .sort();
+  if (!profiledServices.includes("pinets-worker")) {
+    fail("pinets Compose profile does not include the pinets-worker add-on service");
+  }
+
   step("building core image");
   compose(["build"], { timeout: 600_000 });
+
+  step("checking the core image excludes the PineTS add-on");
+  const coreProbe = runOut("docker", [
+    "run",
+    "--rm",
+    "--entrypoint",
+    "node",
+    "chartheart-core:local",
+    "-e",
+    [
+      "const fs=require('node:fs');",
+      "if(fs.existsSync('/app/addons')){console.error('addons directory present');process.exit(2)}",
+      "for(const file of ['/app/package.json','/app/pnpm-lock.yaml']){",
+      "const text=fs.readFileSync(file,'utf8');",
+      "if(/(^|[^A-Za-z0-9_-])(pinets|@luxalgo\\/vela-pinets|@vela-pinets)(?=$|[^A-Za-z0-9_-])/.test(text)){console.error('PineTS reference in '+file);process.exit(3)}",
+      "}",
+      "for(const path of ['/app/node_modules/pinets','/app/node_modules/@luxalgo/vela-pinets','/app/apps/web/node_modules/pinets','/app/apps/web/node_modules/@luxalgo/vela-pinets']){",
+      "if(fs.existsSync(path)){console.error('PineTS package present: '+path);process.exit(4)}",
+      "}",
+      "console.log('core-image-pine-free');",
+    ].join(""),
+  ]);
+  if (coreProbe !== "core-image-pine-free") {
+    fail(`core image contains PineTS add-on files or dependencies: ${coreProbe}`);
+  }
 
   step("starting app, worker and postgres");
   compose(["up", "-d", "--wait", "--wait-timeout", "180"], { timeout: 240_000 });
@@ -521,9 +635,54 @@ async function main(providerFixture) {
     fail("expected expand and contract migrations to be recorded");
   }
 
-  step("checking Secret Vault provider settings, rotation, locked vault and Audit Log");
   const activeCookie = newLoginCookie;
   const activeCsrf = String(newLoginBody.csrfToken);
+
+  step("checking optional PineTS add-on is disabled in the core-only stack");
+  if (
+    Array.isArray(appEnv) &&
+    appEnv.some(
+      (entry) =>
+        typeof entry === "string" &&
+        entry.startsWith("CHARTHEART_PINETS_ADDON_URL=") &&
+        entry !== "CHARTHEART_PINETS_ADDON_URL=",
+    )
+  ) {
+    fail("core-only app must not receive a configured PineTS add-on URL");
+  }
+  const pinetsStatusResponse = await fetchText(
+    `${baseUrl}/api/market/chart/pinets/status`,
+    { headers: { cookie: activeCookie } },
+  );
+  if (pinetsStatusResponse.status !== 200) {
+    fail(
+      `PineTS add-on status failed with status ${pinetsStatusResponse.status}`,
+    );
+  }
+  const pinetsStatus = parseJson(
+    pinetsStatusResponse.body,
+    "pinets add-on status",
+  );
+  if (
+    pinetsStatus.status !== "disabled" ||
+    pinetsStatus.enabled !== false ||
+    pinetsStatus.license !== "AGPL-3.0-only" ||
+    pinetsStatus.previewUrl !== null
+  ) {
+    fail("core-only stack did not report the PineTS add-on as disabled by default");
+  }
+  const pinetsProxyUnauth = await fetchText(`${baseUrl}/pinets-addon/index.html`);
+  if (pinetsProxyUnauth.status !== 401) {
+    fail("PineTS proxy was accessible without an Admin session");
+  }
+  const pinetsProxyDisabled = await fetchText(`${baseUrl}/pinets-addon/index.html`, {
+    headers: { cookie: activeCookie },
+  });
+  if (pinetsProxyDisabled.status !== 404) {
+    fail("PineTS proxy was reachable while the add-on was disabled");
+  }
+
+  step("checking Secret Vault provider settings, rotation, locked vault and Audit Log");
   const settingsBaseHeaders = {
     origin,
     "sec-fetch-site": "same-origin",
@@ -537,6 +696,8 @@ async function main(providerFixture) {
   const providerKeyOne = ["smoke", "provider", "key", randomUUID()].join("-");
   const providerKeyTwo = ["smoke", "provider", "key", randomUUID()].join("-");
   const invalidProviderKey = ["invalid", randomUUID()].join("-");
+  const alpacaApiKey = ["smoke", "alpaca", "key", randomUUID()].join("-");
+  const alpacaApiSecret = ["smoke", "alpaca", "secret", randomUUID()].join("-");
   const vaultKeyBase64Values = [
     vaultKeyVersionOne.toString("base64"),
     vaultKeyVersionTwo.toString("base64"),
@@ -545,6 +706,8 @@ async function main(providerFixture) {
     providerKeyOne,
     providerKeyTwo,
     invalidProviderKey,
+    alpacaApiKey,
+    alpacaApiSecret,
     ...vaultKeyBase64Values,
   ];
   const assertNoSecret = (text, label) => {
@@ -1287,6 +1450,21 @@ async function main(providerFixture) {
     }
     return parseJson(response.body, `market ${path}`);
   };
+  const chartGet = async (path) => {
+    const response = await fetchText(`${baseUrl}${path}`, {
+      headers: { cookie: activeCookie },
+    });
+    if (response.status !== 200) {
+      fail(`market endpoint ${path} failed with status ${response.status}`);
+    }
+    return parseJson(response.body, `market ${path}`);
+  };
+  const chartUnauth = await fetchText(
+    `${baseUrl}/api/market/chart/bars?symbol=BTC-USD&timeframe=1h`,
+  );
+  if (chartUnauth.status !== 401) {
+    fail("chart history endpoint was accessible without a session");
+  }
   const marketSnapshot = await marketGet("/api/market/snapshot");
   if (!Array.isArray(marketSnapshot.tiles) || marketSnapshot.tiles.length !== 6) {
     fail("market snapshot did not return all six validated tiles");
@@ -1340,6 +1518,591 @@ async function main(providerFixture) {
     topMovers.usLargeCaps.items?.length !== 0
   ) {
     fail("top movers did not match validated crypto fixture and explicit US gap state");
+  }
+  const chartHistory = await chartGet(
+    "/api/market/chart/bars?symbol=BTC-USD&timeframe=1h&range=1M",
+  );
+  if (
+    chartHistory.status !== "ready" ||
+    chartHistory.symbol !== "BTC-USD" ||
+    chartHistory.timeframe !== "1h" ||
+    chartHistory.source !== "coinbase" ||
+    chartHistory.venue !== "Coinbase" ||
+    chartHistory.delayTier !== "real-time" ||
+    chartHistory.freshness !== "live" ||
+    !Array.isArray(chartHistory.bars) ||
+    chartHistory.bars.length !== 720 ||
+    chartHistory.bars.at(-1)?.close !== "96123.45" ||
+    chartHistory.snapshotId?.startsWith?.("sha256:") !== true ||
+    chartHistory.aggregation?.aggregated !== false ||
+    chartHistory.aggregation?.sourceTimeframe !== "1h" ||
+    chartHistory.aggregation?.providerGranularitySeconds !== 3600 ||
+    chartHistory.aggregation?.label !== "Coinbase 1h candles" ||
+    chartHistory.coverage?.rangePreset !== "1M" ||
+    chartHistory.coverage?.requestedBars !== 720 ||
+    chartHistory.coverage?.returnedBars !== 720 ||
+    chartHistory.coverage?.truncated !== false
+  ) {
+    fail("chart history endpoint did not match the validated deep Coinbase fixture");
+  }
+  for (let index = 1; index < chartHistory.bars.length; index += 1) {
+    if (
+      chartHistory.bars[index].timestampMs -
+        chartHistory.bars[index - 1].timestampMs !==
+      3_600_000
+    ) {
+      fail("chart history bars were not contiguous hourly bars");
+    }
+  }
+  const aggregatedChart = await chartGet(
+    "/api/market/chart/bars?symbol=BTC-USD&timeframe=4h&range=1M",
+  );
+  if (
+    aggregatedChart.status !== "ready" ||
+    aggregatedChart.timeframe !== "4h" ||
+    aggregatedChart.aggregation?.aggregated !== true ||
+    aggregatedChart.aggregation?.sourceTimeframe !== "1h" ||
+    aggregatedChart.aggregation?.label !== "Aggregated from Coinbase 1h candles" ||
+    aggregatedChart.coverage?.requestedBars !== 180 ||
+    aggregatedChart.coverage?.returnedBars !== 180 ||
+    !Array.isArray(aggregatedChart.bars) ||
+    aggregatedChart.bars.length !== 180 ||
+    aggregatedChart.bars.at(-1)?.close !== "96123.45"
+  ) {
+    fail("aggregated 4h chart history did not match deterministic aggregation");
+  }
+  const chartSearchUnauth = await fetchText(
+    `${baseUrl}/api/market/chart/symbols?query=link`,
+  );
+  if (chartSearchUnauth.status !== 401) {
+    fail("chart symbol search endpoint was accessible without a session");
+  }
+  const chartSearch = await chartGet(
+    "/api/market/chart/symbols?query=link",
+  );
+  if (
+    chartSearch.source !== "coinbase" ||
+    chartSearch.venue !== "Coinbase" ||
+    chartSearch.error !== null ||
+    chartSearch.symbols?.[0]?.symbol !== "LINK-USD" ||
+    chartSearch.symbols?.[0]?.name !== "Chainlink" ||
+    chartSearch.symbols?.[0]?.precision !== 2 ||
+    chartSearch.symbols?.[0]?.quote !== "USD"
+  ) {
+    fail("chart symbol search did not return validated Coinbase products");
+  }
+  const streamUnauth = await fetchText(
+    `${baseUrl}/api/market/chart/stream?symbol=BTC-USD&timeframe=1h`,
+  );
+  if (streamUnauth.status !== 401) {
+    fail("chart stream endpoint was accessible without a session");
+  }
+  const stream = await openSseStream(
+    `${baseUrl}/api/market/chart/stream?symbol=BTC-USD&timeframe=1h`,
+    { cookie: activeCookie },
+  );
+  try {
+    await stream.next(
+      (block) => block.includes("event: status") && block.includes('"state":"live"'),
+    );
+    await stream.next((block) => block.includes("event: bars"));
+    await fixturePost("/__fixture/chart/tick", {
+      symbol: "BTC-USD",
+      granularity: 3600,
+      close: "97000.00",
+    });
+    await stream.next(
+      (block) =>
+        block.includes("event: bars") && block.includes("97000.00"),
+    );
+    const fixtureBeforeAppend = parseJson(
+      (
+        await fetchText(
+          `${fixtureBaseUrl}/__fixture/chart?symbol=BTC-USD&timeframe=1h&range=1D`,
+        )
+      ).body,
+      "fixture chart before append",
+    );
+    const expectedNewTimestamp =
+      fixtureBeforeAppend.bars.at(-1).timestampMs + 3_600_000;
+    await fixturePost("/__fixture/chart/append", {
+      symbol: "BTC-USD",
+      granularity: 3600,
+    });
+    await stream.next(
+      (block) =>
+        block.includes("event: bars") &&
+        block.includes(`"timestampMs":${expectedNewTimestamp}`),
+    );
+    await fixturePost("/__fixture/state", { marketMode: "error" });
+    await stream.next(
+      (block) => block.includes("event: status") && block.includes('"state":"stale"'),
+    );
+    await fixturePost("/__fixture/state", { marketMode: "valid" });
+    await stream.next(
+      (block) =>
+        block.includes("event: status") &&
+        block.includes('"state":"live"') &&
+        block.includes("error\":null"),
+    );
+  } finally {
+    stream.close();
+    await fixturePost("/__fixture/reset", {});
+  }
+  step("running live chart update soak and container memory check");
+  const readMemoryMiB = (id) => {
+    const raw = runOut("docker", [
+      "stats",
+      "--no-stream",
+      "--format",
+      "{{.MemUsage}}",
+      id,
+    ]);
+    const match = /^([0-9.]+)\s*([A-Za-z]+)/.exec(raw);
+    if (match === null) {
+      fail(`cannot parse container memory usage: ${raw}`);
+    }
+    const value = Number(match[1]);
+    const unit = match[2].toLowerCase();
+    if (!Number.isFinite(value)) {
+      fail(`invalid container memory usage: ${raw}`);
+    }
+    if (unit.startsWith("gi")) {
+      return value * 1024;
+    }
+    if (unit.startsWith("mi")) {
+      return value;
+    }
+    if (unit.startsWith("ki")) {
+      return value / 1024;
+    }
+    if (unit.startsWith("g")) {
+      return value * 1024;
+    }
+    if (unit.startsWith("m")) {
+      return value;
+    }
+    if (unit.startsWith("k")) {
+      return value / 1024;
+    }
+    return value / (1024 * 1024);
+  };
+  const soakSecondsValue = Number(
+    process.env.CHARTHEART_SMOKE_SOAK_SECONDS ?? "6",
+  );
+  const soakDurationMs =
+    Math.max(2, Number.isFinite(soakSecondsValue) ? soakSecondsValue : 6) * 1000;
+  const memoryBeforeMiB = readMemoryMiB(appId);
+  const soakStream = await openSseStream(
+    `${baseUrl}/api/market/chart/stream?symbol=BTC-USD&timeframe=1h`,
+    { cookie: activeCookie },
+  );
+  let soakUpdates = 0;
+  let lastSoakClose = null;
+  try {
+    await soakStream.next(
+      (block) =>
+        block.includes("event: status") && block.includes('"state":"live"'),
+    );
+    await soakStream.next((block) => block.includes("event: bars"));
+    const soakStartedAt = Date.now();
+    while (Date.now() - soakStartedAt < soakDurationMs) {
+      soakUpdates += 1;
+      const close = (96100 + soakUpdates).toFixed(2);
+      await fixturePost("/__fixture/chart/tick", {
+        symbol: "BTC-USD",
+        granularity: 3600,
+        close,
+      });
+      await soakStream.next(
+        (block) =>
+          block.includes("event: bars") && block.includes(`"close":"${close}"`),
+        15_000,
+      );
+      lastSoakClose = close;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  } finally {
+    soakStream.close();
+    await fixturePost("/__fixture/reset", {});
+  }
+  if (soakUpdates < 2 || lastSoakClose === null) {
+    fail("chart stream soak received too few live updates");
+  }
+  const memoryAfterMiB = readMemoryMiB(appId);
+  const soakProcessState = inspect(
+    appId,
+    "{{.State.OOMKilled}} {{.RestartCount}}",
+  );
+  const [oomKilled = "", restartCount = ""] = soakProcessState.split(/\s+/);
+  if (oomKilled !== "false" || restartCount !== "0") {
+    fail(
+      `app container state changed during soak: OOMKilled=${oomKilled} RestartCount=${restartCount}`,
+    );
+  }
+  if (memoryAfterMiB > 768 * 0.95) {
+    fail(
+      `app container memory approached the 768 MB cap during soak: ${memoryAfterMiB.toFixed(1)} MiB`,
+    );
+  }
+  if (memoryAfterMiB - memoryBeforeMiB > 128) {
+    fail(
+      `app container memory grew unexpectedly during soak: ${memoryBeforeMiB.toFixed(1)} MiB -> ${memoryAfterMiB.toFixed(1)} MiB`,
+    );
+  }
+  process.stdout.write(
+    `compose-smoke: soak PASS updates=${soakUpdates} durationMs=${soakDurationMs} appMemMiB=${memoryBeforeMiB.toFixed(1)}->${memoryAfterMiB.toFixed(1)} capMiB=768\n`,
+  );
+
+  const alpacaMissingChart = await fetchText(
+    `${baseUrl}/api/market/chart/bars?symbol=AAPL&timeframe=1h&range=1M`,
+    { headers: { cookie: activeCookie } },
+  );
+  if (alpacaMissingChart.status !== 409) {
+    fail(
+      `missing Alpaca key chart request returned ${alpacaMissingChart.status} instead of 409`,
+    );
+  }
+  const alpacaMissingBody = parseJson(
+    alpacaMissingChart.body,
+    "missing Alpaca chart gap",
+  );
+  if (
+    alpacaMissingBody.error?.code !== "missing_credentials" ||
+    !String(alpacaMissingBody.error?.message ?? "").includes("Settings") ||
+    JSON.stringify(alpacaMissingBody).includes('"bars"')
+  ) {
+    fail("missing Alpaca key did not return an explicit settings gap without bars");
+  }
+  assertNoSecret(alpacaMissingChart.body, "missing Alpaca chart response");
+  const saveAlpacaResponse = await fetchText(
+    `${baseUrl}/api/settings/providers/alpaca/credentials`,
+    {
+      method: "PUT",
+      headers: settingsHeaders,
+      body: JSON.stringify({
+        credentials: { api_key: alpacaApiKey, api_secret: alpacaApiSecret },
+      }),
+    },
+  );
+  if (saveAlpacaResponse.status !== 200) {
+    fail(`Alpaca credentials save failed with status ${saveAlpacaResponse.status}`);
+  }
+  assertNoSecret(saveAlpacaResponse.body, "Alpaca credentials save response");
+  const saveAlpacaBody = parseJson(saveAlpacaResponse.body, "Alpaca credentials save");
+  if (
+    saveAlpacaBody.result?.outcome !== "created" ||
+    saveAlpacaBody.provider?.state !== "configured"
+  ) {
+    fail("Alpaca credentials were not stored configured");
+  }
+  const alpacaVaultRows = readVaultRows().filter((row) => row.provider === "alpaca");
+  if (alpacaVaultRows.length !== 2) {
+    fail("Alpaca credentials were not encrypted as two vault rows");
+  }
+  for (const row of alpacaVaultRows) {
+    const cipherText = Buffer.from(String(row.ciphertext), "base64").toString("utf8");
+    for (const secret of [alpacaApiKey, alpacaApiSecret]) {
+      if (cipherText.includes(secret)) {
+        fail("Alpaca vault ciphertext contains plaintext secret material");
+      }
+    }
+  }
+  const alpacaChart = await chartGet(
+    "/api/market/chart/bars?symbol=AAPL&timeframe=1h&range=1M",
+  );
+  const alpacaFixtureResponse = await fetchText(
+    `${fixtureBaseUrl}/__fixture/chart?symbol=AAPL&timeframe=1h&range=1M`,
+  );
+  if (alpacaFixtureResponse.status !== 200) {
+    fail("Alpaca chart fixture was unavailable");
+  }
+  const alpacaFixtureChart = parseJson(
+    alpacaFixtureResponse.body,
+    "Alpaca fixture chart",
+  );
+  if (
+    alpacaChart.status !== "ready" ||
+    alpacaChart.symbol !== "AAPL" ||
+    alpacaChart.name !== "Apple" ||
+    alpacaChart.assetClass !== "us_equity" ||
+    alpacaChart.timeframe !== "1h" ||
+    alpacaChart.source !== "alpaca" ||
+    alpacaChart.sourceLabel !== "Alpaca IEX" ||
+    alpacaChart.venue !== "Alpaca" ||
+    alpacaChart.delayTier !== "real-time" ||
+    alpacaChart.freshness !== "live" ||
+    alpacaChart.precision !== 2 ||
+    alpacaChart.tickSize !== "0.01" ||
+    alpacaChart.aggregation?.label !== "Alpaca IEX 1h bars" ||
+    alpacaChart.coverage?.rangePreset !== "1M" ||
+    alpacaChart.coverage?.requestedBars !== 720 ||
+    alpacaChart.coverage?.returnedBars !== 720 ||
+    alpacaChart.coverage?.truncated !== false ||
+    !Array.isArray(alpacaChart.bars) ||
+    alpacaChart.bars.length !== 720 ||
+    alpacaChart.bars.at(-1)?.close !== "228.60" ||
+    alpacaChart.snapshotId?.startsWith?.("sha256:") !== true ||
+    JSON.stringify(alpacaChart.bars) !== JSON.stringify(alpacaFixtureChart.bars)
+  ) {
+    fail("Alpaca chart history did not match the validated fixture");
+  }
+  assertNoSecret(JSON.stringify(alpacaChart), "Alpaca chart response");
+  const alpacaSearch = await chartGet("/api/market/chart/symbols?query=spy");
+  if (
+    alpacaSearch.source !== "alpaca" ||
+    alpacaSearch.venue !== "Alpaca" ||
+    alpacaSearch.error !== null ||
+    alpacaSearch.providers?.find((provider) => provider.id === "alpaca")?.state !==
+      "ready" ||
+    alpacaSearch.symbols?.[0]?.symbol !== "SPY" ||
+    alpacaSearch.symbols?.[0]?.assetClass !== "us_etf" ||
+    alpacaSearch.symbols?.[0]?.venue !== "Alpaca" ||
+    alpacaSearch.symbols?.[0]?.precision !== 2 ||
+    JSON.stringify(alpacaSearch.symbols?.[0]?.supportedTimeframes) !==
+      JSON.stringify(["5m", "15m", "1h", "1d"])
+  ) {
+    fail("Alpaca symbol search did not return US ETF metadata");
+  }
+  assertNoSecret(JSON.stringify(alpacaSearch), "Alpaca symbol search response");
+  const alpacaUnsupported = await fetchText(
+    `${baseUrl}/api/market/chart/bars?symbol=AAPL&timeframe=4h&range=1M`,
+    { headers: { cookie: activeCookie } },
+  );
+  if (
+    alpacaUnsupported.status !== 400 ||
+    parseJson(alpacaUnsupported.body, "Alpaca unsupported timeframe").error?.code !==
+      "unsupported_timeframe"
+  ) {
+    fail("Alpaca unsupported timeframe did not return an explicit 400");
+  }
+  const alpacaStream = await openSseStream(
+    `${baseUrl}/api/market/chart/stream?symbol=AAPL&timeframe=1h`,
+    { cookie: activeCookie },
+  );
+  try {
+    await alpacaStream.next(
+      (block) =>
+        block.includes("event: status") &&
+        block.includes('"state":"live"') &&
+        block.includes("Alpaca IEX 1h bars"),
+    );
+    await alpacaStream.next((block) => block.includes("event: bars"));
+    await fixturePost("/__fixture/chart/tick", {
+      symbol: "AAPL",
+      granularity: 3600,
+      close: "231.45",
+    });
+    await alpacaStream.next(
+      (block) =>
+        block.includes("event: bars") && block.includes("231.45"),
+    );
+    await fixturePost("/__fixture/state", { alpacaMode: "rate_limited" });
+    const alpacaLimitedResponse = await fetchText(
+      `${baseUrl}/api/market/chart/bars?symbol=AAPL&timeframe=1h&range=1W`,
+      { headers: { cookie: activeCookie } },
+    );
+    if (
+      alpacaLimitedResponse.status !== 429 ||
+      parseJson(alpacaLimitedResponse.body, "Alpaca rate limit").error?.code !==
+        "rate_limited" ||
+      parseJson(alpacaLimitedResponse.body, "Alpaca rate limit").error
+        ?.retryAfterSeconds !== 5
+    ) {
+      fail("Alpaca rate limit did not return an explicit 429 with Retry-After");
+    }
+    assertNoSecret(alpacaLimitedResponse.body, "Alpaca rate limit response");
+    await alpacaStream.next(
+      (block) => block.includes("event: status") && block.includes('"state":"stale"'),
+    );
+    await fixturePost("/__fixture/state", { alpacaMode: "malformed" });
+    const alpacaMalformedResponse = await fetchText(
+      `${baseUrl}/api/market/chart/bars?symbol=AAPL&timeframe=1h&range=1D`,
+      { headers: { cookie: activeCookie } },
+    );
+    if (
+      alpacaMalformedResponse.status !== 502 ||
+      !alpacaMalformedResponse.body.includes("invalid_payload") ||
+      alpacaMalformedResponse.body.includes("fixture-alpaca-payload-marker")
+    ) {
+      fail("Alpaca malformed payload was not rejected safely");
+    }
+    await fixturePost("/__fixture/state", { alpacaMode: "valid" });
+    await alpacaStream.next(
+      (block) =>
+        block.includes("event: status") &&
+        block.includes('"state":"live"') &&
+        block.includes("error\":null"),
+    );
+  } finally {
+    alpacaStream.close();
+    await fixturePost("/__fixture/reset", {});
+  }
+  const noticesResponse = await fetchText(`${baseUrl}/third-party-notices.txt`);
+  if (
+    noticesResponse.status !== 200 ||
+    !noticesResponse.body.includes("LuxAlgo") ||
+    !noticesResponse.body.includes("ATTRIBUTION REQUIREMENT")
+  ) {
+    fail("Vela third-party attribution notice was not served");
+  }
+  const chartWorkspaceUnauth = await fetchText(
+    `${baseUrl}/api/market/chart/workspace`,
+  );
+  if (chartWorkspaceUnauth.status !== 401) {
+    fail("chart workspace endpoint was accessible without a session");
+  }
+  const chartWorkspaceEmpty = await fetchText(
+    `${baseUrl}/api/market/chart/workspace`,
+    { headers: { cookie: activeCookie } },
+  );
+  if (
+    chartWorkspaceEmpty.status !== 200 ||
+    parseJson(chartWorkspaceEmpty.body, "chart workspace empty").status !== "empty" ||
+    parseJson(chartWorkspaceEmpty.body, "chart workspace empty").state !== null
+  ) {
+    fail("fresh chart workspace was not empty");
+  }
+  const chartWorkspaceIndicators = [
+    { id: "ind-1", type: "sma", inputs: { length: 20 }, hidden: false },
+  ];
+  const chartWorkspaceCells = [
+    {
+      id: "cell-1",
+      selection: { symbol: "BTC-USD", timeframe: "1h", rangePreset: "1M" },
+      indicators: chartWorkspaceIndicators,
+    },
+    {
+      id: "cell-2",
+      selection: { symbol: "ETH-USD", timeframe: "1h", rangePreset: "1M" },
+      indicators: [],
+    },
+    {
+      id: "cell-3",
+      selection: { symbol: "SOL-USD", timeframe: "1h", rangePreset: "1M" },
+      indicators: [],
+    },
+    {
+      id: "cell-4",
+      selection: { symbol: "BTC-USD", timeframe: "4h", rangePreset: "1M" },
+      indicators: [],
+    },
+  ];
+  const chartWorkspaceState = {
+    schemaVersion: 2,
+    layout: "single",
+    activeCellId: "cell-1",
+    cells: chartWorkspaceCells,
+    selection: { symbol: "BTC-USD", timeframe: "1h", rangePreset: "1M" },
+    panel: "data",
+    indicators: chartWorkspaceIndicators,
+    drawingsBySymbol: { "BTC-USD": { version: 1, drawings: [] } },
+    drawingTools: { magnet: "weak", stay: false },
+    watchlist: { selectedSymbol: "BTC-USD" },
+  };
+  const saveWorkspaceResponse = await fetchText(
+    `${baseUrl}/api/market/chart/workspace`,
+    {
+      method: "PUT",
+      headers: settingsHeaders,
+      body: JSON.stringify(chartWorkspaceState),
+    },
+  );
+  if (saveWorkspaceResponse.status !== 200) {
+    fail(
+      `chart workspace save failed with status ${saveWorkspaceResponse.status}`,
+    );
+  }
+  const savedWorkspace = parseJson(
+    saveWorkspaceResponse.body,
+    "chart workspace save",
+  );
+  if (
+    savedWorkspace.status !== "saved" ||
+    JSON.stringify(savedWorkspace.state) !== JSON.stringify(chartWorkspaceState)
+  ) {
+    fail("chart workspace save did not return the validated state");
+  }
+  const loadedWorkspace = await chartGet("/api/market/chart/workspace");
+  if (
+    loadedWorkspace.status !== "ok" ||
+    JSON.stringify(loadedWorkspace.state) !== JSON.stringify(chartWorkspaceState) ||
+    typeof loadedWorkspace.updatedAt !== "string"
+  ) {
+    fail("chart workspace did not round-trip from Postgres");
+  }
+  if (
+    psql(
+      "SELECT count(*) FROM chart_workspaces WHERE schema_version = 2",
+    ) !== "1" ||
+    Number(
+      psql(
+        "SELECT count(*) FROM audit_events WHERE action = 'chart.workspace.saved'",
+      ),
+    ) !== 1
+  ) {
+    fail("chart workspace persistence and audit event were not recorded");
+  }
+  const savedLayoutDocument = {
+    schemaVersion: 1,
+    id: "layout-smoke-grid",
+    name: "Smoke 2x2 grid",
+    layout: "grid",
+    activeCellId: "cell-2",
+    cells: chartWorkspaceCells,
+  };
+  const layoutUnauth = await fetchText(`${baseUrl}/api/market/chart/layouts`);
+  if (layoutUnauth.status !== 401) {
+    fail("chart layouts endpoint was accessible without a session");
+  }
+  const savedLayoutResponse = await fetchText(
+    `${baseUrl}/api/market/chart/layouts/${savedLayoutDocument.id}`,
+    {
+      method: "PUT",
+      headers: settingsHeaders,
+      body: JSON.stringify(savedLayoutDocument),
+    },
+  );
+  if (savedLayoutResponse.status !== 200) {
+    fail(
+      `chart layout save failed with status ${savedLayoutResponse.status}`,
+    );
+  }
+  const savedLayoutBody = parseJson(
+    savedLayoutResponse.body,
+    "chart layout save",
+  );
+  if (
+    savedLayoutBody.status !== "saved" ||
+    savedLayoutBody.layout?.id !== savedLayoutDocument.id ||
+    savedLayoutBody.layout?.layout !== "grid" ||
+    JSON.stringify(savedLayoutBody.layout?.cells) !==
+      JSON.stringify(savedLayoutDocument.cells) ||
+    typeof savedLayoutBody.layout?.createdAt !== "string" ||
+    typeof savedLayoutBody.layout?.updatedAt !== "string"
+  ) {
+    fail("chart layout save did not return the validated saved layout");
+  }
+  const loadedLayouts = await chartGet("/api/market/chart/layouts");
+  if (
+    loadedLayouts.schemaVersion !== 1 ||
+    loadedLayouts.invalidCount !== 0 ||
+    !Array.isArray(loadedLayouts.layouts) ||
+    loadedLayouts.layouts.length !== 1 ||
+    loadedLayouts.layouts[0]?.id !== savedLayoutDocument.id ||
+    loadedLayouts.layouts[0]?.name !== savedLayoutDocument.name
+  ) {
+    fail("saved chart layouts did not round-trip from Postgres");
+  }
+  if (
+    psql("SELECT count(*) FROM chart_layouts WHERE schema_version = 1") !== "1" ||
+    Number(
+      psql(
+        "SELECT count(*) FROM audit_events WHERE action = 'chart.layout.saved'",
+      ),
+    ) !== 1
+  ) {
+    fail("saved chart layout persistence and audit event were not recorded");
   }
   const emptyWatchlist = await marketGet("/api/market/watchlist");
   if (!Array.isArray(emptyWatchlist.items) || emptyWatchlist.items.length !== 0) {
@@ -1398,6 +2161,35 @@ async function main(providerFixture) {
     }
   }
 
+  const deletedLayoutResponse = await fetchText(
+    `${baseUrl}/api/market/chart/layouts/${savedLayoutDocument.id}`,
+    {
+      method: "DELETE",
+      headers: settingsBaseHeaders,
+    },
+  );
+  if (deletedLayoutResponse.status !== 200) {
+    fail(
+      `chart layout delete failed with status ${deletedLayoutResponse.status}`,
+    );
+  }
+  if (
+    parseJson(deletedLayoutResponse.body, "chart layout delete").status !==
+      "deleted"
+  ) {
+    fail("chart layout delete did not return a deleted response");
+  }
+  if (
+    psql("SELECT count(*) FROM chart_layouts") !== "0" ||
+    Number(
+      psql(
+        "SELECT count(*) FROM audit_events WHERE action = 'chart.layout.deleted'",
+      ),
+    ) !== 1
+  ) {
+    fail("saved chart layout deletion was not persisted or audited");
+  }
+
   step("checking structured logs contain no secrets");
   const authToken = `Bearer smoke-${randomUUID()}`;
   const cookieValue = `session=smoke-${randomUUID()}`;
@@ -1422,6 +2214,8 @@ async function main(providerFixture) {
     providerKeyOne,
     providerKeyTwo,
     invalidProviderKey,
+    alpacaApiKey,
+    alpacaApiSecret,
     ...vaultKeyBase64Values,
     authToken,
     cookieValue,
@@ -1493,6 +2287,31 @@ async function main(providerFixture) {
   ) {
     fail("provider settings state did not persist across shutdown/restart");
   }
+  const persistedWorkspaceResponse = await fetchText(
+    `${baseUrl}/api/market/chart/workspace`,
+    { headers: { cookie: newLoginCookie } },
+  );
+  if (
+    persistedWorkspaceResponse.status !== 200 ||
+    parseJson(persistedWorkspaceResponse.body, "persisted chart workspace").status !==
+      "ok" ||
+    parseJson(persistedWorkspaceResponse.body, "persisted chart workspace").state
+      ?.indicators?.[0]?.type !== "sma"
+  ) {
+    fail("chart workspace state did not persist across shutdown/restart");
+  }
+  const persistedLayoutsResponse = await fetchText(
+    `${baseUrl}/api/market/chart/layouts`,
+    { headers: { cookie: newLoginCookie } },
+  );
+  if (
+    persistedLayoutsResponse.status !== 200 ||
+    !Array.isArray(
+      parseJson(persistedLayoutsResponse.body, "persisted chart layouts").layouts,
+    )
+  ) {
+    fail("saved chart layouts endpoint failed after restart");
+  }
   const persistedAuditCount = Number(psql("SELECT count(*) FROM audit_events"));
   if (persistedAuditCount < auditCountAfterMutationAttempts) {
     fail("audit log rows did not persist across shutdown/restart");
@@ -1512,7 +2331,7 @@ async function main(providerFixture) {
   compose(["down", "--timeout", "15"]);
 
   process.stdout.write(
-    "compose-smoke: PASS (health, SPA, DB, migrations, vault/providers/audit, Coinbase quote feed/validation/stale/recovery, macro regime fixture/score/gaps, queue/worker, caps, logs, shutdown, volume)\n",
+    "compose-smoke: PASS (health, SPA, DB, migrations, vault/providers/audit, Coinbase quote feed/validation/stale/recovery, Alpaca BYOK chart history/search/stream/errors, chart workspace + saved layout persistence, chart stream live-update soak, macro regime fixture/score/gaps, optional PineTS add-on disabled by default and core image free of PineTS, queue/worker, caps, logs, shutdown, volume)\n",
   );
 }
 

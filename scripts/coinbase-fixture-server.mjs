@@ -8,15 +8,18 @@
  *   GET /v2/prices/BTC-USD/spot
  *   GET /products/{symbol}/candles?granularity=3600
  *   GET /alpaca/v2/stocks/snapshots?symbols=...&feed=iex
- *   GET /alpaca/v2/stocks/{symbol}/bars?timeframe=...&limit=...&feed=iex
+ *   GET /alpaca/v2/stocks/{symbol}/bars?timeframe=1Hour&limit=1000&feed=iex&start=...&end=...&page_token=...
  *   GET /treasury/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/...
  *   GET /fed/datadownload/Output.aspx?rel=H10...
  *
  * Test-control endpoints (published on localhost only by compose.e2e.yaml):
  *   GET  /__fixture/state
- *   POST /__fixture/state   { mode?, amount?, base?, currency?, status?, marketMode? }
+ *   POST /__fixture/state   { mode?, amount?, base?, currency?, status?, marketMode?, alpacaMode? }
  *   POST /__fixture/reset
  *   GET  /__fixture/market  deterministic validated market dataset summary
+ *   GET  /__fixture/chart?symbol=...&timeframe=...&range=...
+ *   POST /__fixture/chart/tick
+ *   POST /__fixture/chart/append
  */
 import { createServer } from "node:http";
 import process from "node:process";
@@ -34,14 +37,42 @@ const DEFAULT_STATE = Object.freeze({
   currency: "USD",
   status: 500,
   marketMode: "valid",
+  alpacaMode: "valid",
 });
 const MARKET_MODES = ["valid", "error", "sparse", "invalid"];
+const ALPACA_MODES = [
+  "valid",
+  "error",
+  "invalid",
+  "malformed",
+  "unauthorized",
+  "rate_limited",
+  "sip_forbidden",
+  "unsupported_timeframe",
+];
 
 let state = { ...DEFAULT_STATE };
 let requestCount = 0;
+let chartClockOffsetMs = 0;
+const chartOverrides = new Map();
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
+const SUPPORTED_GRANULARITIES = new Set([60, 300, 900, 3600, 21600, 86400]);
+const CHART_TIMEFRAME_GRANULARITY = Object.freeze({
+  "5m": 300,
+  "15m": 900,
+  "1h": 3_600,
+  "6h": 21_600,
+  "1d": 86_400,
+});
+const CHART_RANGE_DURATION_MS = Object.freeze({
+  "1D": DAY_MS,
+  "1W": 7 * DAY_MS,
+  "1M": 30 * DAY_MS,
+  "3M": 90 * DAY_MS,
+});
+const MAX_CHART_HISTORY_BARS = 5_000;
 
 const CRYPTO_SPECS = Object.freeze({
   "BTC-USD": {
@@ -80,9 +111,35 @@ const CRYPTO_SPECS = Object.freeze({
     low: "2.3000",
     high: "2.4200",
   },
+  "LTC-USD": {
+    symbol: "LTC-USD",
+    name: "Litecoin",
+    precision: 2,
+    prevClose: "100.00",
+    lastClose: "104.25",
+    low: "98.50",
+    high: "105.00",
+  },
+  "LINK-USD": {
+    symbol: "LINK-USD",
+    name: "Chainlink",
+    precision: 2,
+    prevClose: "21.00",
+    lastClose: "22.84",
+    low: "20.80",
+    high: "23.10",
+  },
 });
 
 const CRYPTO_ORDER = ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD"];
+const PRODUCT_ORDER = [
+  "BTC-USD",
+  "ETH-USD",
+  "SOL-USD",
+  "XRP-USD",
+  "LTC-USD",
+  "LINK-USD",
+];
 
 const ALPACA_SPECS = Object.freeze({
   SPY: { name: "SPDR S&P 500 ETF Trust", assetClass: "us_etf", prev: "590.00", last: "594.50", low: "588.00", high: "595.20" },
@@ -114,6 +171,39 @@ const ALPACA_ORDER = Object.keys(ALPACA_SPECS);
 const INDEX_PROXY_ORDER = ["SPY", "QQQ", "DIA"];
 const LARGE_CAP_ORDER = ALPACA_ORDER.filter((symbol) => !INDEX_PROXY_ORDER.includes(symbol));
 const SPARSE_ALPACA_SYMBOLS = ["AAPL", "MSFT"];
+const ALPACA_TIMEFRAME_GRANULARITY = Object.freeze({
+  "5m": 300,
+  "15m": 900,
+  "1h": 3_600,
+  "1d": 86_400,
+});
+const ALPACA_TIMEFRAME_TOKENS = Object.freeze({
+  "5Min": 300,
+  "15Min": 900,
+  "1Hour": 3_600,
+  "1Day": 86_400,
+});
+const ALPACA_PAGE_LIMIT = 1_000;
+
+function alpacaSeriesSpec(symbol) {
+  const spec = ALPACA_SPECS[symbol];
+  if (spec === undefined) {
+    return null;
+  }
+  return {
+    symbol,
+    name: spec.name,
+    assetClass: spec.assetClass,
+    precision: 2,
+    prevClose: spec.prev,
+    lastClose: spec.last,
+    low: spec.low,
+    high: spec.high,
+  };
+}
+const ALPACA_SERIES_SPECS = Object.fromEntries(
+  ALPACA_ORDER.map((symbol) => [symbol, alpacaSeriesSpec(symbol)]),
+);
 const SPY_DAILY_CLOSES = [
   "590.00",
   "592.10",
@@ -222,6 +312,144 @@ function buildSeries(def, precision, endMs) {
       dayLow: formatScaledFixed(low, precision),
       dayHigh: formatScaledFixed(high, precision),
     },
+  };
+}
+
+function productPayload(spec) {
+  const base = spec.symbol.split("-")[0] ?? spec.symbol;
+  return {
+    id: spec.symbol,
+    base_currency: base,
+    quote_currency: "USD",
+    display_name: spec.name,
+    status: "online",
+    trading_disabled: false,
+    quote_increment: spec.precision === 4 ? "0.0001" : "0.01",
+    base_increment: "0.00000001",
+    base_min_size: "0.0001",
+    base_max_size: "1000000",
+    min_market_funds: "1",
+    max_market_funds: "1000000",
+    margin_enabled: false,
+    post_only: false,
+    limit_only: false,
+    cancel_only: false,
+    auction_mode: false,
+    fx_stablecoin: false,
+  };
+}
+
+function deepCloseScaled(spec, granularityMs, offset) {
+  const precision = spec.precision;
+  const prev = parseScaled(spec.prevClose, precision);
+  const last = parseScaled(spec.lastClose, precision);
+  if (offset === 0) {
+    return last;
+  }
+  const hoursAgo = offset * (granularityMs / HOUR_MS);
+  const noise = Math.round(
+    prev *
+      0.0005 *
+      Math.sin(offset * 0.37) *
+      Math.sin(offset * 0.11 + 0.4),
+  );
+  let value;
+  if (hoursAgo <= 24) {
+    value = prev + Math.round((last - prev) * (1 - hoursAgo / 24)) + noise;
+  } else {
+    const swing =
+      Math.sin((hoursAgo - 24) * 0.021) * Math.sin(offset * 0.053);
+    value = prev + Math.round(prev * 0.025 * swing) + noise;
+  }
+  return Math.max(1, value);
+}
+
+function applyChartOverrides(symbol, granularitySeconds, bars) {
+  let previousCloseScaled = null;
+  for (const bar of bars) {
+    const override = chartOverrides.get(
+      `${symbol}:${granularitySeconds}:${bar.timestampMs}`,
+    );
+    let open = previousCloseScaled ?? bar.openScaled;
+    let close = override?.closeScaled ?? bar.closeScaled;
+    if (override?.openScaled !== undefined) {
+      open = override.openScaled;
+    }
+    let high = override?.highScaled ?? bar.highScaled;
+    let low = override?.lowScaled ?? bar.lowScaled;
+    high = Math.max(high, open, close);
+    low = Math.max(1, Math.min(low, open, close));
+    const volume =
+      override?.volume !== undefined ? String(override.volume) : bar.volume;
+    bar.openScaled = open;
+    bar.highScaled = high;
+    bar.lowScaled = low;
+    bar.closeScaled = close;
+    bar.volume = volume;
+    previousCloseScaled = close;
+  }
+}
+
+function buildDeepAscendingBars(spec, granularitySeconds, startMs, endMs) {
+  if (endMs <= startMs) {
+    return [];
+  }
+  const granularityMs = granularitySeconds * 1_000;
+  const latestOpenMs =
+    Math.floor((Date.now() + chartClockOffsetMs) / granularityMs) *
+    granularityMs;
+  const firstTimestamp = Math.ceil(startMs / granularityMs) * granularityMs;
+  const lastTimestamp = Math.min(
+    latestOpenMs,
+    Math.floor((endMs - 1) / granularityMs) * granularityMs,
+  );
+  if (lastTimestamp < firstTimestamp) {
+    return [];
+  }
+  const oldestOffset = (latestOpenMs - firstTimestamp) / granularityMs;
+  const newestOffset = (latestOpenMs - lastTimestamp) / granularityMs;
+  const base = parseScaled(spec.prevClose, spec.precision);
+  const bars = [];
+  for (let offset = oldestOffset; offset >= newestOffset; offset -= 1) {
+    const timestampMs = latestOpenMs - offset * granularityMs;
+    const closeScaled = deepCloseScaled(spec, granularityMs, offset);
+    const openScaled = deepCloseScaled(spec, granularityMs, offset + 1);
+    let highScaled;
+    let lowScaled;
+    if (offset === 0) {
+      highScaled = parseScaled(spec.high, spec.precision);
+      lowScaled = parseScaled(spec.low, spec.precision);
+    } else {
+      const wick = Math.max(
+        1,
+        Math.round(base * 0.0006 * (0.5 + Math.abs(Math.sin(offset * 0.41)))),
+      );
+      highScaled = Math.max(openScaled, closeScaled) + wick;
+      lowScaled = Math.max(1, Math.min(openScaled, closeScaled) - wick);
+    }
+    highScaled = Math.max(highScaled, openScaled, closeScaled);
+    lowScaled = Math.max(1, Math.min(lowScaled, openScaled, closeScaled));
+    bars.push({
+      timestampMs,
+      openScaled,
+      highScaled,
+      lowScaled,
+      closeScaled,
+      volume: String(100 + ((offset * 7) % 500)),
+    });
+  }
+  applyChartOverrides(spec.symbol, granularitySeconds, bars);
+  return bars;
+}
+
+function formatDeepBar(spec, bar) {
+  return {
+    timestampMs: bar.timestampMs,
+    open: formatScaledFixed(bar.openScaled, spec.precision),
+    high: formatScaledFixed(bar.highScaled, spec.precision),
+    low: formatScaledFixed(bar.lowScaled, spec.precision),
+    close: formatScaledFixed(bar.closeScaled, spec.precision),
+    volume: bar.volume,
   };
 }
 
@@ -485,7 +713,77 @@ function marketFailure(response) {
   return false;
 }
 
-function handleCryptoCandles(response, symbol) {
+function buildFixtureChart(symbol, timeframe, range = "1M") {
+  const granularitySeconds = CHART_TIMEFRAME_GRANULARITY[timeframe];
+  const rangeDurationMs = CHART_RANGE_DURATION_MS[range];
+  if (granularitySeconds === undefined || rangeDurationMs === undefined) {
+    return null;
+  }
+  const cryptoSpec = CRYPTO_SPECS[symbol];
+  if (cryptoSpec !== undefined) {
+    const granularityMs = granularitySeconds * 1_000;
+    const requestedBars = Math.max(1, Math.ceil(rangeDurationMs / granularityMs));
+    const targetBars = Math.min(requestedBars, MAX_CHART_HISTORY_BARS);
+    const latestOpenMs =
+      Math.floor((Date.now() + chartClockOffsetMs) / granularityMs) *
+      granularityMs;
+    const startMs = latestOpenMs - (targetBars - 1) * granularityMs;
+    const bars = buildDeepAscendingBars(
+      cryptoSpec,
+      granularitySeconds,
+      startMs,
+      latestOpenMs + granularityMs,
+    );
+    return {
+      symbol,
+      name: cryptoSpec.name,
+      timeframe,
+      range,
+      source: "coinbase",
+      sourceLabel: "Coinbase",
+      venue: "Coinbase",
+      delayTier: "real-time",
+      precision: cryptoSpec.precision,
+      currency: "USD",
+      bars: bars.map((bar) => formatDeepBar(cryptoSpec, bar)),
+    };
+  }
+  const alpacaSpec = ALPACA_SERIES_SPECS[symbol];
+  if (
+    alpacaSpec === undefined ||
+    ALPACA_TIMEFRAME_GRANULARITY[timeframe] === undefined
+  ) {
+    return null;
+  }
+  const granularityMs = granularitySeconds * 1_000;
+  const requestedBars = Math.max(1, Math.ceil(rangeDurationMs / granularityMs));
+  const targetBars = Math.min(requestedBars, MAX_CHART_HISTORY_BARS);
+  const latestOpenMs =
+    Math.floor((Date.now() + chartClockOffsetMs) / granularityMs) *
+    granularityMs;
+  const startMs = latestOpenMs - (targetBars - 1) * granularityMs;
+  const bars = buildDeepAscendingBars(
+    alpacaSpec,
+    granularitySeconds,
+    startMs,
+    latestOpenMs + granularityMs,
+  );
+  return {
+    symbol,
+    name: alpacaSpec.name,
+    timeframe,
+    range,
+    source: "alpaca",
+    sourceLabel: "Alpaca IEX",
+    venue: "Alpaca",
+    delayTier: "real-time",
+    precision: alpacaSpec.precision,
+    currency: "USD",
+    bars: bars.map((bar) => formatDeepBar(alpacaSpec, bar)),
+  };
+}
+
+function handleCryptoCandles(response, symbol, url) {
   requestCount += 1;
   if (marketFailure(response)) {
     return;
@@ -495,22 +793,282 @@ function handleCryptoCandles(response, symbol) {
     sendJson(response, 404, { error: { message: "unsupported fixture symbol" } });
     return;
   }
-  const nowHourMs = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
-  const series = buildSeries(spec, spec.precision, nowHourMs);
-  const candles = [...series.ascending].reverse().map((bar) => [
+  const startRaw = url.searchParams.get("start");
+  const endRaw = url.searchParams.get("end");
+  const granularityRaw = url.searchParams.get("granularity");
+  if (startRaw === null && endRaw === null) {
+    if (granularityRaw !== "3600" && granularityRaw !== null) {
+      sendJson(response, 400, { error: { message: "unsupported granularity" } });
+      return;
+    }
+    const nowHourMs = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
+    const series = buildSeries(spec, spec.precision, nowHourMs);
+    const candles = [...series.ascending].reverse().map((bar) => [
+      Math.floor(bar.timestampMs / 1000),
+      scaledToNumber(bar.lowScaled, spec.precision),
+      scaledToNumber(bar.highScaled, spec.precision),
+      scaledToNumber(bar.openScaled, spec.precision),
+      scaledToNumber(bar.closeScaled, spec.precision),
+      bar.volume,
+    ]);
+    sendJson(response, 200, candles);
+    return;
+  }
+  if (startRaw === null || endRaw === null) {
+    sendJson(response, 400, { error: { message: "incomplete candle window" } });
+    return;
+  }
+  const granularitySeconds = Number(granularityRaw ?? "");
+  if (!SUPPORTED_GRANULARITIES.has(granularitySeconds)) {
+    sendJson(response, 400, { error: { message: "unsupported granularity" } });
+    return;
+  }
+  const startMs = Date.parse(startRaw);
+  const endMs = Date.parse(endRaw);
+  if (
+    !Number.isFinite(startMs) ||
+    !Number.isFinite(endMs) ||
+    endMs <= startMs
+  ) {
+    sendJson(response, 400, { error: { message: "invalid candle window" } });
+    return;
+  }
+  const bars = buildDeepAscendingBars(
+    spec,
+    granularitySeconds,
+    startMs,
+    endMs,
+  );
+  const page = bars.slice(Math.max(0, bars.length - 300));
+  const candles = [...page].reverse().map((bar) => [
     Math.floor(bar.timestampMs / 1000),
     scaledToNumber(bar.lowScaled, spec.precision),
     scaledToNumber(bar.highScaled, spec.precision),
     scaledToNumber(bar.openScaled, spec.precision),
     scaledToNumber(bar.closeScaled, spec.precision),
-    bar.volume,
+    Number(bar.volume),
   ]);
   sendJson(response, 200, candles);
 }
 
-function handleAlpacaSnapshots(response, url) {
+function handleProducts(response) {
   requestCount += 1;
   if (marketFailure(response)) {
+    return;
+  }
+  sendJson(
+    response,
+    200,
+    PRODUCT_ORDER.map((symbol) => productPayload(CRYPTO_SPECS[symbol])),
+  );
+}
+
+function handleProduct(response, symbol) {
+  requestCount += 1;
+  if (marketFailure(response)) {
+    return;
+  }
+  const spec = CRYPTO_SPECS[symbol];
+  if (spec === undefined) {
+    sendJson(response, 404, { error: { message: "unsupported fixture product" } });
+    return;
+  }
+  sendJson(response, 200, productPayload(spec));
+}
+
+function parsePositiveScaledValue(value, precision, label) {
+  if (typeof value !== "string" && typeof value !== "number") {
+    throw new Error(`${label} must be a positive number`);
+  }
+  const text = String(value).trim();
+  if (text.length === 0) {
+    throw new Error(`${label} must be a positive number`);
+  }
+  if (typeof value === "string" && !/^\d+(?:\.\d+)?$/.test(text)) {
+    throw new Error(`${label} must be a positive decimal number`);
+  }
+  const parsed =
+    typeof value === "string"
+      ? parseScaled(text, precision)
+      : Math.round(Number(value) * 10 ** precision);
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`${label} must be a positive number`);
+  }
+  return parsed;
+}
+
+async function handleChartTick(request, response) {
+  try {
+    const body = await readJsonBody(request);
+    const allowed = ["symbol", "granularity", "open", "high", "low", "close", "volume"];
+    for (const key of Object.keys(body)) {
+      if (!allowed.includes(key)) {
+        sendJson(response, 400, { error: "unsupported chart tick field" });
+        return;
+      }
+    }
+    const symbol = typeof body.symbol === "string" ? body.symbol : "BTC-USD";
+    const spec = CRYPTO_SPECS[symbol] ?? ALPACA_SERIES_SPECS[symbol];
+    if (spec === undefined) {
+      sendJson(response, 400, { error: "unsupported fixture symbol" });
+      return;
+    }
+    const granularitySeconds = Number(body.granularity ?? 3600);
+    if (!SUPPORTED_GRANULARITIES.has(granularitySeconds)) {
+      sendJson(response, 400, { error: "unsupported granularity" });
+      return;
+    }
+    const update = {};
+    for (const field of ["open", "high", "low", "close"]) {
+      if (body[field] !== undefined) {
+        update[`${field}Scaled`] = parsePositiveScaledValue(
+          body[field],
+          spec.precision,
+          field,
+        );
+      }
+    }
+    if (body.volume !== undefined) {
+      const volume = Number(body.volume);
+      if (!Number.isFinite(volume) || volume < 0) {
+        throw new Error("volume must be a non-negative number");
+      }
+      update.volume = volume;
+    }
+    if (Object.keys(update).length === 0) {
+      sendJson(response, 400, { error: "chart tick requires at least one price field" });
+      return;
+    }
+    const granularityMs = granularitySeconds * 1_000;
+    const timestampMs =
+      Math.floor((Date.now() + chartClockOffsetMs) / granularityMs) *
+      granularityMs;
+    const key = `${symbol}:${granularitySeconds}:${timestampMs}`;
+    const previous = chartOverrides.get(key) ?? {};
+    chartOverrides.set(key, { ...previous, ...update });
+    sendJson(response, 200, {
+      ok: true,
+      symbol,
+      granularity: granularitySeconds,
+      timestampMs,
+      overrides: chartOverrides.size,
+    });
+  } catch (error) {
+    sendJson(response, 400, {
+      error: error instanceof Error ? error.message : "invalid chart tick body",
+    });
+  }
+}
+
+async function handleChartAppend(request, response) {
+  try {
+    const body = await readJsonBody(request);
+    const allowed = ["symbol", "granularity"];
+    for (const key of Object.keys(body)) {
+      if (!allowed.includes(key)) {
+        sendJson(response, 400, { error: "unsupported chart append field" });
+        return;
+      }
+    }
+    const symbol = typeof body.symbol === "string" ? body.symbol : "BTC-USD";
+    const spec = CRYPTO_SPECS[symbol] ?? ALPACA_SERIES_SPECS[symbol];
+    if (spec === undefined) {
+      sendJson(response, 400, { error: "unsupported fixture symbol" });
+      return;
+    }
+    const granularitySeconds = Number(body.granularity ?? 3600);
+    if (!SUPPORTED_GRANULARITIES.has(granularitySeconds)) {
+      sendJson(response, 400, { error: "unsupported granularity" });
+      return;
+    }
+    chartClockOffsetMs += granularitySeconds * 1_000;
+    sendJson(response, 200, {
+      ok: true,
+      symbol,
+      granularity: granularitySeconds,
+      chartClockOffsetMs,
+    });
+  } catch (error) {
+    sendJson(response, 400, {
+      error: error instanceof Error ? error.message : "invalid chart append body",
+    });
+  }
+}
+
+function alpacaFailure(response, apiKey, apiSecret, feed, checkFeed) {
+  if (
+    typeof apiKey !== "string" ||
+    apiKey.length === 0 ||
+    typeof apiSecret !== "string" ||
+    apiSecret.length === 0
+  ) {
+    sendJson(response, 401, { error: { message: "missing alpaca credentials" } });
+    return true;
+  }
+  if (
+    state.alpacaMode === "unauthorized" ||
+    apiKey.startsWith("invalid-") ||
+    apiSecret.startsWith("invalid-")
+  ) {
+    sendJson(response, 401, { error: { message: "invalid alpaca credentials" } });
+    return true;
+  }
+  if (
+    state.alpacaMode === "sip_forbidden" &&
+    checkFeed &&
+    feed !== "iex"
+  ) {
+    sendJson(response, 403, {
+      error: { message: "fixture alpaca feed is not included in this plan" },
+    });
+    return true;
+  }
+  if (state.alpacaMode === "rate_limited") {
+    sendJson(
+      response,
+      429,
+      { error: { message: "fixture alpaca rate limit" } },
+      { "retry-after": "5" },
+    );
+    return true;
+  }
+  if (state.alpacaMode === "malformed" || state.alpacaMode === "invalid") {
+    sendJson(response, 200, { invalid: "fixture-alpaca-payload-marker" });
+    return true;
+  }
+  if (state.alpacaMode === "error") {
+    sendJson(response, 503, { error: { message: "fixture alpaca error" } });
+    return true;
+  }
+  if (state.alpacaMode === "unsupported_timeframe") {
+    sendJson(response, 400, {
+      error: { message: "fixture unsupported alpaca timeframe" },
+    });
+    return true;
+  }
+  return false;
+}
+
+function formatAlpacaDeepBar(bar) {
+  return {
+    t: new Date(bar.timestampMs).toISOString(),
+    o: scaledToNumber(bar.openScaled, 2),
+    h: scaledToNumber(bar.highScaled, 2),
+    l: scaledToNumber(bar.lowScaled, 2),
+    c: scaledToNumber(bar.closeScaled, 2),
+    v: Number(bar.volume),
+    n: 10,
+    vw: scaledToNumber(bar.closeScaled, 2),
+  };
+}
+
+function handleAlpacaSnapshots(response, url, apiKey, apiSecret) {
+  requestCount += 1;
+  if (marketFailure(response)) {
+    return;
+  }
+  const feed = url.searchParams.get("feed") ?? "iex";
+  if (alpacaFailure(response, apiKey, apiSecret, feed, true)) {
     return;
   }
   const requested = (url.searchParams.get("symbols") ?? "")
@@ -560,19 +1118,77 @@ function handleAlpacaSnapshots(response, url) {
   sendJson(response, 200, snapshots);
 }
 
-function handleAlpacaBars(response, symbol, url) {
+function handleAlpacaBars(response, symbol, url, apiKey, apiSecret) {
   requestCount += 1;
   if (marketFailure(response)) {
     return;
   }
-  const spec = ALPACA_SPECS[symbol];
-  if (spec === undefined) {
+  const feed = url.searchParams.get("feed") ?? "iex";
+  if (alpacaFailure(response, apiKey, apiSecret, feed, true)) {
+    return;
+  }
+  const seriesSpec = ALPACA_SERIES_SPECS[symbol];
+  if (seriesSpec === undefined) {
     sendJson(response, 404, { error: { message: "unsupported fixture symbol" } });
     return;
   }
-  const timeframe = url.searchParams.get("timeframe") ?? "1Hour";
-  const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? "25") || 25, 1), 300);
-  if (timeframe === "1Day") {
+  const timeframeToken = url.searchParams.get("timeframe") ?? "1Hour";
+  const granularitySeconds = ALPACA_TIMEFRAME_TOKENS[timeframeToken];
+  if (granularitySeconds === undefined) {
+    sendJson(response, 400, { error: { message: "unsupported fixture timeframe" } });
+    return;
+  }
+  const rawLimit = Number(url.searchParams.get("limit") ?? "1000");
+  if (!Number.isFinite(rawLimit) || rawLimit < 1) {
+    sendJson(response, 400, { error: { message: "invalid fixture limit" } });
+    return;
+  }
+  const startRaw = url.searchParams.get("start");
+  const endRaw = url.searchParams.get("end");
+  if (startRaw !== null || endRaw !== null) {
+    if (startRaw === null || endRaw === null) {
+      sendJson(response, 400, { error: { message: "incomplete fixture window" } });
+      return;
+    }
+    const startMs = Date.parse(startRaw);
+    const endMs = Date.parse(endRaw);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+      sendJson(response, 400, { error: { message: "invalid fixture window" } });
+      return;
+    }
+    const limit = Math.min(Math.trunc(rawLimit), ALPACA_PAGE_LIMIT);
+    const allBars = buildDeepAscendingBars(
+      seriesSpec,
+      granularitySeconds,
+      startMs,
+      endMs,
+    );
+    const pageToken = url.searchParams.get("page_token");
+    let offset = 0;
+    if (pageToken !== null) {
+      if (!/^\d{1,9}$/.test(pageToken)) {
+        sendJson(response, 400, { error: { message: "invalid fixture page token" } });
+        return;
+      }
+      offset = Number(pageToken);
+      if (offset < 0 || offset > allBars.length) {
+        sendJson(response, 400, { error: { message: "invalid fixture page offset" } });
+        return;
+      }
+    }
+    const page = allBars.slice(offset, offset + limit);
+    const nextOffset = offset + page.length;
+    sendJson(response, 200, {
+      bars: page.map(formatAlpacaDeepBar),
+      symbol,
+      next_page_token:
+        nextOffset < allBars.length ? String(nextOffset) : null,
+    });
+    return;
+  }
+  // Legacy no-window requests used by Market Pulse snapshots/watchlist/tests.
+  const limit = Math.min(Math.max(Math.trunc(rawLimit) || 25, 1), 300);
+  if (timeframeToken === "1Day" && symbol === "SPY") {
     const todayStartMs = Math.floor(Date.now() / DAY_MS) * DAY_MS;
     const bars = [];
     for (let index = 0; index < SPY_DAILY_CLOSES.length; index += 1) {
@@ -599,24 +1215,38 @@ function handleAlpacaBars(response, symbol, url) {
     });
     return;
   }
-  const nowHourMs = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
-  const series = buildSeries(
-    { prevClose: spec.prev, lastClose: spec.last, low: spec.low, high: spec.high },
-    2,
-    nowHourMs,
+  if (timeframeToken === "1Hour") {
+    const nowHourMs = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
+    const series = buildSeries(seriesSpec, 2, nowHourMs);
+    const trimmed = series.ascending.slice(Math.max(0, 25 - limit));
+    sendJson(response, 200, {
+      bars: trimmed.map((bar) => ({
+        t: new Date(bar.timestampMs).toISOString(),
+        o: scaledToNumber(bar.openScaled, 2),
+        h: scaledToNumber(bar.highScaled, 2),
+        l: scaledToNumber(bar.lowScaled, 2),
+        c: scaledToNumber(bar.closeScaled, 2),
+        v: bar.volume,
+        n: 10 + bar.volume,
+        vw: scaledToNumber(bar.closeScaled, 2),
+      })),
+      symbol,
+      next_page_token: null,
+    });
+    return;
+  }
+  const granularityMs = granularitySeconds * 1_000;
+  const latestOpenMs =
+    Math.floor((Date.now() + chartClockOffsetMs) / granularityMs) * granularityMs;
+  const startMs = latestOpenMs - (limit - 1) * granularityMs;
+  const bars = buildDeepAscendingBars(
+    seriesSpec,
+    granularitySeconds,
+    startMs,
+    latestOpenMs + granularityMs,
   );
-  const trimmed = series.ascending.slice(Math.max(0, 25 - limit));
   sendJson(response, 200, {
-    bars: trimmed.map((bar) => ({
-      t: new Date(bar.timestampMs).toISOString(),
-      o: scaledToNumber(bar.openScaled, 2),
-      h: scaledToNumber(bar.highScaled, 2),
-      l: scaledToNumber(bar.lowScaled, 2),
-      c: scaledToNumber(bar.closeScaled, 2),
-      v: bar.volume,
-      n: 10 + bar.volume,
-      vw: scaledToNumber(bar.closeScaled, 2),
-    })),
+    bars: bars.map(formatAlpacaDeepBar),
     symbol,
     next_page_token: null,
   });
@@ -663,15 +1293,19 @@ const server = createServer((request, response) => {
       handleQuote(response);
       return;
     }
+    if (request.method === "GET" && url.pathname === "/products") {
+      handleProducts(response);
+      return;
+    }
     if (request.method === "GET" && url.pathname.startsWith("/products/")) {
       const segments = url.pathname.split("/").filter(Boolean);
       const product = decodeURIComponent(segments[1] ?? "");
+      if (segments.length === 2 && product.length > 0) {
+        handleProduct(response, product);
+        return;
+      }
       if (segments[2] === "candles" && product.endsWith("-USD")) {
-        if (url.searchParams.get("granularity") !== "3600") {
-          sendJson(response, 400, { error: { message: "unsupported granularity" } });
-          return;
-        }
-        handleCryptoCandles(response, product);
+        handleCryptoCandles(response, product, url);
         return;
       }
     }
@@ -685,7 +1319,7 @@ const server = createServer((request, response) => {
         sendJson(response, 401, { error: { message: "missing alpaca credentials" } });
         return;
       }
-      handleAlpacaSnapshots(response, url);
+      handleAlpacaSnapshots(response, url, apiKey, apiSecret);
       return;
     }
     if (
@@ -701,7 +1335,7 @@ const server = createServer((request, response) => {
       }
       const segments = url.pathname.split("/").filter(Boolean);
       const symbol = decodeURIComponent(segments[3] ?? "");
-      handleAlpacaBars(response, symbol, url);
+      handleAlpacaBars(response, symbol, url, apiKey, apiSecret);
       return;
     }
     if (
@@ -721,11 +1355,42 @@ const server = createServer((request, response) => {
       return;
     }
     if (request.method === "GET" && url.pathname === "/__fixture/state") {
-      sendJson(response, 200, { state, requestCount });
+      sendJson(response, 200, {
+        state,
+        requestCount,
+        chartClockOffsetMs,
+        chartOverrideCount: chartOverrides.size,
+      });
       return;
     }
     if (request.method === "GET" && url.pathname === "/__fixture/market") {
       sendJson(response, 200, buildMarketSummary());
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/__fixture/chart") {
+      const symbol = url.searchParams.get("symbol") ?? "BTC-USD";
+      const timeframe = url.searchParams.get("timeframe") ?? "1h";
+      const range = url.searchParams.get("range") ?? "1M";
+      const chart = buildFixtureChart(symbol, timeframe, range);
+      if (chart === null) {
+        sendJson(response, 404, { error: "unsupported fixture chart" });
+        return;
+      }
+      sendJson(response, 200, chart);
+      return;
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/__fixture/chart/tick"
+    ) {
+      await handleChartTick(request, response);
+      return;
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/__fixture/chart/append"
+    ) {
+      await handleChartAppend(request, response);
       return;
     }
     if (request.method === "POST" && url.pathname === "/__fixture/state") {
@@ -738,6 +1403,7 @@ const server = createServer((request, response) => {
           "currency",
           "status",
           "marketMode",
+          "alpacaMode",
         ];
         for (const key of Object.keys(patch)) {
           if (!allowed.includes(key)) {
@@ -749,8 +1415,17 @@ const server = createServer((request, response) => {
           sendJson(response, 400, { error: "unsupported fixture marketMode" });
           return;
         }
+        if (patch.alpacaMode !== undefined && !ALPACA_MODES.includes(patch.alpacaMode)) {
+          sendJson(response, 400, { error: "unsupported fixture alpacaMode" });
+          return;
+        }
         state = { ...state, ...patch };
-        sendJson(response, 200, { state, requestCount });
+        sendJson(response, 200, {
+          state,
+          requestCount,
+          chartClockOffsetMs,
+          chartOverrideCount: chartOverrides.size,
+        });
       } catch (error) {
         sendJson(response, 400, {
           error: error instanceof Error ? error.message : "invalid body",
@@ -761,6 +1436,8 @@ const server = createServer((request, response) => {
     if (request.method === "POST" && url.pathname === "/__fixture/reset") {
       state = { ...DEFAULT_STATE };
       requestCount = 0;
+      chartClockOffsetMs = 0;
+      chartOverrides.clear();
       sendJson(response, 200, { state, requestCount });
       return;
     }

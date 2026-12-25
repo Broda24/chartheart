@@ -3,6 +3,8 @@ import {
   createDatabasePool,
   createPostgresAuditStore,
   createPostgresAuthStore,
+  createPostgresChartLayoutStore,
+  createPostgresChartWorkspaceStore,
   createPostgresMacroCacheStore,
   createPostgresSecretVaultStore,
   createPostgresWatchlistStore,
@@ -18,6 +20,7 @@ import { MarketQuoteFeed } from "./market/feed.js";
 import { parseMacroConfig } from "./macro/config.js";
 import { createVaultMacroSecretLoader } from "./macro/secrets.js";
 import {
+  parseAlpacaFeed,
   parseMarketDataEndpointOverrides,
   resolveMarketDataEndpoints,
 } from "./marketdata/config.js";
@@ -61,8 +64,10 @@ async function main(): Promise<void> {
     return;
   }
   let endpointOverrides;
+  let alpacaFeed;
   try {
     endpointOverrides = parseMarketDataEndpointOverrides(process.env);
+    alpacaFeed = parseAlpacaFeed(process.env);
   } catch (error) {
     process.stderr.write(
       `Invalid market data configuration: ${formatConfigError(error)}\n`,
@@ -106,6 +111,8 @@ async function main(): Promise<void> {
   const vaultStore = createPostgresSecretVaultStore(pool);
   const auditStore = createPostgresAuditStore(pool);
   const watchlistStore = createPostgresWatchlistStore(pool);
+  const chartWorkspaceStore = createPostgresChartWorkspaceStore(pool);
+  const chartLayoutStore = createPostgresChartLayoutStore(pool);
   const providerTransport = createFetchProviderTransport();
   const macroService = new MacroRegimeService({
     endpoints: macroConfig.endpoints,
@@ -135,6 +142,7 @@ async function main(): Promise<void> {
       coinbaseBaseUrl: config.coinbase.baseUrl,
       overrides: endpointOverrides,
     }),
+    alpacaFeed,
   });
   const app = buildServer({
     authStore,
@@ -154,8 +162,15 @@ async function main(): Promise<void> {
     marketFeed: quoteFeed,
     macroRegimeService: macroService,
     watchlistStore,
+    chartWorkspaceStore,
+    chartLayoutStore,
     marketDataService,
+    chartStreamPollIntervalMs: config.chartStreamPollIntervalMs,
+    chartStreamLookaheadMs: config.chartStreamLookaheadMs,
     ...(config.webDistDir === undefined ? {} : { webDistDir: config.webDistDir }),
+    ...(config.pinetsAddonUrl === undefined
+      ? {}
+      : { pinetsAddonUrl: config.pinetsAddonUrl }),
   });
 
   let shuttingDown = false;
@@ -207,6 +222,9 @@ async function main(): Promise<void> {
         marketSource: "coinbase",
         marketPollIntervalMs: config.coinbase.pollIntervalMs,
         marketStaleAfterMs: config.coinbase.staleAfterMs,
+        chartStreamPollIntervalMs: config.chartStreamPollIntervalMs,
+        chartStreamLookaheadMs: config.chartStreamLookaheadMs,
+        pinetsAddonEnabled: config.pinetsAddonUrl !== undefined,
         macroRefreshMs: macroConfig.refreshMs,
       },
       "app service listening",

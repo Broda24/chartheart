@@ -27,6 +27,11 @@ const defaultCoinbase = {
   staleAfterMs: 30_000,
 };
 
+const defaultChartStream = {
+  chartStreamPollIntervalMs: 3_000,
+  chartStreamLookaheadMs: 0,
+};
+
 describe("environment config parsing", () => {
   it("parses server defaults and explicit values", () => {
     const defaults = parseServerConfig({ DATABASE_URL: validDatabaseUrl });
@@ -38,6 +43,7 @@ describe("environment config parsing", () => {
       logLevel: "info",
       auth: defaultAuth,
       coinbase: defaultCoinbase,
+      ...defaultChartStream,
     });
 
     const explicit = parseServerConfig({
@@ -46,6 +52,8 @@ describe("environment config parsing", () => {
       CHARTHEART_HOST: "127.0.0.1",
       CHARTHEART_WEB_DIST: "/srv/chartheart/web",
       LOG_LEVEL: "debug",
+      CHARTHEART_CHART_STREAM_POLL_INTERVAL_MS: "250",
+      CHARTHEART_CHART_STREAM_LOOKAHEAD_MS: "3600000",
     });
 
     expect(explicit).toEqual({
@@ -56,7 +64,18 @@ describe("environment config parsing", () => {
       webDistDir: "/srv/chartheart/web",
       auth: defaultAuth,
       coinbase: defaultCoinbase,
+      chartStreamPollIntervalMs: 250,
+      chartStreamLookaheadMs: 3_600_000,
     });
+
+    for (const env of [
+      { CHARTHEART_CHART_STREAM_POLL_INTERVAL_MS: "10" },
+      { CHARTHEART_CHART_STREAM_LOOKAHEAD_MS: "-1" },
+    ]) {
+      expect(() =>
+        parseServerConfig({ DATABASE_URL: validDatabaseUrl, ...env }),
+      ).toThrow();
+    }
   });
 
   it("loads the one-time setup token from env or a secret file with no default", () => {
@@ -106,6 +125,32 @@ describe("environment config parsing", () => {
         },
       ),
     ).toThrow(/could not be read/);
+  });
+
+  it("parses the optional PineTS add-on URL as disabled by default and rejects unsafe URLs", () => {
+    const defaults = parseServerConfig({ DATABASE_URL: validDatabaseUrl });
+    expect(defaults.pinetsAddonUrl).toBeUndefined();
+    expect(defaults).not.toHaveProperty("pinetsAddonUrl");
+
+    const configured = parseServerConfig({
+      DATABASE_URL: validDatabaseUrl,
+      CHARTHEART_PINETS_ADDON_URL: " http://pinets-worker:8090/ ",
+    });
+    expect(configured.pinetsAddonUrl).toBe("http://pinets-worker:8090");
+
+    for (const value of [
+      "ftp://pinets-worker:8090",
+      "http://user:pass@pinets-worker:8090",
+      "http://pinets-worker:8090?x=1",
+      "not-a-url",
+    ]) {
+      expect(() =>
+        parseServerConfig({
+          DATABASE_URL: validDatabaseUrl,
+          CHARTHEART_PINETS_ADDON_URL: value,
+        }),
+      ).toThrow(/CHARTHEART_PINETS_ADDON_URL/);
+    }
   });
 
   it("loads only the path of the vault keyring secret file, never key material from env", () => {

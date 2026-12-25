@@ -1,0 +1,30 @@
+{
+  "name": "@chartheart/pinets-addon",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "description": "Optional AGPL-3.0-only PineTS preview add-on for Chartheart; separately built image and Compose profile, disabled by default",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "vite build && node scripts/build-worker.mjs",
+    "test": "npm run build && node scripts/check-addon.mjs",
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@luxalgo/vela": "0.11.7",
+    "@luxalgo/vela-pinets": "0.3.8",
+    "@luxalgo/vela-ui": "0.4.7",
+    "pinets": "0.13.2"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "~6.0.3",
+    "vite": "8.4.6"
+  },
+  "overrides": {
+    "@luxalgo/vela": "0.11.7",
+    "@luxalgo/vela-ui": "0.4.7",
+    "pinets": "0.13.2"
+  }
+}

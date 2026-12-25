@@ -4,6 +4,7 @@ export interface ProviderHttpRequest {
   readonly headers: Readonly<Record<string, string>>;
   readonly body?: string;
   readonly responseFormat?: "json" | "text";
+  readonly maxResponseChars?: number;
 }
 
 export interface ProviderHttpResponse {
@@ -18,6 +19,7 @@ export interface ProviderTransport {
 
 const DEFAULT_TIMEOUT_MS = 5_000;
 const MAX_RESPONSE_CHARS = 64 * 1024;
+const MAX_CONFIGURED_RESPONSE_CHARS = 2_000_000;
 
 function retryAfterHeader(response: Response): string | null {
   const getter = response.headers?.get;
@@ -45,10 +47,19 @@ export function createFetchProviderTransport(
         ...(input.body === undefined ? {} : { body: input.body }),
       });
       const text = await response.text();
+      const maxResponseChars =
+        typeof input.maxResponseChars === "number" &&
+        Number.isFinite(input.maxResponseChars) &&
+        input.maxResponseChars > 0
+          ? Math.min(
+              Math.floor(input.maxResponseChars),
+              MAX_CONFIGURED_RESPONSE_CHARS,
+            )
+          : MAX_RESPONSE_CHARS;
       let body: unknown = null;
       if (input.responseFormat === "text") {
-        body = text.length <= MAX_RESPONSE_CHARS ? text : null;
-      } else if (text.length > 0 && text.length <= MAX_RESPONSE_CHARS) {
+        body = text.length <= maxResponseChars ? text : null;
+      } else if (text.length > 0 && text.length <= maxResponseChars) {
         try {
           body = JSON.parse(text) as unknown;
         } catch {

@@ -5,7 +5,13 @@ import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
 import Fastify from "fastify";
 import type { FastifyBaseLogger, FastifyError, FastifyInstance } from "fastify";
-import type { AuthStore, SecretVaultStore, WatchlistStore } from "@chartheart/db";
+import type {
+  AuthStore,
+  ChartLayoutStore,
+  ChartWorkspaceStore,
+  SecretVaultStore,
+  WatchlistStore,
+} from "@chartheart/db";
 import {
   APP_NAME,
   createLogger,
@@ -20,8 +26,11 @@ import type { MarketQuoteFeed } from "./market/feed.js";
 import { registerMarketRoutes } from "./market/routes.js";
 import { registerMacroRoutes } from "./macro/routes.js";
 import type { MacroRegimeService } from "./macro/service.js";
+import { registerChartWorkspaceRoutes } from "./chart-workspace/routes.js";
+import { registerChartLayoutRoutes } from "./chart-layouts/routes.js";
 import { registerMarketDataRoutes } from "./marketdata/routes.js";
 import type { MarketDataService } from "./marketdata/service.js";
+import { isPinetsProxyPath, registerPinetsRoutes } from "./pinets/routes.js";
 import type { ProviderTransport } from "./providers.js";
 import { ProviderSettingsService, registerSettingsRoutes } from "./settings.js";
 
@@ -60,17 +69,41 @@ export type {
   ProviderConnectionTestResult,
 } from "./provider/index.js";
 export { MarketDataService } from "./marketdata/service.js";
-export type { MarketDataServiceOptions } from "./marketdata/service.js";
+export type {
+  ChartHistoryLookup,
+  ChartHistoryRequestOptions,
+  ChartInstrumentLookup,
+  ChartLatestSnapshot,
+  ChartSymbolSearchLookup,
+  MarketDataServiceOptions,
+} from "./marketdata/service.js";
 export {
+  ALPACA_FEEDS,
   DEFAULT_ALPACA_BASE_URL,
+  DEFAULT_ALPACA_FEED,
   DEFAULT_FED_H10_BASE_URL,
   DEFAULT_MARKET_DATA_ENDPOINTS,
   DEFAULT_TREASURY_YIELD_BASE_URL,
+  parseAlpacaFeed,
   parseMarketDataEndpointOverrides,
   resolveMarketDataEndpoints,
+  type AlpacaFeed,
   type MarketDataEndpointOverrides,
   type MarketDataEndpoints,
 } from "./marketdata/config.js";
+export {
+  PINETS_ADDON_LICENSE,
+  PINETS_ADDON_SOURCE_URL,
+  PINETS_ADDON_VERSION,
+  PINETS_PREVIEW_CSP,
+  PINETS_PREVIEW_PATH,
+  PINETS_PROXY_PREFIX,
+  PINETS_STATUS_PATH,
+  PINETS_WORKER_CSP,
+  PINETS_WORKER_PATH,
+  isPinetsProxyPath,
+  pinetsCspForPath,
+} from "./pinets/routes.js";
 
 export type DatabaseHealthCheck = () => Promise<boolean>;
 
@@ -88,9 +121,16 @@ export interface BuildServerOptions {
   readonly providerTransport?: ProviderTransport;
   readonly marketFeed?: MarketQuoteFeed;
   readonly marketHeartbeatIntervalMs?: number;
+  readonly chartStreamPollIntervalMs?: number;
+  readonly chartStreamLookaheadMs?: number;
   readonly macroRegimeService?: MacroRegimeService;
   readonly watchlistStore?: WatchlistStore;
+  readonly chartWorkspaceStore?: ChartWorkspaceStore;
+  readonly chartLayoutStore?: ChartLayoutStore;
   readonly marketDataService?: MarketDataService;
+  readonly pinetsAddonUrl?: string;
+  readonly pinetsAddonTimeoutMs?: number;
+  readonly pinetsAddonMaxBytes?: number;
 }
 
 function errorCodeOf(error: unknown): string {
@@ -117,7 +157,7 @@ function isSpaRoute(url: string): boolean {
   if (path.startsWith("/api/") || path === "/health" || path.startsWith("/health/")) {
     return false;
   }
-  if (path.startsWith("/assets/")) {
+  if (path.startsWith("/assets/") || isPinetsProxyPath(url)) {
     return false;
   }
   return !/\.[a-z0-9]+$/i.test(path);
@@ -185,6 +225,24 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
     registerMacroRoutes(app, { service: options.macroRegimeService });
   }
 
+  if (options.chartWorkspaceStore !== undefined) {
+    registerChartWorkspaceRoutes(app, {
+      store: options.chartWorkspaceStore,
+      auditStore: options.auditStore,
+      clock,
+      logger,
+    });
+  }
+
+  if (options.chartLayoutStore !== undefined) {
+    registerChartLayoutRoutes(app, {
+      store: options.chartLayoutStore,
+      auditStore: options.auditStore,
+      clock,
+      logger,
+    });
+  }
+
   if (options.marketDataService !== undefined && options.watchlistStore !== undefined) {
     registerMarketDataRoutes(app, {
       service: options.marketDataService,
@@ -192,8 +250,31 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
       auditStore: options.auditStore,
       clock,
       logger,
+      authConfig: options.authConfig,
+      ...(options.chartStreamPollIntervalMs === undefined
+        ? {}
+        : { chartStreamPollIntervalMs: options.chartStreamPollIntervalMs }),
+      ...(options.chartStreamLookaheadMs === undefined
+        ? {}
+        : { chartStreamLookaheadMs: options.chartStreamLookaheadMs }),
     });
   }
+
+  registerPinetsRoutes(app, {
+    authStore: options.authStore,
+    authConfig: options.authConfig,
+    clock,
+    logger,
+    ...(options.pinetsAddonUrl === undefined
+      ? {}
+      : { addonUrl: options.pinetsAddonUrl }),
+    ...(options.pinetsAddonTimeoutMs === undefined
+      ? {}
+      : { timeoutMs: options.pinetsAddonTimeoutMs }),
+    ...(options.pinetsAddonMaxBytes === undefined
+      ? {}
+      : { maxBytes: options.pinetsAddonMaxBytes }),
+  });
 
   if (webDistDir !== undefined) {
     app.register(fastifyStatic, {

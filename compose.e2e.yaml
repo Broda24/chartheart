@@ -61,6 +61,8 @@ services:
       CHARTHEART_COINBASE_TIMEOUT_MS: "1000"
       CHARTHEART_COINBASE_POLL_INTERVAL_MS: "400"
       CHARTHEART_COINBASE_STALE_AFTER_MS: "3000"
+      CHARTHEART_CHART_STREAM_POLL_INTERVAL_MS: "150"
+      CHARTHEART_CHART_STREAM_LOOKAHEAD_MS: "7200000"
       CHARTHEART_TREASURY_BASE_URL: http://macro-fixture:8080
       CHARTHEART_FED_H10_BASE_URL: http://macro-fixture:8080
       CHARTHEART_BLS_BASE_URL: http://macro-fixture:8080
@@ -70,8 +72,12 @@ services:
       CHARTHEART_DERIBIT_BASE_URL: http://macro-fixture:8080
       CHARTHEART_MACRO_TIMEOUT_MS: "1000"
       CHARTHEART_ALPACA_BASE_URL: http://coinbase-fixture:8080/alpaca
+      CHARTHEART_ALPACA_FEED: iex
       CHARTHEART_TREASURY_YIELD_BASE_URL: http://coinbase-fixture:8080/treasury
       CHARTHEART_MARKETDATA_FED_H10_BASE_URL: http://coinbase-fixture:8080/fed
+      # Disabled by default: CI E2E exports CHARTHEART_PINETS_ADDON_URL=http://pinets-worker:8090
+      # and starts `--profile pinets`; core-only smoke leaves this empty.
+      CHARTHEART_PINETS_ADDON_URL: ${CHARTHEART_PINETS_ADDON_URL:-}
     depends_on:
       coinbase-fixture:
         condition: service_healthy

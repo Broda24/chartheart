@@ -642,23 +642,42 @@ describe("Top Movers view", () => {
 });
 
 describe("Chart route shell", () => {
-  it("renders explicit M2 placeholder context for the requested symbol", () => {
+  it("renders the lazy Vela workspace loading boundary and explicit unsupported-symbol states", () => {
     const html = renderToStaticMarkup(<ChartsPage symbol="BTC-USD" />);
     expect(html).toContain('data-testid="charts-page"');
     expect(html).toContain('data-symbol="BTC-USD"');
-    expect(html).toContain('data-testid="chart-placeholder"');
-    expect(html).toContain("BTC-USD");
-    expect(html).toContain("Bitcoin");
-    expect(html).toContain("Milestone M2");
-    expect(html).toContain("no fabricated chart data");
+    expect(html).toContain('data-testid="chart-workspace-loading"');
+    expect(html).toContain("Loading Vela chart workspace");
+    expect(html).toContain("lazy Vela chart bundle");
+    expect(html).toContain("Coinbase market data bridge");
+    expect(html).toContain("Back to Market Pulse");
     expect(html).toContain('href="/"');
-    expect(html).not.toContain("fake");
+    expect(html).not.toContain("Milestone M2");
 
     const missing = renderToStaticMarkup(<ChartsPage symbol={null} />);
-    expect(missing).toContain("No symbol selected");
+    expect(missing).toContain('data-symbol="BTC-USD"');
+    expect(missing).toContain("validated market data bridge");
 
-    const unknown = renderToStaticMarkup(<ChartsPage symbol="DOGE-USD" />);
-    expect(unknown).toContain("DOGE-USD is not in the supported market catalog yet");
+    const unknown = renderToStaticMarkup(<ChartsPage symbol="NOPE" />);
+    expect(unknown).toContain('data-testid="chart-workspace-empty"');
+    expect(unknown).toContain(
+      "NOPE is not in the supported market catalog",
+    );
+    expect(unknown).toContain("Chartheart market symbol catalog");
+
+    const product = renderToStaticMarkup(
+      <ChartsPage symbol="LTC-USD" timeframe="4h" range="1W" />,
+    );
+    expect(product).toContain('data-symbol="LTC-USD"');
+    expect(product).toContain('data-timeframe="4h"');
+    expect(product).toContain('data-range="1W"');
+    expect(product).toContain('data-testid="chart-workspace-loading"');
+
+    const equity = renderToStaticMarkup(<ChartsPage symbol="SPY" />);
+    expect(equity).toContain('data-testid="chart-workspace-loading"');
+    expect(equity).toContain("Loading validated Alpaca bars for SPY");
+    expect(equity).toContain("Alpaca market data bridge");
+    expect(equity).not.toContain('data-testid="chart-workspace-empty"');
   });
 
   it("routes /charts?symbol= through the workspace shell with active Charts navigation", () => {
@@ -673,8 +692,10 @@ describe("Chart route shell", () => {
         path="/charts?symbol=BTC-USD"
       />,
     );
-    expect(html).toContain('data-testid="chart-placeholder"');
+    expect(html).toContain('data-testid="charts-page"');
+    expect(html).toContain('data-testid="chart-workspace-loading"');
     expect(html).toContain('data-symbol="BTC-USD"');
+    expect(html).toContain('data-chart-theme="dark"');
     expect(html).toContain('href="/charts"');
     expect(html).toContain('aria-current="page"');
     expect(html).not.toContain("Loading Coinbase BTC-USD quote");

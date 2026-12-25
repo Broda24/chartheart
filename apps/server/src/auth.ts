@@ -17,6 +17,7 @@ import {
 } from "@chartheart/shared";
 import type { AuthStore, SessionRecord } from "@chartheart/db";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { pinetsCspForPath } from "./pinets/constants.js";
 
 export const LOGIN_THROTTLE_KEY = "admin-login";
 
@@ -353,10 +354,19 @@ export function registerAuth(
   });
 
   app.addHook("onSend", async (request, reply, payload) => {
+    const path = request.url.split("?")[0] ?? "/";
+    const pinetsCsp = pinetsCspForPath(request.url);
+    if (pinetsCsp !== null) {
+      reply.header("x-content-type-options", "nosniff");
+      reply.header("x-frame-options", "SAMEORIGIN");
+      reply.header("referrer-policy", "no-referrer");
+      reply.header("cache-control", "no-store");
+      reply.header("content-security-policy", pinetsCsp);
+      return payload;
+    }
     reply.header("x-content-type-options", "nosniff");
     reply.header("x-frame-options", "DENY");
     reply.header("referrer-policy", "no-referrer");
-    const path = request.url.split("?")[0] ?? "/";
     if (path.startsWith("/api/") || path === "/health" || path.startsWith("/health/")) {
       reply.header("cache-control", "no-store");
     }

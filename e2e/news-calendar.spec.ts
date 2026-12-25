@@ -190,6 +190,8 @@ test.beforeAll(async () => {
 
 test.beforeEach(() => {
   psql("DELETE FROM login_throttles");
+  psql("DELETE FROM chart_layouts");
+  psql("DELETE FROM chart_workspaces");
 });
 
 test("official news and release calendar DOM equals validated fixture values, sources, timestamps and BLS/BEA gaps", async ({
@@ -501,6 +503,8 @@ test("Market Pulse assembles all sections without an LLM and links to Watchlist/
     await expect(page.getByTestId("charts-page")).toBeVisible();
   } finally {
     psql("DELETE FROM watchlist_symbols");
+    psql("DELETE FROM chart_layouts");
+    psql("DELETE FROM chart_workspaces");
   }
 });
 

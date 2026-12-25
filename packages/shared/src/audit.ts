@@ -14,6 +14,9 @@ export const AUDIT_ACTIONS = [
   "vault.locked_denied",
   "watchlist.symbol.added",
   "watchlist.symbol.removed",
+  "chart.workspace.saved",
+  "chart.layout.saved",
+  "chart.layout.deleted",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
@@ -56,6 +59,14 @@ export const auditMetadataSchema = z
       .max(32)
       .regex(/^[A-Z0-9][A-Z0-9._/-]*$/)
       .optional(),
+    layoutId: z
+      .string()
+      .min(1)
+      .max(64)
+      .regex(/^[A-Za-z0-9_-]+$/)
+      .optional(),
+    layout: z.enum(["single", "grid"]).optional(),
+    cellCount: z.number().int().min(1).max(4).optional(),
   })
   .strict();
 

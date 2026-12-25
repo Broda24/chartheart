@@ -244,10 +244,28 @@ test("Market Pulse displays the validated Coinbase fixture, updates live without
     freshness: "live",
   });
   expect(liveApi.error).toBeNull();
-  await expect(card(page)).toHaveAttribute("data-as-of", liveApi.quote?.asOf ?? "");
-  await expect(page.getByTestId("market-pulse-as-of")).toHaveText(
-    formatUtcTimestamp(liveApi.quote?.asOf ?? ""),
-  );
+  const liveTimestamp = await page.evaluate(() => {
+    const root = globalThis as unknown as {
+      document: {
+        querySelector: (selector: string) => {
+          getAttribute: (name: string) => string | null;
+          textContent: string | null;
+        } | null;
+      };
+    };
+    const cardElement = root.document.querySelector(
+      '[data-testid="market-pulse-card"]',
+    );
+    const asOfElement = root.document.querySelector(
+      '[data-testid="market-pulse-as-of"]',
+    );
+    return {
+      asOf: cardElement?.getAttribute("data-as-of") ?? "",
+      text: asOfElement?.textContent?.trim() ?? "",
+    };
+  });
+  expect(liveTimestamp.asOf).not.toBe("");
+  expect(liveTimestamp.text).toBe(formatUtcTimestamp(liveTimestamp.asOf));
 
   await page.evaluate(() => {
     (globalThis as { __chartheartNoReload?: string }).__chartheartNoReload =

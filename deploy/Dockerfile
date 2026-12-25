@@ -2,7 +2,7 @@
 
 ARG NODE_VERSION=26
 ARG PNPM_VERSION=12.30.1
-ARG VERSION=0.2.0
+ARG VERSION=0.3.0
 ARG REVISION=local
 ARG SOURCE=https://github.com/Broda24/chartheart
 
@@ -14,6 +14,8 @@ WORKDIR /app
 FROM base AS builder
 ENV CI=true
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json tsconfig.json ./
+COPY THIRD-PARTY-NOTICES.md ./
+COPY licenses ./licenses
 COPY apps ./apps
 COPY packages ./packages
 COPY services ./services

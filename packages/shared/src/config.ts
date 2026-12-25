@@ -110,7 +110,16 @@ const serverEnvSchema = z.object({
   CHARTHEART_COINBASE_TIMEOUT_MS: marketDurationSchema,
   CHARTHEART_COINBASE_POLL_INTERVAL_MS: marketDurationSchema,
   CHARTHEART_COINBASE_STALE_AFTER_MS: marketDurationSchema,
+  CHARTHEART_CHART_STREAM_POLL_INTERVAL_MS: marketDurationSchema,
+  CHARTHEART_CHART_STREAM_LOOKAHEAD_MS: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().min(0).max(86_400_000).optional(),
+  ),
+  CHARTHEART_PINETS_ADDON_URL: optionalTrimmedString,
 });
+
+export const DEFAULT_CHART_STREAM_POLL_INTERVAL_MS = 3_000;
+export const DEFAULT_CHART_STREAM_LOOKAHEAD_MS = 0;
 
 export interface CoinbaseQuoteConfig {
   readonly baseUrl: string;
@@ -138,6 +147,9 @@ export interface ServerConfig {
   readonly vaultKeyFile?: string;
   readonly auth: AuthRuntimeConfig;
   readonly coinbase: CoinbaseQuoteConfig;
+  readonly chartStreamPollIntervalMs: number;
+  readonly chartStreamLookaheadMs: number;
+  readonly pinetsAddonUrl?: string;
 }
 
 export interface WorkerConfig {
@@ -289,6 +301,31 @@ function normalizeCoinbaseBaseUrl(raw: string): string {
   return `${url.origin}${pathname}`;
 }
 
+function normalizePinetsAddonUrl(raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    throw new Error(
+      "CHARTHEART_PINETS_ADDON_URL must be a valid http:// or https:// URL",
+    );
+  }
+  if (
+    (url.protocol !== "http:" && url.protocol !== "https:") ||
+    url.username !== "" ||
+    url.password !== "" ||
+    url.hostname.length === 0 ||
+    url.search !== "" ||
+    url.hash !== ""
+  ) {
+    throw new Error(
+      "CHARTHEART_PINETS_ADDON_URL must be a valid http:// or https:// URL without credentials, query or fragment",
+    );
+  }
+  const pathname = trimTrailingSlashes(url.pathname);
+  return `${url.origin}${pathname}`;
+}
+
 function parseCoinbaseConfig(parsed: z.infer<typeof serverEnvSchema>): CoinbaseQuoteConfig {
   const baseUrl = normalizeCoinbaseBaseUrl(
     parsed.CHARTHEART_COINBASE_BASE_URL ?? DEFAULT_COINBASE_BASE_URL,
@@ -321,6 +358,9 @@ export function parseServerConfig(
     vaultKeyFile?: string;
     auth: AuthRuntimeConfig;
     coinbase: CoinbaseQuoteConfig;
+    chartStreamPollIntervalMs: number;
+    chartStreamLookaheadMs: number;
+    pinetsAddonUrl?: string;
   } = {
     databaseUrl: parsed.DATABASE_URL,
     port: parsed.CHARTHEART_PORT,
@@ -328,12 +368,21 @@ export function parseServerConfig(
     logLevel: parsed.LOG_LEVEL,
     auth: parseAuthConfig(parsed, options),
     coinbase: parseCoinbaseConfig(parsed),
+    chartStreamPollIntervalMs:
+      parsed.CHARTHEART_CHART_STREAM_POLL_INTERVAL_MS ??
+      DEFAULT_CHART_STREAM_POLL_INTERVAL_MS,
+    chartStreamLookaheadMs:
+      parsed.CHARTHEART_CHART_STREAM_LOOKAHEAD_MS ??
+      DEFAULT_CHART_STREAM_LOOKAHEAD_MS,
   };
   if (parsed.CHARTHEART_WEB_DIST !== undefined) {
     config.webDistDir = parsed.CHARTHEART_WEB_DIST;
   }
   if (parsed.CHARTHEART_VAULT_KEY_FILE !== undefined) {
     config.vaultKeyFile = parsed.CHARTHEART_VAULT_KEY_FILE;
+  }
+  if (parsed.CHARTHEART_PINETS_ADDON_URL !== undefined) {
+    config.pinetsAddonUrl = normalizePinetsAddonUrl(parsed.CHARTHEART_PINETS_ADDON_URL);
   }
   return config;
 }
