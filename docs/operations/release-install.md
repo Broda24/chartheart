@@ -1,0 +1,158 @@
+# Release install from GHCR (clean host)
+
+This runbook installs Chartheart from the published release image without
+building from source. Use [`compose.release.yaml`](../../compose.release.yaml),
+which has no `build:` section and runs the isolated `app`, `worker` and
+`postgres` services with the same caps, ports, secrets, healthchecks and
+environments as the local development stack in `compose.yaml`.
+
+## Release artifact conventions
+
+- Registry: `ghcr.io/broda24/chartheart` (owner lowercase; the release workflow
+  derives it from the repository owner).
+- Architecture: `linux/amd64` (documented target for M0; no ARM64 image is
+  published yet).
+- Immutable SemVer tag: `0.1.0` (tag `v0.1.0`); `latest` is only a moving
+  pointer for stable SemVer releases; `sha-<short>` identifies the release
+  commit.
+- Canonical reproducible reference is the digest from the GitHub Release:
+  `ghcr.io/broda24/chartheart@sha256:<digest>`. Pin the digest for production
+  and rollback. Never reuse or move a SemVer tag.
+- OCI labels on the image include `org.opencontainers.image.source`,
+  `.revision`, `.version`, `.title` and `.description`.
+- Each GitHub Release attaches the SPDX SBOM (`chartheart-<version>.spdx.json`)
+  and documents the digest and keyless Cosign signature. Verify the signature:
+
+  ```bash
+  cosign verify \
+    --certificate-identity "https://github.com/Broda24/chartheart/.github/workflows/release.yml@refs/tags/v0.1.0" \
+    --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+    ghcr.io/broda24/chartheart@sha256:<digest>
+  ```
+
+## Requirements
+
+- Fresh Linux host with Docker Engine and Docker Compose v2, `linux/amd64`.
+- Reference resource budget: 2 vCPU / 4 GB Docker allocation. Container caps:
+  `postgres` 768 MB, `app` 768 MB, `worker` 512 MB (2,048 MB total).
+- Host port `${CHARTHEART_PORT:-3000}` reachable only from the reverse proxy /
+  LAN; terminate TLS and WebSocket upgrades outside the core stack.
+- Outbound HTTPS to `ghcr.io` and the official Coinbase public API
+  (`https://api.coinbase.com`) unless overridden by the operator.
+- Docker secrets/keyring files kept outside git with restricted permissions.
+- The `chartheart` package on GHCR must be public for anonymous pulls, or the
+  host must be logged in with a read-only package token. The release workflow
+  prefers an anonymous pull to verify clean-host install; if the package is
+  still private it logs a warning, falls back to `GITHUB_TOKEN` for the fresh
+  runner verification, and the package should be switched to public in GitHub
+  **Packages → chartheart → Package settings → Change visibility** before
+  announcing the release.
+
+## Prepare the host directory
+
+Copy `compose.release.yaml` to the host deployment directory (for example from
+the `v0.1.0` tag or the GitHub Release). Create a local `.env` from the
+placeholder template (`.env.example` in the repository; never commit it) and
+adjust placeholders only:
+
+```dotenv
+# Host deployment placeholders — replace/keep local values, never commit.
+CHARTHEART_PORT=3000
+CHARTHEART_PUBLIC_ORIGIN=https://chartheart.example.com
+CHARTHEART_TRUST_PROXY=false
+POSTGRES_DB=chartheart
+POSTGRES_USER=chartheart
+POSTGRES_PASSWORD=replace-with-a-long-random-local-password
+CHARTHEART_VAULT_KEYRING_FILE=./secrets/vault_keyring.json
+# Pin the immutable release digest from the GitHub Release:
+CHARTHEART_IMAGE=ghcr.io/broda24/chartheart@sha256:<digest>
+```
+
+Create the required Docker secret files outside git. `secrets/` is ignored by
+the repository and must never be committed:
+
+```bash
+mkdir -p secrets
+chmod 700 secrets
+
+# Secret Vault master keyring (only mounted into app as a Docker secret).
+# Generate 32 random bytes base64-encoded for key version 1.
+printf '{"activeVersion":1,"keys":{"1":"%s"}}\n' "$(openssl rand -base64 32)" \
+  > secrets/vault_keyring.json
+chmod 600 secrets/vault_keyring.json
+# The container runs as node (UID 1000); make it readable with e.g.:
+chown 1000:1000 secrets/vault_keyring.json
+
+# One-time first-run setup token (file delivery preferred over env):
+openssl rand -hex 32 > secrets/setup_token
+chmod 600 secrets/setup_token
+chown 1000:1000 secrets/setup_token
+```
+
+`CHARTHEART_VAULT_KEYRING_FILE` is a host path to the keyring file, not the key
+bytes. `CHARTHEART_VAULT_KEY_FILE` inside the container is fixed to
+`/run/secrets/chartheart_vault_keyring`. The worker and Postgres never receive
+the keyring. If using a setup token file, add an untracked local override that
+mounts `secrets/setup_token` as a Docker secret and sets
+`CHARTHEART_SETUP_TOKEN_FILE=/run/secrets/chartheart_setup_token` for `app`
+(see the snippet in [`deploy/README.md`](../../deploy/README.md)); otherwise
+supply `CHARTHEART_SETUP_TOKEN` once in the environment for first run.
+
+Back up Postgres and the keyring **separately**: losing the keyring makes
+stored provider credentials unreadable and requires re-entering them.
+
+## First start and verification
+
+```bash
+# Pull the pinned release image and start with health waits.
+docker compose -f compose.release.yaml pull
+docker compose -f compose.release.yaml up -d --wait
+
+# Verify service health and public endpoints.
+docker compose -f compose.release.yaml ps
+curl --fail http://127.0.0.1:${CHARTHEART_PORT:-3000}/health
+curl --fail http://127.0.0.1:${CHARTHEART_PORT:-3000}/
+
+# Verify the worker heartbeat and database queue path.
+docker compose -f compose.release.yaml exec -T worker \
+  node packages/db/dist/cli.js worker-health
+```
+
+Open the configured public origin, create the single Admin with the setup
+token, sign in, open **Settings** to confirm the Secret Vault is unlocked, and
+check the Market Pulse home view. After the Admin exists, setup is permanently
+closed; remove `CHARTHEART_SETUP_TOKEN`/the setup-token secret override from
+the deployment and recreate `app` if needed. Provider API keys are entered
+only in Settings and stored encrypted in Postgres; never put them in `.env` or
+Compose environment.
+
+The release workflow exercises this same path on a fresh runner using the
+published digest: `scripts/verify-release-install.mjs` checks health, SPA
+shell/fallback, first-run setup, setup closure, login/session, vault readiness,
+Market Pulse endpoint, migrations, worker heartbeat, queued job execution,
+memory caps, published image reference and secret isolation.
+
+## Upgrade path
+
+1. Read the GitHub Release notes, verify the Cosign signature and review the
+   SBOM.
+2. Back up Postgres and the vault keyring separately, or take a
+   DB-consistent Proxmox snapshot (see
+   [`docs/operations/arcane-updates.md`](arcane-updates.md)).
+3. Update `CHARTHEART_IMAGE` to the new immutable tag or digest.
+4. Pull and recreate:
+
+   ```bash
+   docker compose -f compose.release.yaml pull
+   docker compose -f compose.release.yaml up -d --wait
+   ```
+
+5. Verify `/health`, login, Settings vault status, Market Pulse and worker
+   health; inspect `docker compose -f compose.release.yaml logs --since 10m`
+   without searching for secrets in logs (they are redacted, never copy them).
+6. Roll back with the previous image tag/digest or Proxmox snapshot if
+   verification fails.
+
+For Arcane-managed hosts, use the click-update and rollback procedure in
+[`docs/operations/arcane-updates.md`](arcane-updates.md). There is no
+auto-deploy and no built-in application backup feature.

@@ -19,6 +19,10 @@ updates:
       testing:
         patterns:
           - "vitest"
+      vela-pine:
+        patterns:
+          - "@luxalgo/*"
+          - "pinets"
       web:
         patterns:
           - "react"

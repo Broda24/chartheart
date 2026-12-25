@@ -39,18 +39,31 @@ describe("repository hygiene", () => {
     expect(isIgnored(".env.example")).toBe(false);
   });
 
-  it("keeps CI workflows free of pull_request_target, self-hosted runners and write permissions", () => {
+  it("keeps CI workflows read-only and restricts release workflow writes to tag-only protected releases", () => {
     const workflowDir = join(repoRoot, ".github", "workflows");
     const files = readdirSync(workflowDir).filter((name) => /\.ya?ml$/.test(name));
 
     expect(files.length).toBeGreaterThan(0);
+    expect(files).toContain("release.yml");
     for (const file of files) {
       const content = readFileSync(join(workflowDir, file), "utf8");
       expect(content, file).not.toContain("pull_request_target");
       expect(content, file).not.toContain("self-hosted");
-      expect(content, file).toMatch(/^permissions:\s*$/m);
-      expect(content, file).toMatch(/^\s+contents:\s*read\s*$/m);
+      expect(content, file).toMatch(/^permissions:\n {2}contents: read\n/m);
       expect(content, file).not.toMatch(/permissions:\s*write-all/);
+      if (file === "release.yml") {
+        expect(content).toMatch(/^on:\n {2}push:\n {4}tags:\n {6}- "v\*\.\*\.\*"\n/m);
+        expect(content).toContain("environment: release");
+        const writes = [
+          ...content.matchAll(/^\s+([A-Za-z0-9_-]+):\s*write\s*$/gm),
+        ].map((match) => match[1]);
+        expect(new Set(writes)).toEqual(new Set(["packages", "id-token", "contents"]));
+        for (const match of content.matchAll(/\bsecrets\.([A-Za-z0-9_]+)/g)) {
+          expect(match[1]).toBe("GITHUB_TOKEN");
+        }
+      } else {
+        expect(content, file).not.toMatch(/^\s+[A-Za-z0-9_-]+:\s*write\s*$/m);
+      }
     }
   });
 
@@ -75,9 +88,15 @@ describe("repository hygiene", () => {
 
     expect(readme).toContain("docs/operations/github-hardening.md");
     expect(readme).toContain("docs/operations/public-release-hygiene.md");
+    expect(readme).toContain("docs/releases/v0.1.0.md");
+    expect(readme).toContain("docs/operations/release-install.md");
+    expect(readme).toContain("docs/operations/arcane-updates.md");
+    expect(readme).toContain("docs/operations/dependency-updates.md");
+    expect(readme).toContain("docs/operations/release-gates.md");
     expect(hardening).toContain("collaborators_only");
     expect(hardening).toContain("pull_request_target");
     expect(hardening).toContain("scripts/verify-github-hardening.mjs");
+    expect(hardening).toContain("environment `release`");
     expect(hygiene.toLowerCase()).toContain("private");
     expect(hygiene.toLowerCase()).toContain("public");
   });
