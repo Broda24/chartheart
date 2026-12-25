@@ -144,6 +144,7 @@ if (mainSource.includes('"use strict";(()=>{')) {
 for (const marker of [
   "Chartheart EMA 20",
   "Chartheart EMA Cross",
+  "strategy.percent_of_equity",
   "/api/market/chart/bars",
   "/pinets-addon/pine-worker.js",
 ]) {
@@ -152,6 +153,8 @@ for (const marker of [
   }
 }
 for (const marker of [
+  'id="pinets-loaded-indicator"',
+  'id="pinets-loaded-strategy"',
   'data-testid="pinets-diagnostics"',
   'data-testid="pinets-script-input"',
   'data-testid="pinets-run-script"',

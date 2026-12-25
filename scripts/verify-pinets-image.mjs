@@ -101,10 +101,22 @@ function parseJson(text, label) {
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const labels = parseJson(
-    runOut("docker", ["image", "inspect", "{{json .Config.Labels}}", options.image]),
+    runOut("docker", [
+      "image",
+      "inspect",
+      "--format",
+      "{{json .Config.Labels}}",
+      options.image,
+    ]),
     "image labels",
   );
-  const user = runOut("docker", ["image", "inspect", "{{.Config.User}}", options.image]);
+  const user = runOut("docker", [
+    "image",
+    "inspect",
+    "--format",
+    "{{.Config.User}}",
+    options.image,
+  ]);
   if (user !== "node" && user !== "1000") {
     fail(`add-on image must run as non-root node user (found ${user || "<empty>"})`);
   }

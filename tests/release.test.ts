@@ -1022,6 +1022,25 @@ describe("M0 gate scripts and documentation", () => {
         packages: [
           { name: "@luxalgo/vela", versionInfo: "0.11.7" },
           { name: "fastify", versionInfo: "5.12.10" },
+          // Core workspace placeholder must not trigger the AGPL boundary:
+          // its scoped name contains "pinets", but it is not the pinets package.
+          {
+            name: "@chartheart/pinets-worker",
+            versionInfo: "0.3.0",
+            externalRefs: [
+              {
+                referenceCategory: "SECURITY",
+                referenceType: "cpe23Type",
+                referenceLocator:
+                  "cpe:2.3:a:\\@chartheart\\/pinets_worker:\\@chartheart\\/pinets-worker:0.3.0:*:*:*:*:*:*:*",
+              },
+              {
+                referenceCategory: "PACKAGE-MANAGER",
+                referenceType: "purl",
+                referenceLocator: "pkg:npm/%40chartheart/pinets-worker@0.3.0",
+              },
+            ],
+          },
         ],
       }),
       "utf8",
@@ -1040,7 +1059,20 @@ describe("M0 gate scripts and documentation", () => {
       contaminatedCore,
       JSON.stringify({
         spdxVersion: "SPDX-2.3",
-        packages: [{ name: "pinets", versionInfo: "0.13.2" }],
+        packages: [
+          { name: "@luxalgo/vela", versionInfo: "0.11.7" },
+          {
+            name: "pinets",
+            versionInfo: "0.13.2",
+            externalRefs: [
+              {
+                referenceCategory: "PACKAGE-MANAGER",
+                referenceType: "purl",
+                referenceLocator: "pkg:npm/pinets@0.13.2",
+              },
+            ],
+          },
+        ],
       }),
       "utf8",
     );
@@ -1052,6 +1084,36 @@ describe("M0 gate scripts and documentation", () => {
     ]);
     expect(coreFail.status).not.toBe(0);
     expect(coreFail.stderr).toContain("forbidden PineTS packages");
+
+    const contaminatedScoped = join(sbomCore, "core-bad-scoped.spdx.json");
+    writeFileSync(
+      contaminatedScoped,
+      JSON.stringify({
+        spdxVersion: "SPDX-2.3",
+        packages: [
+          {
+            name: "@luxalgo/vela-pinets",
+            versionInfo: "0.3.8",
+            externalRefs: [
+              {
+                referenceCategory: "PACKAGE-MANAGER",
+                referenceType: "purl",
+                referenceLocator: "pkg:npm/%40luxalgo/vela-pinets@0.3.8",
+              },
+            ],
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const coreFailScoped = runNode("check-sbom-boundary.mjs", [
+      "--mode",
+      "core",
+      "--file",
+      contaminatedScoped,
+    ]);
+    expect(coreFailScoped.status).not.toBe(0);
+    expect(coreFailScoped.stderr).toContain("forbidden PineTS packages");
 
     const addonSbom = join(sbomCore, "addon.spdx.json");
     writeFileSync(

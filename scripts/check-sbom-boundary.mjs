@@ -11,7 +11,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import process from "node:process";
 
-const PINE_PATTERN = /(^|[^a-z0-9-])(pinets|vela-pinets|@vela-pinets)(?=$|[^a-z0-9-])/i;
+const FORBIDDEN_PINE_PACKAGES = new Set([
+  "pinets",
+  "@luxalgo/vela-pinets",
+  "@vela-pinets",
+  "vela-pinets",
+]);
 
 function fail(message) {
   process.stderr.write(`sbom-boundary: ${message}\n`);
@@ -46,6 +51,18 @@ function parseArgs(argv) {
   return options;
 }
 
+function normalizeNpmPackageName(rawName) {
+  const trimmed = rawName.trim().toLowerCase();
+  if (trimmed.length === 0) {
+    return "";
+  }
+  const atIndex = trimmed.lastIndexOf("@");
+  if (atIndex > 0) {
+    return trimmed.slice(0, atIndex);
+  }
+  return trimmed;
+}
+
 function packageNames(document) {
   if (!Array.isArray(document.packages)) {
     fail("SBOM packages must be an array");
@@ -54,11 +71,8 @@ function packageNames(document) {
   for (const entry of document.packages) {
     if (typeof entry === "object" && entry !== null) {
       const record = entry;
-      for (const field of ["name", "SPDXID", "versionInfo"]) {
-        const value = record[field];
-        if (typeof value === "string") {
-          names.push(value);
-        }
+      if (typeof record.name === "string") {
+        names.push(normalizeNpmPackageName(record.name));
       }
       if (typeof record.externalRefs === "object" && record.externalRefs !== null) {
         for (const reference of Array.isArray(record.externalRefs)
@@ -69,7 +83,24 @@ function packageNames(document) {
             reference !== null &&
             typeof reference.referenceLocator === "string"
           ) {
-            names.push(reference.referenceLocator);
+            const locator = reference.referenceLocator.trim();
+            if (!locator.toLowerCase().startsWith("pkg:npm/")) {
+              continue;
+            }
+            // SPDX/Syft PURLs look like pkg:npm/<name>@<version> (scoped
+            // names are percent-encoded, e.g. pkg:npm/%40luxalgo%2Fvela-pinets@0.3.8).
+            const withoutScheme = locator.slice("pkg:npm/".length);
+            let decoded;
+            try {
+              decoded = decodeURIComponent(withoutScheme);
+            } catch {
+              decoded = withoutScheme;
+            }
+            const atIndex = decoded.indexOf("@", 1);
+            const withoutVersion =
+              atIndex > 0 ? decoded.slice(0, atIndex) : decoded;
+            const withoutSubpath = withoutVersion.split("#")[0] ?? withoutVersion;
+            names.push(withoutSubpath.toLowerCase());
           }
         }
       }
@@ -100,7 +131,7 @@ function main() {
     fail("SBOM must be a non-empty SPDX JSON document with packages");
   }
   const names = packageNames(document);
-  const pineNames = names.filter((name) => PINE_PATTERN.test(name));
+  const pineNames = names.filter((name) => FORBIDDEN_PINE_PACKAGES.has(name));
   if (options.mode === "core") {
     if (pineNames.length > 0) {
       fail(

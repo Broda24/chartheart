@@ -340,6 +340,7 @@ async function dataCanvasBox(
     .locator('[data-testid="vela-workspace"] canvas:not([style*="pointer-events"])')
     .first();
   await expect(canvas).toBeVisible({ timeout: 20_000 });
+  await canvas.scrollIntoViewIfNeeded();
   const box = await canvas.boundingBox();
   if (box === null || box.width < 120 || box.height < 120) {
     throw new Error("Chart data canvas has no usable bounding box");

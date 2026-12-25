@@ -39,7 +39,7 @@ indicator("Chartheart EMA 20", overlay=true)
 plot(ta.ema(close, 20), "EMA 20", color=color.orange, linewidth=2)`;
 
 const SAMPLE_EMA_STRATEGY = `//@version=6
-strategy("Chartheart EMA Cross", overlay=true, initial_capital=10000)
+strategy("Chartheart EMA Cross", overlay=true, initial_capital=10000, default_qty_type=strategy.percent_of_equity, default_qty_value=10)
 fast = ta.ema(close, 9)
 slow = ta.ema(close, 21)
 if ta.crossover(fast, slow)
@@ -404,6 +404,28 @@ function withTimeout<T>(
   });
 }
 
+async function suppressHandledIndicatorErrorLog<T>(
+  task: () => Promise<T>,
+): Promise<T> {
+  const originalError = console.error;
+  console.error = (...args: unknown[]): void => {
+    const first = args[0];
+    if (
+      typeof first === "string" &&
+      first.startsWith('[vela] indicator "') &&
+      first.endsWith("failed:")
+    ) {
+      return;
+    }
+    originalError(...args);
+  };
+  try {
+    return await task();
+  } finally {
+    console.error = originalError;
+  }
+}
+
 async function waitForInspectTrades(
   readMarkers: () => number,
   timeoutMs = 1_500,
@@ -647,10 +669,12 @@ async function main(): Promise<void> {
     scriptStatus.textContent = "Running Pine script in the Web Worker…";
     scriptStatus.hidden = false;
     try {
-      const result = await withTimeout(
-        chart.runScript(source, { language: "pine" }),
-        CUSTOM_TIMEOUT_MS,
-        `Pine script timed out after ${String(CUSTOM_TIMEOUT_MS / 1_000)} seconds.`,
+      const result = await suppressHandledIndicatorErrorLog(() =>
+        withTimeout(
+          chart.runScript(source, { language: "pine" }),
+          CUSTOM_TIMEOUT_MS,
+          `Pine script timed out after ${String(CUSTOM_TIMEOUT_MS / 1_000)} seconds.`,
+        ),
       );
       if (!result.ok || result.run === null) {
         showScriptError(sanitizeErrorText(result.error));
