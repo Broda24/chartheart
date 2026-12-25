@@ -1,16 +1,22 @@
 #!/usr/bin/env node
 /**
- * Deterministic Coinbase public spot-price fixture server for Compose smoke
- * and Playwright E2E tests. It is never used by the production app: the test
- * Compose override points the app only at this service inside the test stack.
+ * Deterministic market-data fixture server for Compose smoke and Playwright
+ * E2E tests. It is never used by the production app: the test Compose override
+ * points the app only at this service inside the test stack.
  *
- * App-facing endpoint:
+ * App-facing endpoints:
  *   GET /v2/prices/BTC-USD/spot
+ *   GET /products/{symbol}/candles?granularity=3600
+ *   GET /alpaca/v2/stocks/snapshots?symbols=...&feed=iex
+ *   GET /alpaca/v2/stocks/{symbol}/bars?timeframe=...&limit=...&feed=iex
+ *   GET /treasury/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/...
+ *   GET /fed/datadownload/Output.aspx?rel=H10...
  *
  * Test-control endpoints (published on localhost only by compose.e2e.yaml):
  *   GET  /__fixture/state
- *   POST /__fixture/state   { mode?, amount?, base?, currency?, status? }
+ *   POST /__fixture/state   { mode?, amount?, base?, currency?, status?, marketMode? }
  *   POST /__fixture/reset
+ *   GET  /__fixture/market  deterministic validated market dataset summary
  */
 import { createServer } from "node:http";
 import process from "node:process";
@@ -27,10 +33,344 @@ const DEFAULT_STATE = Object.freeze({
   base: "BTC",
   currency: "USD",
   status: 500,
+  marketMode: "valid",
 });
+const MARKET_MODES = ["valid", "error", "sparse", "invalid"];
 
 let state = { ...DEFAULT_STATE };
 let requestCount = 0;
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+
+const CRYPTO_SPECS = Object.freeze({
+  "BTC-USD": {
+    symbol: "BTC-USD",
+    name: "Bitcoin",
+    precision: 2,
+    prevClose: "95000.00",
+    lastClose: "96123.45",
+    low: "94500.00",
+    high: "96500.00",
+  },
+  "ETH-USD": {
+    symbol: "ETH-USD",
+    name: "Ethereum",
+    precision: 2,
+    prevClose: "3400.00",
+    lastClose: "3456.78",
+    low: "3350.00",
+    high: "3480.00",
+  },
+  "SOL-USD": {
+    symbol: "SOL-USD",
+    name: "Solana",
+    precision: 2,
+    prevClose: "180.00",
+    lastClose: "174.50",
+    low: "171.00",
+    high: "182.50",
+  },
+  "XRP-USD": {
+    symbol: "XRP-USD",
+    name: "XRP",
+    precision: 4,
+    prevClose: "2.4000",
+    lastClose: "2.3456",
+    low: "2.3000",
+    high: "2.4200",
+  },
+});
+
+const CRYPTO_ORDER = ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD"];
+
+const ALPACA_SPECS = Object.freeze({
+  SPY: { name: "SPDR S&P 500 ETF Trust", assetClass: "us_etf", prev: "590.00", last: "594.50", low: "588.00", high: "595.20" },
+  QQQ: { name: "Invesco QQQ Trust", assetClass: "us_etf", prev: "510.00", last: "512.25", low: "507.50", high: "513.00" },
+  DIA: { name: "SPDR Dow Jones Industrial Average ETF Trust", assetClass: "us_etf", prev: "435.00", last: "433.10", low: "432.00", high: "435.80" },
+  AAPL: { name: "Apple", assetClass: "us_equity", prev: "225.00", last: "228.60", low: "223.50", high: "229.10" },
+  MSFT: { name: "Microsoft", assetClass: "us_equity", prev: "430.00", last: "421.00", low: "419.00", high: "431.00" },
+  NVDA: { name: "NVIDIA", assetClass: "us_equity", prev: "140.00", last: "145.50", low: "139.00", high: "146.20" },
+  AMZN: { name: "Amazon", assetClass: "us_equity", prev: "210.00", last: "207.30", low: "205.00", high: "211.00" },
+  GOOGL: { name: "Alphabet", assetClass: "us_equity", prev: "175.00", last: "176.25", low: "173.50", high: "177.00" },
+  META: { name: "Meta Platforms", assetClass: "us_equity", prev: "580.00", last: "590.10", low: "577.00", high: "591.00" },
+  TSLA: { name: "Tesla", assetClass: "us_equity", prev: "420.00", last: "410.40", low: "408.00", high: "421.00" },
+  AVGO: { name: "Broadcom", assetClass: "us_equity", prev: "230.00", last: "233.30", low: "228.00", high: "234.00" },
+  JPM: { name: "JPMorgan Chase", assetClass: "us_equity", prev: "240.00", last: "241.20", low: "238.50", high: "241.80" },
+  ORCL: { name: "Oracle", assetClass: "us_equity", prev: "180.00", last: "178.20", low: "177.00", high: "181.50" },
+  UNH: { name: "UnitedHealth Group", assetClass: "us_equity", prev: "510.00", last: "501.00", low: "499.00", high: "512.00" },
+  XOM: { name: "Exxon Mobil", assetClass: "us_equity", prev: "110.00", last: "111.10", low: "109.20", high: "111.50" },
+  JNJ: { name: "Johnson & Johnson", assetClass: "us_equity", prev: "150.00", last: "149.40", low: "148.50", high: "150.50" },
+  WMT: { name: "Walmart", assetClass: "us_equity", prev: "92.00", last: "93.38", low: "91.50", high: "93.60" },
+  MA: { name: "Mastercard", assetClass: "us_equity", prev: "520.00", last: "523.40", low: "518.00", high: "524.00" },
+  PG: { name: "Procter & Gamble", assetClass: "us_equity", prev: "168.00", last: "167.20", low: "166.50", high: "168.50" },
+  HD: { name: "Home Depot", assetClass: "us_equity", prev: "410.00", last: "414.55", low: "408.00", high: "415.00" },
+  COST: { name: "Costco Wholesale", assetClass: "us_equity", prev: "920.00", last: "926.00", low: "918.00", high: "927.00" },
+  NFLX: { name: "Netflix", assetClass: "us_equity", prev: "900.00", last: "882.00", low: "878.00", high: "901.00" },
+  AMD: { name: "Advanced Micro Devices", assetClass: "us_equity", prev: "130.00", last: "128.05", low: "127.00", high: "130.50" },
+});
+
+const ALPACA_ORDER = Object.keys(ALPACA_SPECS);
+const INDEX_PROXY_ORDER = ["SPY", "QQQ", "DIA"];
+const LARGE_CAP_ORDER = ALPACA_ORDER.filter((symbol) => !INDEX_PROXY_ORDER.includes(symbol));
+const SPARSE_ALPACA_SYMBOLS = ["AAPL", "MSFT"];
+const SPY_DAILY_CLOSES = [
+  "590.00",
+  "592.10",
+  "589.40",
+  "593.20",
+  "591.80",
+  "594.50",
+  "592.70",
+  "595.10",
+  "593.60",
+  "596.20",
+  "594.90",
+  "597.30",
+  "596.10",
+  "598.40",
+  "597.20",
+  "599.50",
+  "598.30",
+  "600.70",
+  "599.60",
+  "601.90",
+  "594.50",
+];
+
+function parseScaled(value, precision) {
+  const text = String(value).trim();
+  const negative = text.startsWith("-");
+  const unsigned = negative ? text.slice(1) : text;
+  const dot = unsigned.indexOf(".");
+  const integer = dot === -1 ? unsigned : unsigned.slice(0, dot);
+  const fractionRaw = dot === -1 ? "" : unsigned.slice(dot + 1);
+  const fraction = `${fractionRaw}${"0".repeat(precision)}`.slice(0, precision);
+  const scaled = Number(integer) * 10 ** precision + Number(fraction || "0");
+  return negative ? -scaled : scaled;
+}
+
+function formatScaledFixed(scaled, precision) {
+  const negative = scaled < 0;
+  const magnitude = Math.abs(Math.trunc(scaled));
+  const factor = 10 ** precision;
+  const integer = Math.floor(magnitude / factor);
+  const fraction = String(magnitude % factor).padStart(precision, "0");
+  const sign = negative && magnitude !== 0 ? "-" : "";
+  return precision > 0 ? `${sign}${integer}.${fraction}` : `${sign}${integer}`;
+}
+
+function normalizeScaled(scaled, precision) {
+  const fixed = formatScaledFixed(scaled, precision);
+  if (!fixed.includes(".")) {
+    return fixed.replace(/^(-?)0+(?=\d)/, "$1");
+  }
+  const trimmed = fixed.replace(/0+$/, "").replace(/\.$/, "");
+  return trimmed === "-0" ? "0" : trimmed;
+}
+
+function scaledToNumber(scaled, precision) {
+  return Number(formatScaledFixed(scaled, precision));
+}
+
+function percentChangeFixed(prevScaled, currentScaled, precision = 2) {
+  const diff = currentScaled - prevScaled;
+  const negative = diff < 0;
+  const factor = 10 ** precision;
+  const rounded = Math.round((Math.abs(diff) * 100 * factor) / prevScaled);
+  const formatted = formatScaledFixed(negative ? -rounded : rounded, precision);
+  return formatted === "-0.00" ? "0.00" : formatted;
+}
+
+function buildSeries(def, precision, endMs) {
+  const prev = parseScaled(def.prevClose ?? def.prev, precision);
+  const last = parseScaled(def.lastClose ?? def.last, precision);
+  const low = parseScaled(def.low, precision);
+  const high = parseScaled(def.high, precision);
+  const ascending = [];
+  let previousClose = prev;
+  for (let index = 0; index <= 24; index += 1) {
+    const close =
+      index === 24
+        ? last
+        : prev + Math.round(((last - prev) * index) / 24);
+    const open = previousClose;
+    const highBase = Math.max(open, close);
+    const lowBase = Math.min(open, close);
+    const barHigh = index === 24 ? high : highBase;
+    const barLow = index === 0 ? low : lowBase;
+    ascending.push({
+      timestampMs: endMs - (24 - index) * HOUR_MS,
+      openScaled: open,
+      highScaled: barHigh,
+      lowScaled: barLow,
+      closeScaled: close,
+      volume: 100 + index,
+    });
+    previousClose = close;
+  }
+  return {
+    ascending,
+    prev,
+    last,
+    low,
+    high,
+    summary: {
+      price: formatScaledFixed(last, precision),
+      changeAbsolute: normalizeScaled(last - prev, precision),
+      changePercent: percentChangeFixed(prev, last, 2),
+      dayLow: formatScaledFixed(low, precision),
+      dayHigh: formatScaledFixed(high, precision),
+    },
+  };
+}
+
+function cryptoSummary(spec) {
+  const series = buildSeries(spec, spec.precision, 0);
+  return {
+    symbol: spec.symbol,
+    name: spec.name,
+    precision: spec.precision,
+    currency: "USD",
+    source: "coinbase",
+    sourceLabel: "Coinbase",
+    venue: "Coinbase",
+    delayTier: "real-time",
+    price: series.summary.price,
+    changeAbsolute: series.summary.changeAbsolute,
+    changePercent: series.summary.changePercent,
+    dayLow: series.summary.dayLow,
+    dayHigh: series.summary.dayHigh,
+  };
+}
+
+function alpacaSummary(symbol, spec) {
+  const series = buildSeries(
+    { prevClose: spec.prev, lastClose: spec.last, low: spec.low, high: spec.high },
+    2,
+    0,
+  );
+  return {
+    symbol,
+    name: spec.name,
+    assetClass: spec.assetClass,
+    precision: 2,
+    currency: "USD",
+    source: "alpaca",
+    sourceLabel: "Alpaca",
+    venue: "Alpaca",
+    delayTier: "real-time",
+    price: series.summary.price,
+    changeAbsolute: series.summary.changeAbsolute,
+    changePercent: series.summary.changePercent,
+    dayLow: series.summary.dayLow,
+    dayHigh: series.summary.dayHigh,
+  };
+}
+
+function sortMovers(summaries, limit = 3) {
+  return [...summaries]
+    .sort((left, right) => {
+      const magnitude =
+        Math.abs(Number(right.changePercent)) -
+        Math.abs(Number(left.changePercent));
+      if (magnitude !== 0) {
+        return magnitude;
+      }
+      return left.symbol.localeCompare(right.symbol);
+    })
+    .slice(0, limit);
+}
+
+function computeRealizedVol(closes) {
+  const numeric = closes.map((entry) => Number(entry));
+  const returns = [];
+  for (let index = 1; index < numeric.length; index += 1) {
+    returns.push(Math.log(numeric[index] / numeric[index - 1]));
+  }
+  const mean = returns.reduce((sum, value) => sum + value, 0) / returns.length;
+  const variance =
+    returns.reduce((sum, value) => sum + (value - mean) ** 2, 0) /
+    (returns.length - 1);
+  return (Math.sqrt(variance) * Math.sqrt(252) * 100).toFixed(2);
+}
+
+function buildMarketSummary() {
+  const crypto = Object.fromEntries(
+    CRYPTO_ORDER.map((symbol) => [symbol, cryptoSummary(CRYPTO_SPECS[symbol])]),
+  );
+  const alpaca = Object.fromEntries(
+    ALPACA_ORDER.map((symbol) => [symbol, alpacaSummary(symbol, ALPACA_SPECS[symbol])]),
+  );
+  const largeCaps = LARGE_CAP_ORDER.map((symbol) => alpaca[symbol]);
+  const advancers = largeCaps.filter((entry) => Number(entry.changeAbsolute) > 0).length;
+  const decliners = largeCaps.filter((entry) => Number(entry.changeAbsolute) < 0).length;
+  const unchanged = largeCaps.length - advancers - decliners;
+  const sparseLargeCaps = SPARSE_ALPACA_SYMBOLS.map((symbol) => alpaca[symbol]);
+  const sparseAdvancers = sparseLargeCaps.filter(
+    (entry) => Number(entry.changeAbsolute) > 0,
+  ).length;
+  return {
+    crypto,
+    cryptoMovers: sortMovers(CRYPTO_ORDER.map((symbol) => crypto[symbol])),
+    alpaca,
+    indexProxies: INDEX_PROXY_ORDER.map((symbol) => alpaca[symbol]),
+    usLargeCaps: largeCaps,
+    usMovers: sortMovers(largeCaps),
+    us10y: {
+      raw: "4.15",
+      precision: 2,
+      unit: "percent",
+      source: "treasury",
+      sourceLabel: "US Treasury",
+      delayTier: "eod",
+    },
+    dxy: {
+      raw: "121.35",
+      precision: 2,
+      unit: "index",
+      source: "fed_h10",
+      sourceLabel: "Federal Reserve H.10",
+      delayTier: "eod",
+    },
+    realizedVolatility: {
+      raw: computeRealizedVol(SPY_DAILY_CLOSES),
+      precision: 2,
+      unit: "percent",
+      source: "alpaca",
+      sourceLabel: "Alpaca",
+      delayTier: "eod",
+    },
+    breadth: {
+      raw: ((advancers / largeCaps.length) * 100).toFixed(2),
+      precision: 2,
+      unit: "percent",
+      source: "alpaca",
+      sourceLabel: "Alpaca",
+      delayTier: "real-time",
+      covered: largeCaps.length,
+      universe: largeCaps.length,
+      advancers,
+      decliners,
+      unchanged,
+    },
+    sparse: {
+      alpaca: Object.fromEntries(
+        SPARSE_ALPACA_SYMBOLS.map((symbol) => [symbol, alpaca[symbol]]),
+      ),
+      usMovers: sortMovers(sparseLargeCaps),
+      breadth: {
+        raw: ((sparseAdvancers / SPARSE_ALPACA_SYMBOLS.length) * 100).toFixed(2),
+        covered: SPARSE_ALPACA_SYMBOLS.length,
+        universe: largeCaps.length,
+      },
+    },
+  };
+}
+
+function utcDateString(offsetDays) {
+  return new Date(Date.now() + offsetDays * DAY_MS).toISOString().slice(0, 10);
+}
 
 function sendJson(response, status, body, headers = {}) {
   const text = JSON.stringify(body);
@@ -38,6 +378,14 @@ function sendJson(response, status, body, headers = {}) {
     "content-type": "application/json",
     "cache-control": "no-store",
     ...headers,
+  });
+  response.end(text);
+}
+
+function sendText(response, status, text, contentType = "text/csv; charset=utf-8") {
+  response.writeHead(status, {
+    "content-type": contentType,
+    "cache-control": "no-store",
   });
   response.end(text);
 }
@@ -125,6 +473,186 @@ function handleQuote(response) {
   }
 }
 
+function marketFailure(response) {
+  if (state.marketMode === "error") {
+    sendJson(response, 503, { error: { message: "fixture market provider failure" } });
+    return true;
+  }
+  if (state.marketMode === "invalid") {
+    sendJson(response, 200, { invalid: "fixture-market-payload", data: null });
+    return true;
+  }
+  return false;
+}
+
+function handleCryptoCandles(response, symbol) {
+  requestCount += 1;
+  if (marketFailure(response)) {
+    return;
+  }
+  const spec = CRYPTO_SPECS[symbol];
+  if (spec === undefined) {
+    sendJson(response, 404, { error: { message: "unsupported fixture symbol" } });
+    return;
+  }
+  const nowHourMs = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
+  const series = buildSeries(spec, spec.precision, nowHourMs);
+  const candles = [...series.ascending].reverse().map((bar) => [
+    Math.floor(bar.timestampMs / 1000),
+    scaledToNumber(bar.lowScaled, spec.precision),
+    scaledToNumber(bar.highScaled, spec.precision),
+    scaledToNumber(bar.openScaled, spec.precision),
+    scaledToNumber(bar.closeScaled, spec.precision),
+    bar.volume,
+  ]);
+  sendJson(response, 200, candles);
+}
+
+function handleAlpacaSnapshots(response, url) {
+  requestCount += 1;
+  if (marketFailure(response)) {
+    return;
+  }
+  const requested = (url.searchParams.get("symbols") ?? "")
+    .split(",")
+    .map((symbol) => symbol.trim())
+    .filter((symbol) => symbol.length > 0);
+  const nowIso = new Date().toISOString();
+  const todayStartMs = Math.floor(Date.now() / DAY_MS) * DAY_MS;
+  const todayIso = new Date(todayStartMs).toISOString();
+  const yesterdayIso = new Date(todayStartMs - DAY_MS).toISOString();
+  const snapshots = {};
+  for (const symbol of requested) {
+    const spec = ALPACA_SPECS[symbol];
+    if (spec === undefined) {
+      continue;
+    }
+    if (state.marketMode === "sparse" && !SPARSE_ALPACA_SYMBOLS.includes(symbol)) {
+      continue;
+    }
+    const prev = parseScaled(spec.prev, 2);
+    const prevHigh = prev + 100;
+    const prevLow = prev - 100;
+    snapshots[symbol] = {
+      latestTrade: { p: Number(spec.last), t: nowIso, s: symbol },
+      dailyBar: {
+        t: todayIso,
+        o: Number(spec.prev),
+        h: Number(spec.high),
+        l: Number(spec.low),
+        c: Number(spec.last),
+        v: 1000,
+        n: 10,
+        vw: Number(spec.last),
+      },
+      prevDailyBar: {
+        t: yesterdayIso,
+        o: Number(spec.prev),
+        h: scaledToNumber(prevHigh, 2),
+        l: scaledToNumber(prevLow, 2),
+        c: Number(spec.prev),
+        v: 900,
+        n: 9,
+        vw: Number(spec.prev),
+      },
+    };
+  }
+  sendJson(response, 200, snapshots);
+}
+
+function handleAlpacaBars(response, symbol, url) {
+  requestCount += 1;
+  if (marketFailure(response)) {
+    return;
+  }
+  const spec = ALPACA_SPECS[symbol];
+  if (spec === undefined) {
+    sendJson(response, 404, { error: { message: "unsupported fixture symbol" } });
+    return;
+  }
+  const timeframe = url.searchParams.get("timeframe") ?? "1Hour";
+  const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? "25") || 25, 1), 300);
+  if (timeframe === "1Day") {
+    const todayStartMs = Math.floor(Date.now() / DAY_MS) * DAY_MS;
+    const bars = [];
+    for (let index = 0; index < SPY_DAILY_CLOSES.length; index += 1) {
+      const close = parseScaled(SPY_DAILY_CLOSES[index], 2);
+      const open = index === 0 ? close : parseScaled(SPY_DAILY_CLOSES[index - 1], 2);
+      const high = Math.max(open, close) + 50;
+      const low = Math.min(open, close) - 50;
+      bars.push({
+        t: new Date(todayStartMs - (SPY_DAILY_CLOSES.length - 1 - index) * DAY_MS).toISOString(),
+        o: scaledToNumber(open, 2),
+        h: scaledToNumber(high, 2),
+        l: scaledToNumber(low, 2),
+        c: scaledToNumber(close, 2),
+        v: 5000 + index,
+        n: 100 + index,
+        vw: scaledToNumber(close, 2),
+      });
+    }
+    const trimmed = bars.slice(Math.max(0, bars.length - limit));
+    sendJson(response, 200, {
+      bars: trimmed,
+      symbol,
+      next_page_token: null,
+    });
+    return;
+  }
+  const nowHourMs = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
+  const series = buildSeries(
+    { prevClose: spec.prev, lastClose: spec.last, low: spec.low, high: spec.high },
+    2,
+    nowHourMs,
+  );
+  const trimmed = series.ascending.slice(Math.max(0, 25 - limit));
+  sendJson(response, 200, {
+    bars: trimmed.map((bar) => ({
+      t: new Date(bar.timestampMs).toISOString(),
+      o: scaledToNumber(bar.openScaled, 2),
+      h: scaledToNumber(bar.highScaled, 2),
+      l: scaledToNumber(bar.lowScaled, 2),
+      c: scaledToNumber(bar.closeScaled, 2),
+      v: bar.volume,
+      n: 10 + bar.volume,
+      vw: scaledToNumber(bar.closeScaled, 2),
+    })),
+    symbol,
+    next_page_token: null,
+  });
+}
+
+function handleTreasuryYield(response) {
+  requestCount += 1;
+  if (marketFailure(response)) {
+    return;
+  }
+  const header =
+    "Date,1 Mo,2 Mo,3 Mo,4 Mo,6 Mo,1 Yr,2 Yr,3 Yr,5 Yr,7 Yr,10 Yr,20 Yr,30 Yr";
+  const latest = utcDateString(-1);
+  const previous = utcDateString(-2);
+  const row = (date, tenYear) =>
+    `${date},4.20,4.22,4.24,4.26,4.28,4.10,4.05,4.08,4.11,4.14,${tenYear},4.55,4.72`;
+  sendText(response, 200, `${header}\n${row(latest, "4.15")}\n${row(previous, "4.10")}\n`);
+}
+
+function handleFedH10(response) {
+  requestCount += 1;
+  if (marketFailure(response)) {
+    return;
+  }
+  const latest = utcDateString(-1);
+  const previous = utcDateString(-2);
+  const lines = [
+    '"Series Description","Nominal Broad U.S. Dollar Index"',
+    '"Unit","Index"',
+    `"${latest}","121.35"`,
+    `"${previous}","121.10"`,
+    "",
+  ];
+  sendText(response, 200, lines.join("\n"));
+}
+
 const server = createServer((request, response) => {
   const url = new URL(request.url ?? "/", "http://fixture.local");
   const handler = async () => {
@@ -135,19 +663,91 @@ const server = createServer((request, response) => {
       handleQuote(response);
       return;
     }
+    if (request.method === "GET" && url.pathname.startsWith("/products/")) {
+      const segments = url.pathname.split("/").filter(Boolean);
+      const product = decodeURIComponent(segments[1] ?? "");
+      if (segments[2] === "candles" && product.endsWith("-USD")) {
+        if (url.searchParams.get("granularity") !== "3600") {
+          sendJson(response, 400, { error: { message: "unsupported granularity" } });
+          return;
+        }
+        handleCryptoCandles(response, product);
+        return;
+      }
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname === "/alpaca/v2/stocks/snapshots"
+    ) {
+      const apiKey = request.headers["apca-api-key-id"];
+      const apiSecret = request.headers["apca-api-secret-key"];
+      if (typeof apiKey !== "string" || typeof apiSecret !== "string") {
+        sendJson(response, 401, { error: { message: "missing alpaca credentials" } });
+        return;
+      }
+      handleAlpacaSnapshots(response, url);
+      return;
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname.startsWith("/alpaca/v2/stocks/") &&
+      url.pathname.endsWith("/bars")
+    ) {
+      const apiKey = request.headers["apca-api-key-id"];
+      const apiSecret = request.headers["apca-api-secret-key"];
+      if (typeof apiKey !== "string" || typeof apiSecret !== "string") {
+        sendJson(response, 401, { error: { message: "missing alpaca credentials" } });
+        return;
+      }
+      const segments = url.pathname.split("/").filter(Boolean);
+      const symbol = decodeURIComponent(segments[3] ?? "");
+      handleAlpacaBars(response, symbol, url);
+      return;
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname.startsWith("/treasury/") &&
+      url.pathname.includes("daily-treasury-rates.csv")
+    ) {
+      handleTreasuryYield(response);
+      return;
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname.startsWith("/fed/") &&
+      url.pathname.includes("Output.aspx")
+    ) {
+      handleFedH10(response);
+      return;
+    }
     if (request.method === "GET" && url.pathname === "/__fixture/state") {
       sendJson(response, 200, { state, requestCount });
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/__fixture/market") {
+      sendJson(response, 200, buildMarketSummary());
       return;
     }
     if (request.method === "POST" && url.pathname === "/__fixture/state") {
       try {
         const patch = await readJsonBody(request);
-        const allowed = ["mode", "amount", "base", "currency", "status"];
+        const allowed = [
+          "mode",
+          "amount",
+          "base",
+          "currency",
+          "status",
+          "marketMode",
+        ];
         for (const key of Object.keys(patch)) {
           if (!allowed.includes(key)) {
             sendJson(response, 400, { error: "unsupported fixture field" });
             return;
           }
+        }
+        if (patch.marketMode !== undefined && !MARKET_MODES.includes(patch.marketMode)) {
+          sendJson(response, 400, { error: "unsupported fixture marketMode" });
+          return;
         }
         state = { ...state, ...patch };
         sendJson(response, 200, { state, requestCount });

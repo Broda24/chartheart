@@ -209,7 +209,7 @@ async function parseErrorResponse(response: Response): Promise<ApiError> {
   );
 }
 
-async function requestJson(path: string, init: RequestInit): Promise<unknown> {
+export async function requestJson(path: string, init: RequestInit): Promise<unknown> {
   let response: Response;
   try {
     response = await fetch(path, {

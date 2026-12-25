@@ -19,6 +19,7 @@ import {
 } from "./api";
 import { SettingsPage } from "./SettingsPage";
 import { MarketPulse } from "./MarketPulse";
+import { ChartsPage } from "./ChartsPage";
 
 type Theme = "dark" | "light";
 
@@ -37,7 +38,22 @@ function readInitialTheme(): Theme {
 }
 
 function readPathname(): string {
-  return typeof window === "undefined" ? "/" : window.location.pathname;
+  return typeof window === "undefined"
+    ? "/"
+    : `${window.location.pathname}${window.location.search}`;
+}
+
+function pathnameOf(path: string): string {
+  const withoutQuery = path.split("?")[0] ?? "/";
+  return withoutQuery.length > 0 ? withoutQuery : "/";
+}
+
+function searchParam(path: string, name: string): string | null {
+  const queryIndex = path.indexOf("?");
+  if (queryIndex === -1) {
+    return null;
+  }
+  return new URLSearchParams(path.slice(queryIndex + 1)).get(name);
 }
 
 function formatTimestamp(iso: string): string {
@@ -454,6 +470,7 @@ export function WorkspaceShell({
 }): ReactElement {
   const [error, setError] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<"logout" | "logout-all" | null>(null);
+  const pathname = pathnameOf(path);
 
   const handleNav = (to: string) => (event: React.MouseEvent<HTMLAnchorElement>): void => {
     if (onNavigate === undefined) {
@@ -494,16 +511,24 @@ export function WorkspaceShell({
           <nav className="tb-nav" aria-label="Primary">
             <a
               href="/"
-              className={path === "/" ? "tb-nav-link active" : "tb-nav-link"}
-              aria-current={path === "/" ? "page" : undefined}
+              className={pathname === "/" ? "tb-nav-link active" : "tb-nav-link"}
+              aria-current={pathname === "/" ? "page" : undefined}
               onClick={handleNav("/")}
             >
               Market Pulse
             </a>
             <a
+              href="/charts"
+              className={pathname === "/charts" ? "tb-nav-link active" : "tb-nav-link"}
+              aria-current={pathname === "/charts" ? "page" : undefined}
+              onClick={handleNav("/charts")}
+            >
+              Charts
+            </a>
+            <a
               href="/settings"
-              className={path === "/settings" ? "tb-nav-link active" : "tb-nav-link"}
-              aria-current={path === "/settings" ? "page" : undefined}
+              className={pathname === "/settings" ? "tb-nav-link active" : "tb-nav-link"}
+              aria-current={pathname === "/settings" ? "page" : undefined}
               onClick={handleNav("/settings")}
             >
               Settings
@@ -537,17 +562,28 @@ export function WorkspaceShell({
           </button>
         </div>
       </header>
-      {path === "/settings" ? (
+      {pathname === "/settings" ? (
         <main className="workspace workspace-settings">
           <SettingsPage
             csrfToken={session.csrfToken}
             onRefreshSession={onRefreshSession}
           />
         </main>
+      ) : pathname === "/charts" ? (
+        <main className="workspace workspace-charts">
+          <ChartsPage
+            symbol={searchParam(path, "symbol")}
+            {...(onNavigate === undefined ? {} : { onNavigate })}
+          />
+        </main>
       ) : (
         <main className="workspace">
           <div className="home-stack">
-            <MarketPulse onRefreshSession={onRefreshSession} />
+            <MarketPulse
+              csrfToken={session.csrfToken}
+              onRefreshSession={onRefreshSession}
+              {...(onNavigate === undefined ? {} : { onNavigate })}
+            />
             {error === null ? null : (
               <p className="alert alert-error" role="alert">
                 {error}
@@ -625,7 +661,7 @@ export function App(): ReactElement {
     } else {
       window.history.pushState(null, "", to);
     }
-    setPath(window.location.pathname);
+    setPath(`${window.location.pathname}${window.location.search}`);
   }, []);
 
   const refreshSession = useCallback(async (): Promise<void> => {
@@ -652,7 +688,7 @@ export function App(): ReactElement {
       return;
     }
     const handlePopState = (): void => {
-      setPath(window.location.pathname);
+      setPath(`${window.location.pathname}${window.location.search}`);
     };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
@@ -662,19 +698,20 @@ export function App(): ReactElement {
     if (state.kind !== "ready") {
       return;
     }
+    const pathname = pathnameOf(path);
     if (state.session.authenticated) {
-      if (path === "/login" || path === "/setup") {
+      if (pathname === "/login" || pathname === "/setup") {
         navigate("/", { replace: true });
       }
       return;
     }
     if (state.session.setupRequired) {
-      if (path !== "/setup") {
+      if (pathname !== "/setup") {
         navigate("/setup", { replace: true });
       }
       return;
     }
-    if (path !== "/login") {
+    if (pathname !== "/login") {
       navigate("/login", { replace: true });
     }
   }, [navigate, path, state]);
@@ -700,7 +737,8 @@ export function App(): ReactElement {
 
   const session = state.session;
   if (session.authenticated) {
-    if (path === "/login" || path === "/setup") {
+    const pathname = pathnameOf(path);
+    if (pathname === "/login" || pathname === "/setup") {
       return <LoadingScreen message="Redirecting to workspace…" theme={theme} onToggleTheme={toggleTheme} />;
     }
     const handleLogout = async (): Promise<void> => {
@@ -742,7 +780,7 @@ export function App(): ReactElement {
   }
 
   if (session.setupRequired) {
-    if (path !== "/setup") {
+    if (pathnameOf(path) !== "/setup") {
       return <LoadingScreen message="Redirecting to setup…" theme={theme} onToggleTheme={toggleTheme} />;
     }
     const handleSetup = async (input: SetupInput): Promise<void> => {
@@ -763,7 +801,7 @@ export function App(): ReactElement {
     );
   }
 
-  if (path !== "/login") {
+  if (pathnameOf(path) !== "/login") {
     return <LoadingScreen message="Redirecting to sign in…" theme={theme} onToggleTheme={toggleTheme} />;
   }
   const handleLogin = async (input: {

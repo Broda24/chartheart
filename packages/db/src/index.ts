@@ -59,6 +59,13 @@ export {
 } from "./audit.js";
 
 export {
+  createPostgresWatchlistStore,
+  type AddWatchlistSymbolInput,
+  type WatchlistRecord,
+  type WatchlistStore,
+} from "./watchlist.js";
+
+export {
   createPostgresSecretVaultStore,
   rotateVaultSecrets,
   type ProviderConfigRecord,

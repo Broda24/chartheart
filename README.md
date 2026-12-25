@@ -390,7 +390,9 @@ without any LLM or AI provider configured.
   official endpoints listed above (overridable with
   `CHARTHEART_{TREASURY,FED_H10,BLS,BEA,RSS,FEAR_GREED,DERIBIT}_BASE_URL`,
   plus `CHARTHEART_MACRO_REFRESH_MS` default 300000 and
-  `CHARTHEART_MACRO_TIMEOUT_MS` default 5000). The test-only
+  `CHARTHEART_MACRO_TIMEOUT_MS` default 5000; market snapshot metrics can use
+  `CHARTHEART_MARKETDATA_FED_H10_BASE_URL` when their Fed H.10 fixture differs
+  from macro ingestion). The test-only
   `compose.e2e.yaml` override adds `macro-fixture` running
   `scripts/macro-fixture-server.mjs` and points the app's macro base URLs at
   it; CI, Compose smoke and `e2e/macro-regime.spec.ts` compare displayed macro
@@ -437,6 +439,56 @@ providers, charts, widgets and the UI:
   (`support/market-fixture-harness.ts`) and cover valid, corrupt, duplicate,
   out-of-order, stale and provenance cases; the Coinbase adapter also rejects
   payloads carrying fixture/demo marker fields through its strict schema.
+
+### Market snapshot, persisted Watchlist and Top Movers
+
+The authenticated Market Pulse route adds validated cross-asset snapshot tiles,
+a Postgres-backed Watchlist and Top Movers; every displayed value carries source,
+units, per-symbol precision, delay tier and freshness metadata from the shared
+validation/display foundation (`packages/shared/src/market-snapshot.ts`,
+`catalog.ts`, `display.ts`).
+
+- **Snapshot tiles** (`GET /api/market/snapshot`): six tiles in fixed order —
+  US indices (SPY/QQQ/DIA), crypto majors (BTC/ETH/SOL/XRP), US 10Y yield,
+  DXY proxy, realised volatility and US large-cap breadth. Crypto values,
+  1D changes, day ranges and sparklines derive from the same validated hourly
+  Coinbase candle series; US indices, realised volatility and breadth use
+  validated Alpaca BYOK data; US 10Y uses the official US Treasury Daily
+  Treasury Par Yield Curve CSV; DXY proxy uses the Federal Reserve H.10 broad
+  dollar index CSV. Missing Alpaca credentials or unavailable sources render
+  explicit visible gaps with no fabricated values; cached values are labelled
+  stale (never live) after provider failures or stale thresholds.
+- **Watchlist** (`GET /api/market/watchlist`, `POST /api/market/watchlist`,
+  `DELETE /api/market/watchlist/:symbol`): symbols persist in Postgres
+  (`watchlist_symbols`, migrations `0008_expand_watchlist` /
+  `0009_contract_watchlist`), restricted to the shared instrument catalog.
+  Each item shows last price, 1D change, sparkline, day range/position, source,
+  delay/freshness and per-symbol precision, or an explicit gap. Mutations
+  require the Admin session plus Origin/`Sec-Fetch-Site`/CSRF checks and append
+  `watchlist.symbol.added` / `watchlist.symbol.removed` Audit Log records
+  (fixed-shape `symbol` metadata only). Stored Alpaca credentials are decrypted
+  only inside the server process for outgoing requests.
+- **Top Movers** (`GET /api/market/movers`): crypto top-3 from validated
+  Coinbase hourly candles and US large-cap top-3 from validated Alpaca
+  snapshot data (BYOK). Without Alpaca credentials the US group is an explicit
+  gap with no rows; sparse valid provider payloads report partial coverage and
+  missing symbols without fabricating missing rows.
+- **Chart route shell** (`/charts?symbol=...`): the SPA chart route reads the
+  requested symbol context and renders an explicit M2 Vela placeholder; Watchlist
+  and Top Movers symbols link to it from Market Pulse and the top bar includes a
+  Charts link. Live chart rendering arrives in M2.
+- **Offline fixtures & tests**: provider contract tests cover malformed,
+  duplicate, out-of-order, unaligned, precision-overflow, OHLC-invariant and
+  stale-data cases; Postgres integration tests cover watchlist persistence and
+  audit rows; Playwright E2E checks tile/watchlist/mover values, deltas, ranges
+  and sources against the deterministic fixture summary, including missing-key
+  gaps, sparse coverage, stale labels, loading/error/empty states and chart
+  navigation. `compose.e2e.yaml` points Coinbase, Alpaca, Treasury and Fed H.10
+  at the test-only fixture services via optional endpoint overrides
+  (`CHARTHEART_ALPACA_BASE_URL`, `CHARTHEART_TREASURY_YIELD_BASE_URL`,
+  `CHARTHEART_FED_H10_BASE_URL`, and `CHARTHEART_MARKETDATA_FED_H10_BASE_URL`
+  when market data and macro fixtures differ); production defaults remain the
+  official hosts. No live network is used by tests.
 
 See [`deploy/README.md`](deploy/README.md) for the service topology, memory
 caps, healthchecks, Postgres migrations, job queue CLI, secret-file setup,

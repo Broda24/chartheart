@@ -5,7 +5,7 @@ import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
 import Fastify from "fastify";
 import type { FastifyBaseLogger, FastifyError, FastifyInstance } from "fastify";
-import type { AuthStore, SecretVaultStore } from "@chartheart/db";
+import type { AuthStore, SecretVaultStore, WatchlistStore } from "@chartheart/db";
 import {
   APP_NAME,
   createLogger,
@@ -20,6 +20,8 @@ import type { MarketQuoteFeed } from "./market/feed.js";
 import { registerMarketRoutes } from "./market/routes.js";
 import { registerMacroRoutes } from "./macro/routes.js";
 import type { MacroRegimeService } from "./macro/service.js";
+import { registerMarketDataRoutes } from "./marketdata/routes.js";
+import type { MarketDataService } from "./marketdata/service.js";
 import type { ProviderTransport } from "./providers.js";
 import { ProviderSettingsService, registerSettingsRoutes } from "./settings.js";
 
@@ -56,6 +58,18 @@ export type {
   ProviderAdapterRequest,
   ProviderConnectionTestResult,
 } from "./provider/index.js";
+export { MarketDataService } from "./marketdata/service.js";
+export type { MarketDataServiceOptions } from "./marketdata/service.js";
+export {
+  DEFAULT_ALPACA_BASE_URL,
+  DEFAULT_FED_H10_BASE_URL,
+  DEFAULT_MARKET_DATA_ENDPOINTS,
+  DEFAULT_TREASURY_YIELD_BASE_URL,
+  parseMarketDataEndpointOverrides,
+  resolveMarketDataEndpoints,
+  type MarketDataEndpointOverrides,
+  type MarketDataEndpoints,
+} from "./marketdata/config.js";
 
 export type DatabaseHealthCheck = () => Promise<boolean>;
 
@@ -74,6 +88,8 @@ export interface BuildServerOptions {
   readonly marketFeed?: MarketQuoteFeed;
   readonly marketHeartbeatIntervalMs?: number;
   readonly macroRegimeService?: MacroRegimeService;
+  readonly watchlistStore?: WatchlistStore;
+  readonly marketDataService?: MarketDataService;
 }
 
 function errorCodeOf(error: unknown): string {
@@ -166,6 +182,16 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
 
   if (options.macroRegimeService !== undefined) {
     registerMacroRoutes(app, { service: options.macroRegimeService });
+  }
+
+  if (options.marketDataService !== undefined && options.watchlistStore !== undefined) {
+    registerMarketDataRoutes(app, {
+      service: options.marketDataService,
+      watchlistStore: options.watchlistStore,
+      auditStore: options.auditStore,
+      clock,
+      logger,
+    });
   }
 
   if (webDistDir !== undefined) {
