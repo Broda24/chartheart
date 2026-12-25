@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type { WatchlistStore } from "@chartheart/db";
 import {
+  ALPACA_CHART_TIMEFRAMES,
   DEFAULT_CHART_RANGE_PRESET,
   DEFAULT_CHART_TIMEFRAME,
   MAX_CHART_HISTORY_BARS,
@@ -8,9 +9,11 @@ import {
   MAX_CHART_SYMBOL_SEARCH_RESULTS,
   catalogInstrumentFor,
   chartStreamMessageSchema,
+  isAlpacaChartTimeframe,
   isChartHistoryTimeframe,
   isChartRangePreset,
   normalizeCatalogSymbol,
+  staleAfterMsForBar,
   timeframeDurationMs,
   watchlistAddRequestSchema,
   type AuditStore,
@@ -23,10 +26,7 @@ import {
   type MarketSurfaceError,
 } from "@chartheart/shared";
 import { getRequestAdminEmail } from "../auth.js";
-import {
-  COINBASE_CHART_TIMEFRAME_DEFINITIONS,
-  coinbaseAggregationMetadata,
-} from "./coinbase.js";
+import { COINBASE_CHART_TIMEFRAME_DEFINITIONS } from "./coinbase.js";
 import { MarketProviderError, toMarketSurfaceError } from "./errors.js";
 import type { MarketDataService } from "./service.js";
 
@@ -110,7 +110,7 @@ function parseChartQuery(
       status: 400,
       code: "validation_error",
       message:
-        "Query parameter symbol must be a supported Coinbase market symbol.",
+        "Query parameter symbol must be a supported market symbol.",
     };
   }
   const rawTimeframe = queryString(query, "timeframe") ?? DEFAULT_CHART_TIMEFRAME;
@@ -162,7 +162,29 @@ function providerErrorStatus(error: MarketProviderError): number {
   if (error.reason === "unsupported_symbol") {
     return 404;
   }
+  if (
+    error.reason === "unsupported_timeframe" ||
+    error.reason === "unsupported_range" ||
+    error.reason === "invalid_limit"
+  ) {
+    return 400;
+  }
+  if (error.code === "missing_credentials") {
+    return 409;
+  }
+  if (error.code === "vault_locked") {
+    return 423;
+  }
+  if (error.code === "rate_limited") {
+    return 429;
+  }
   return error.retryable ? 503 : 502;
+}
+
+function retryAfterSeconds(error: MarketProviderError): number | null {
+  return error.retryAfterMs === null
+    ? null
+    : Math.max(1, Math.ceil(error.retryAfterMs / 1_000));
 }
 
 function providerErrorPayload(
@@ -175,8 +197,10 @@ function providerErrorPayload(
     readonly message: string;
     readonly occurredAt: string;
     readonly retryable: boolean;
+    readonly retryAfterSeconds?: number;
   };
 } {
+  const retryAfter = retryAfterSeconds(error);
   return {
     error: {
       code:
@@ -185,6 +209,7 @@ function providerErrorPayload(
       message: error.message,
       occurredAt,
       retryable: error.retryable,
+      ...(retryAfter === null ? {} : { retryAfterSeconds: retryAfter }),
     },
   };
 }
@@ -242,7 +267,7 @@ export function registerMarketDataRoutes(
         {
           service: "app",
           event: "marketdata.chart.symbol_error",
-          provider: "coinbase",
+          provider: "market",
           symbol,
           code: resolved.error.code,
           reason: resolved.error.reason,
@@ -250,8 +275,13 @@ export function registerMarketDataRoutes(
         },
         "chart symbol resolution failed",
       );
+      const errorStatus = providerErrorStatus(resolved.error);
+      const retryAfter = retryAfterSeconds(resolved.error);
+      if (retryAfter !== null) {
+        reply.header("retry-after", String(retryAfter));
+      }
       return reply
-        .code(providerErrorStatus(resolved.error))
+        .code(errorStatus)
         .send(providerErrorPayload(resolved.error, resolved.occurredAt));
     }
     const lookup = await service.getChartHistory(resolved.instrument, timeframe, {
@@ -263,7 +293,7 @@ export function registerMarketDataRoutes(
         {
           service: "app",
           event: "marketdata.chart.provider_error",
-          provider: "coinbase",
+          provider: resolved.instrument.source,
           symbol,
           timeframe,
           range: rangePreset,
@@ -273,6 +303,10 @@ export function registerMarketDataRoutes(
         },
         "chart history provider request failed",
       );
+      const retryAfter = retryAfterSeconds(lookup.error);
+      if (retryAfter !== null) {
+        reply.header("retry-after", String(retryAfter));
+      }
       return reply
         .code(providerErrorStatus(lookup.error))
         .send(providerErrorPayload(lookup.error, lookup.occurredAt));
@@ -317,7 +351,7 @@ export function registerMarketDataRoutes(
         {
           service: "app",
           event: "marketdata.chart.symbol_search_error",
-          provider: "coinbase",
+          provider: "market",
           code: lookup.error.code,
           reason: lookup.error.reason,
           retryable: lookup.error.retryable,
@@ -400,7 +434,7 @@ export function registerMarketDataRoutes(
         {
           service: "app",
           event: "marketdata.chart.stream_symbol_error",
-          provider: "coinbase",
+          provider: "market",
           symbol,
           timeframe,
           code: resolved.error.code,
@@ -414,6 +448,38 @@ export function registerMarketDataRoutes(
         .send(providerErrorPayload(resolved.error, resolved.occurredAt));
     }
     const instrument = resolved.instrument;
+    if (
+      instrument.source === "alpaca" &&
+      !isAlpacaChartTimeframe(timeframe)
+    ) {
+      const error = new MarketProviderError({
+        code: "unsupported_timeframe",
+        reason: "unsupported_timeframe",
+        message: `Alpaca US equity and ETF charts support ${ALPACA_CHART_TIMEFRAMES.join(", ")} timeframes; ${timeframe} is not available for ${instrument.symbol}.`,
+        retryable: false,
+      });
+      logger.warn(
+        {
+          service: "app",
+          event: "marketdata.chart.stream_provider_error",
+          provider: instrument.source,
+          symbol,
+          timeframe,
+          code: error.code,
+          reason: error.reason,
+          retryable: error.retryable,
+        },
+        "chart stream timeframe is not supported by the provider",
+      );
+      return reply
+        .code(400)
+        .send(providerErrorPayload(error, safeIso(clock)));
+    }
+    const providerLabel = instrument.source === "alpaca" ? "Alpaca" : "Coinbase";
+    const aggregationMetadata = service.chartAggregationMetadata(
+      instrument,
+      timeframe,
+    );
     reply.hijack();
     const raw = reply.raw;
     raw.writeHead(200, {
@@ -515,7 +581,7 @@ export function registerMarketDataRoutes(
           {
             service: "app",
             event: "marketdata.chart.stream_provider_error",
-            provider: "coinbase",
+            provider: instrument.source,
             symbol,
             timeframe,
             code: normalized.code,
@@ -535,7 +601,7 @@ export function registerMarketDataRoutes(
             asOf: lastAsOf,
             fetchedAt: lastFetchedAt,
             occurredAt,
-            aggregation: coinbaseAggregationMetadata(timeframe),
+            aggregation: aggregationMetadata,
           } satisfies ChartStreamStatusMessage);
         } catch {
           cleanup();
@@ -550,11 +616,15 @@ export function registerMarketDataRoutes(
       polling = true;
       try {
         const streamNowMs = safeDate(clock).getTime();
-        const definition = COINBASE_CHART_TIMEFRAME_DEFINITIONS[timeframe];
+        const definition =
+          instrument.source === "coinbase"
+            ? COINBASE_CHART_TIMEFRAME_DEFINITIONS[timeframe]
+            : null;
         const timeframeMs = timeframeDurationMs(timeframe);
-        const effectiveLookaheadMs = definition.aggregated
-          ? 0
-          : Math.min(streamLookaheadMs, timeframeMs);
+        const effectiveLookaheadMs =
+          definition !== null && definition.aggregated
+            ? 0
+            : Math.min(streamLookaheadMs, timeframeMs);
         const latest = await service.getChartLatestSnapshot(instrument, timeframe, {
           endMs: streamNowMs + effectiveLookaheadMs,
         });
@@ -568,13 +638,24 @@ export function registerMarketDataRoutes(
           throw new MarketProviderError({
             code: "invalid_payload",
             reason: "empty_series",
-            message: "Coinbase returned no validated chart bars for the live stream.",
+            message: `${providerLabel} returned no validated chart bars for the live stream.`,
             retryable: false,
           });
         }
         const occurredAt = safeIso(clock);
+        const staleAfterMs = staleAfterMsForBar(instrument.source, timeframe);
+        if (streamNowMs - latestBar.timestampMs > staleAfterMs) {
+          throw new MarketProviderError({
+            code: "timeout",
+            reason: "stale_data",
+            message: `${providerLabel} returned no recent validated ${timeframe} bars within the freshness threshold; stale data is not streamed as live.`,
+            retryable: true,
+          });
+        }
         const asOf = new Date(latestBar.timestampMs).toISOString();
         const fetchedAt = new Date(latest.fetchedAtMs).toISOString();
+        const streamFreshness =
+          snapshot.delayTier === "delayed" ? "delayed" : "live";
         lastAsOf = asOf;
         lastFetchedAt = fetchedAt;
         const hadError = lastStatusState === "stale";
@@ -586,7 +667,7 @@ export function registerMarketDataRoutes(
             symbol,
             timeframe,
             state: "live",
-            freshness: "live",
+            freshness: streamFreshness,
             error: null,
             asOf,
             fetchedAt,
@@ -638,7 +719,7 @@ export function registerMarketDataRoutes(
             symbol,
             timeframe,
             bars: toSendBars,
-            freshness: "live",
+            freshness: streamFreshness,
             asOf,
             fetchedAt,
             updateSnapshotId: snapshot.snapshotId,

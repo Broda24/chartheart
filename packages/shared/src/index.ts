@@ -269,9 +269,14 @@ export {
 } from "./market-snapshot.js";
 
 export {
+  ALPACA_CHART_TIMEFRAMES,
   CHART_HISTORY_SUPPORTED_TIMEFRAMES,
   CHART_RANGE_PRESETS,
   CHART_RANGE_PRESET_DURATION_MS,
+  CHART_STREAM_BARS_FRESHNESS_STATES,
+  CHART_STREAM_FRESHNESS_STATES,
+  CHART_SYMBOL_SEARCH_SOURCES,
+  CHART_SYMBOL_SOURCES,
   DEFAULT_CHART_RANGE_PRESET,
   DEFAULT_CHART_TIMEFRAME,
   CHART_SYMBOL_PATTERN,
@@ -289,11 +294,16 @@ export {
   chartStreamBarsMessageSchema,
   chartStreamMessageSchema,
   chartStreamStatusMessageSchema,
+  chartSymbolProviderStatusSchema,
   chartSymbolSchema,
   chartSymbolSearchResponseSchema,
+  chartTimeframesForSource,
+  isAlpacaChartTimeframe,
   isChartHistoryTimeframe,
   isChartRangePreset,
+  isChartTimeframeSupportedForSource,
   velaTimeframeToChartHistory,
+  type AlpacaChartTimeframe,
   type ChartAggregationMetadata,
   type ChartBar,
   type ChartCoverageMetadata,
@@ -301,11 +311,15 @@ export {
   type ChartHistoryTimeframe,
   type ChartRangePreset,
   type ChartStreamBarsMessage,
+  type ChartStreamFreshness,
   type ChartStreamMessage,
   type ChartStreamStatusMessage,
   type ChartStreamStatusState,
   type ChartSymbol,
+  type ChartSymbolProviderStatus,
   type ChartSymbolSearchResponse,
+  type ChartSymbolSearchSource,
+  type ChartSymbolSource,
 } from "./chart.js";
 
 export {

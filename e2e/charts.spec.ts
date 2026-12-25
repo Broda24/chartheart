@@ -919,7 +919,7 @@ test("Charts searches Coinbase products and switches symbols, timeframes and ran
   await waitForStreamLive(page);
 
   const searchInput = page.getByTestId("chart-symbol-search-input");
-  await expect(page.getByLabel("Search Coinbase symbols", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Search markets and symbols", { exact: true })).toBeVisible();
   await searchInput.fill("ltc");
   await expect(
     page.locator('[data-testid="chart-symbol-result"][data-symbol="LTC-USD"]'),
@@ -1397,10 +1397,22 @@ test("Charts shows loading, provider error, empty and unsupported-symbol states 
 
   controls.mode = "pass";
   await page.goto("/charts?symbol=SPY");
-  const equity = page.getByTestId("chart-workspace-empty");
-  await expect(equity).toBeVisible();
-  await expect(equity).toContainText("SPY requires Alpaca market data");
-  await expect(equity).toContainText("Alpaca market data provider");
+  const equity = page.getByTestId("chart-workspace-error");
+  await expect(equity).toBeVisible({ timeout: 20_000 });
+  await expect(equity).toContainText(
+    "Alpaca API key ID and API secret are not configured",
+  );
+  await expect(equity).toContainText("Alpaca BYOK credentials in Settings");
+  await expect(page.getByTestId("chart-settings-link")).toBeVisible();
+  await expect(page.getByTestId("chart-workspace")).toHaveAttribute(
+    "data-chart-state",
+    "error",
+  );
+  await expect(page.getByTestId("chart-workspace")).toHaveAttribute(
+    "data-settings-gap",
+    "true",
+  );
+  await expect(page.getByTestId("chart-legend")).toHaveCount(0);
   await expect(page.getByTestId("charts-page")).toHaveAttribute(
     "data-symbol",
     "SPY",
@@ -1410,9 +1422,9 @@ test("Charts shows loading, provider error, empty and unsupported-symbol states 
   const invalid = page.getByTestId("chart-workspace-empty");
   await expect(invalid).toBeVisible();
   await expect(invalid).toContainText(
-    "NOPE is not in the supported Coinbase chart catalog",
+    "NOPE is not in the supported market catalog",
   );
-  await expect(invalid).toContainText("Coinbase chart catalog");
+  await expect(invalid).toContainText("Chartheart market symbol catalog");
 
   await page.goto("/charts?symbol=DOGE-USD");
   const unsupportedProduct = page.getByTestId("chart-workspace-error");

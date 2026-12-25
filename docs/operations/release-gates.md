@@ -6,12 +6,13 @@ run in `pnpm verify` and the CI workflow on every pull request and push to
 adds image publication, signing, SBOM and clean-install verification before a
 GitHub Release is created.
 
-## M2 Chart Workspace (v0.3.0) — tickets 34–35 foundation
+## M2 Chart Workspace (v0.3.0) — tickets 34–36 foundation
 
-Tickets 34 and 35 land the lazy-loaded Vela single-chart workspace, own
-paginating Coinbase adapter, live chart SSE stream, symbol search and
-timeframe/range switching; the remaining M2 items (indicators/drawings/layout
-panels, 2×2 grid, Pine add-on) are still open for the M2 exit.
+Tickets 34–36 land the lazy-loaded Vela single-chart workspace, own
+paginating Coinbase and Alpaca BYOK US equities/ETFs chart bridge, live chart
+SSE stream, cross-market symbol search and timeframe/range/market switching;
+the remaining M2 items (indicators/drawings/layout panels, 2×2 grid, Pine
+add-on) are still open for the M2 exit.
 
 - [x] **Lazy route + budgets**: the Charts route dynamically imports
   `ChartsWorkspace` (Vela core + adapter); `e2e/charts.spec.ts` verifies the
@@ -19,7 +20,7 @@ panels, 2×2 grid, Pine add-on) are still open for the M2 exit.
   after navigating to Charts. `pnpm bundle-budget` enforces shell + Market
   Pulse ≤300,000 B gzip and lazy Chart route ≤650,000 B gzip and rejects any
   Chart chunk referenced by `index.html`. Measured local M2 build:
-  **97,569 B** shell (`apps/web/dist/assets/index-*.js`) and **514,721 B**
+  **97,677 B** shell (`apps/web/dist/assets/index-*.js`) and **515,973 B**
   Chart route (`ChartsWorkspace-*.js`, Vela 0.11.7 + adapter).
 - [x] **Validated provider bridge**: `GET /api/market/chart/bars?symbol=...&timeframe=...&range=...`
   (Admin session, no-store) serves own paginated Coinbase Exchange candles
@@ -39,10 +40,38 @@ panels, 2×2 grid, Pine add-on) are still open for the M2 exit.
   backfill and labels stale/reconnecting/error states without showing
   unvalidated data.
 - [x] **Symbol search + controls**: authenticated `GET /api/market/chart/symbols`
-  validates Coinbase `/products` and returns Coinbase USD spot products;
-  visible host search, timeframe and range controls sync `/charts?symbol=...&timeframe=...&range=...`
-  and switch symbols/timeframes/ranges without full page reloads, while
-  unknown products/equities still show explicit gaps.
+  validates Coinbase `/products`, merges catalog US equities/ETFs with
+  venue/source/asset-class/precision/tick-size/delay/supported-timeframe
+  metadata and explicit provider gaps, and reports mixed sources/partial
+  provider failures; visible host search, timeframe and range controls sync
+  `/charts?symbol=...&timeframe=...&range=...` and switch Coinbase/Alpaca
+  markets, symbols, timeframes and ranges without full page reloads, while
+  unsupported timeframes and unknown symbols show explicit states.
+- [x] **Alpaca BYOK equities/ETFs bridge**: Alpaca API key ID and secret are
+  read from the Secret Vault server-side only; missing, invalid or vault-locked
+  credentials return explicit settings gaps with a Settings link and never
+  fake bars. The adapter paginates validated `/v2/stocks/{symbol}/bars`
+  responses with `page_token`/limit bounds, serves direct `5m/15m/1h/1d`
+  history for catalog US equities/ETFs across `1D/1W/1M/3M` ranges with strict
+  symbol/order/dedup/OHLC/precision/snapshot validation, explicit
+  `unsupported_timeframe`/feed-entitlement (`iex`/`sip`/`delayed_sip`)
+  handling, rate-limit `429` + `Retry-After`, safe malformed-payload `502`
+  rejections and stale-labelled cached bars. The authenticated chart SSE
+  stream serves Alpaca symbols with forming-candle/new-bar updates and
+  missing-credential stale gaps; legend/footer/DOM markers show Alpaca venue,
+  IEX/SIP source label, precision/tick size, delay tier and freshness.
+- [x] **Alpaca contract and E2E coverage**: `alpaca-chart.test.ts` covers
+  deterministic paginated bars/quotes, invalid payloads, duplicates/ordering/
+  OHLC/precision rejection, tier limits, feed gaps, rate limits, unsupported
+  timeframes, stale/recovery, server-side-only credentials and no secret
+  leakage; fixture server supports deep Alpaca bars, live tick/append and
+  `alpacaMode` error controls; `e2e/alpaca-charts.spec.ts` verifies missing/
+  invalid key Settings gaps, Settings UI credential save/replace, AAPL/SPY
+  fixture values/precision/venue/delay/freshness, cross-market search
+  switching without reload, live AAPL updates, rate-limit/stale/recovery,
+  malformed/unauthorized/unsupported states and no key leakage in network,
+  DOM or container logs; compose-smoke and release verification check Alpaca
+  chart history/search/stream/gaps without live network.
 - [x] **Vela workspace + states**: the single-chart Vela workspace renders
   default BTC-USD 1h 1M candles (Watchlist and Top Movers links pass
   `?symbol=`), accessible DOM legend/status (symbol, timeframe, aggregation,

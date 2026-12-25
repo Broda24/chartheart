@@ -8,6 +8,7 @@ const fixtureScript = fileURLToPath(
 );
 const children: ChildProcess[] = [];
 const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
 
 afterEach(() => {
   while (children.length > 0) {
@@ -246,5 +247,170 @@ describe("deterministic Coinbase fixture server contract", () => {
       `${baseUrl}/products/DOGE-USD/candles?granularity=3600`,
     );
     expect(unsupportedCandles.status).toBe(404);
+  });
+
+  it("serves deterministic Alpaca chart history, pagination, live controls and explicit error modes", async () => {
+    const port = await startFixtureServer();
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const chartResponse = await fetch(
+      `${baseUrl}/__fixture/chart?symbol=AAPL&timeframe=1h&range=1M`,
+    );
+    expect(chartResponse.status).toBe(200);
+    const chart = (await chartResponse.json()) as FixtureChart;
+    expect(chart).toMatchObject({
+      symbol: "AAPL",
+      timeframe: "1h",
+      range: "1M",
+      source: "alpaca",
+      sourceLabel: "Alpaca IEX",
+      venue: "Alpaca",
+      precision: 2,
+    });
+    expect(chart.bars).toHaveLength(720);
+    for (let index = 1; index < chart.bars.length; index += 1) {
+      expect(
+        (chart.bars[index]?.timestampMs ?? 0) -
+          (chart.bars[index - 1]?.timestampMs ?? 0),
+      ).toBe(HOUR_MS);
+    }
+    expect(chart.bars.at(-1)).toMatchObject({
+      close: "228.60",
+      high: "229.10",
+      low: "223.50",
+    });
+    const dailyResponse = await fetch(
+      `${baseUrl}/__fixture/chart?symbol=SPY&timeframe=1d&range=3M`,
+    );
+    expect(dailyResponse.status).toBe(200);
+    const daily = (await dailyResponse.json()) as FixtureChart;
+    expect(daily.bars).toHaveLength(90);
+    expect(daily.bars.at(-1)?.close).toBe("594.50");
+    expect(daily.bars.every((bar) => bar.timestampMs % DAY_MS === 0)).toBe(true);
+
+    const latestOpenMs = chart.bars.at(-1)!.timestampMs;
+    const windowStart = latestOpenMs - 2_159 * HOUR_MS;
+    const windowEnd = latestOpenMs + HOUR_MS;
+    const headers = {
+      "APCA-API-KEY-ID": "synthetic-fixture-key",
+      "APCA-API-SECRET-KEY": "synthetic-fixture-secret",
+    };
+    const pageUrl = (pageToken?: string) => {
+      const params = new URLSearchParams({
+        timeframe: "1Hour",
+        limit: "1000",
+        feed: "iex",
+        start: new Date(windowStart).toISOString(),
+        end: new Date(windowEnd).toISOString(),
+      });
+      if (pageToken !== undefined) {
+        params.set("page_token", pageToken);
+      }
+      return `${baseUrl}/alpaca/v2/stocks/AAPL/bars?${params.toString()}`;
+    };
+    const missingAuth = await fetch(pageUrl());
+    expect(missingAuth.status).toBe(401);
+    const invalidAuth = await fetch(pageUrl(), {
+      headers: {
+        "APCA-API-KEY-ID": "invalid-key",
+        "APCA-API-SECRET-KEY": "synthetic-fixture-secret",
+      },
+    });
+    expect(invalidAuth.status).toBe(401);
+    const firstPageResponse = await fetch(pageUrl(), { headers });
+    expect(firstPageResponse.status).toBe(200);
+    const firstPage = (await firstPageResponse.json()) as {
+      bars: Array<{ t: string; c: number }>;
+      symbol: string;
+      next_page_token: string | null;
+    };
+    expect(firstPage.symbol).toBe("AAPL");
+    expect(firstPage.bars).toHaveLength(1_000);
+    expect(firstPage.next_page_token).toBe("1000");
+    const secondPageResponse = await fetch(pageUrl("1000"), { headers });
+    const secondPage = (await secondPageResponse.json()) as {
+      bars: Array<{ t: string; c: number }>;
+      next_page_token: string | null;
+    };
+    expect(secondPage.bars).toHaveLength(1_000);
+    expect(secondPage.next_page_token).toBe("2000");
+    const thirdPageResponse = await fetch(pageUrl("2000"), { headers });
+    const thirdPage = (await thirdPageResponse.json()) as {
+      bars: Array<{ t: string; c: number }>;
+      next_page_token: string | null;
+    };
+    expect(thirdPage.bars).toHaveLength(160);
+    expect(thirdPage.next_page_token).toBeNull();
+    expect(thirdPage.bars.at(-1)?.c).toBe(228.6);
+
+    // Alpaca live controls.
+    const tickResponse = await postJson(`${baseUrl}/__fixture/chart/tick`, {
+      symbol: "AAPL",
+      granularity: 3600,
+      close: "231.45",
+    });
+    expect(tickResponse.status).toBe(200);
+    const ticked = (await (
+      await fetch(`${baseUrl}/__fixture/chart?symbol=AAPL&timeframe=1h&range=1M`)
+    ).json()) as FixtureChart;
+    expect(ticked.bars.at(-1)).toMatchObject({
+      timestampMs: latestOpenMs,
+      close: "231.45",
+    });
+    const appendResponse = await postJson(`${baseUrl}/__fixture/chart/append`, {
+      symbol: "AAPL",
+      granularity: 3600,
+    });
+    expect(appendResponse.status).toBe(200);
+    const appended = (await (
+      await fetch(`${baseUrl}/__fixture/chart?symbol=AAPL&timeframe=1h&range=1M`)
+    ).json()) as FixtureChart;
+    expect(appended.bars.at(-1)?.timestampMs).toBe(latestOpenMs + HOUR_MS);
+    expect(appended.bars.at(-1)?.close).toBe("228.60");
+
+    // Error modes: malformed, unauthorized, rate-limited, feed-gated, unsupported timeframe.
+    const setState = async (alpacaMode: string) => {
+      const response = await postJson(`${baseUrl}/__fixture/state`, {
+        alpacaMode,
+      });
+      expect(response.status).toBe(200);
+    };
+    await setState("malformed");
+    const malformed = await fetch(pageUrl(), { headers });
+    expect(malformed.status).toBe(200);
+    expect(await malformed.json()).toMatchObject({
+      invalid: "fixture-alpaca-payload-marker",
+    });
+    await setState("unauthorized");
+    expect((await fetch(pageUrl(), { headers })).status).toBe(401);
+    await setState("rate_limited");
+    const limited = await fetch(pageUrl(), { headers });
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).toBe("5");
+    await setState("sip_forbidden");
+    const sipParams = new URLSearchParams({
+      timeframe: "1Hour",
+      limit: "10",
+      feed: "sip",
+      start: new Date(windowStart).toISOString(),
+      end: new Date(windowEnd).toISOString(),
+    });
+    const sipForbidden = await fetch(
+      `${baseUrl}/alpaca/v2/stocks/AAPL/bars?${sipParams.toString()}`,
+      { headers },
+    );
+    expect(sipForbidden.status).toBe(403);
+    await setState("unsupported_timeframe");
+    expect((await fetch(pageUrl(), { headers })).status).toBe(400);
+    await setState("error");
+    expect((await fetch(pageUrl(), { headers })).status).toBe(503);
+    await setState("valid");
+    expect((await fetch(pageUrl(), { headers })).status).toBe(200);
+
+    const resetResponse = await postJson(`${baseUrl}/__fixture/reset`, {});
+    expect(resetResponse.status).toBe(200);
+    const resetChart = (await (
+      await fetch(`${baseUrl}/__fixture/chart?symbol=AAPL&timeframe=1h&range=1M`)
+    ).json()) as FixtureChart;
+    expect(resetChart.bars.at(-1)?.close).toBe("228.60");
   });
 });

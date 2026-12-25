@@ -216,6 +216,9 @@ describe("Compose core stack topology", () => {
     expect(appEnv.CHARTHEART_ALPACA_BASE_URL).toBe(
       "${CHARTHEART_ALPACA_BASE_URL:-https://data.alpaca.markets}",
     );
+    expect(appEnv.CHARTHEART_ALPACA_FEED).toBe(
+      "${CHARTHEART_ALPACA_FEED:-iex}",
+    );
     expect(appEnv.CHARTHEART_TREASURY_YIELD_BASE_URL).toBe(
       "${CHARTHEART_TREASURY_YIELD_BASE_URL:-https://home.treasury.gov}",
     );
@@ -260,6 +263,7 @@ describe("Compose core stack topology", () => {
     expect(appEnv.CHARTHEART_ALPACA_BASE_URL).toBe(
       "http://coinbase-fixture:8080/alpaca",
     );
+    expect(appEnv.CHARTHEART_ALPACA_FEED).toBe("iex");
     expect(appEnv.CHARTHEART_TREASURY_YIELD_BASE_URL).toBe(
       "http://coinbase-fixture:8080/treasury",
     );
@@ -363,6 +367,9 @@ describe("container build and CI smoke guards", () => {
     expect(smokeScript).toContain("quotePayloadMarker");
     expect(smokeScript).toContain("/api/market/quote/BTC-USD");
     expect(smokeScript).toContain("/api/market/chart/bars");
+    expect(smokeScript).toContain("alpacaApiKey");
+    expect(smokeScript).toContain("Alpaca chart history did not match");
+    expect(smokeScript).toContain("alpacaMode");
     expect(smokeScript).toContain("/api/macro/regime");
     expect(smokeScript).toContain("macro regime snapshot did not match");
     expect(ciText).not.toContain("pull_request_target");
@@ -418,6 +425,7 @@ describe("container build and CI smoke guards", () => {
     ).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "news-calendar.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "charts.spec.ts"))).toBe(true);
+    expect(existsSync(join(repoRoot, "e2e", "alpaca-charts.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "performance.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "playwright.config.ts"))).toBe(true);
   });

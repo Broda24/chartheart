@@ -661,9 +661,9 @@ describe("Chart route shell", () => {
     const unknown = renderToStaticMarkup(<ChartsPage symbol="NOPE" />);
     expect(unknown).toContain('data-testid="chart-workspace-empty"');
     expect(unknown).toContain(
-      "NOPE is not in the supported Coinbase chart catalog",
+      "NOPE is not in the supported market catalog",
     );
-    expect(unknown).toContain("Coinbase chart catalog");
+    expect(unknown).toContain("Chartheart market symbol catalog");
 
     const product = renderToStaticMarkup(
       <ChartsPage symbol="LTC-USD" timeframe="4h" range="1W" />,
@@ -674,9 +674,10 @@ describe("Chart route shell", () => {
     expect(product).toContain('data-testid="chart-workspace-loading"');
 
     const equity = renderToStaticMarkup(<ChartsPage symbol="SPY" />);
-    expect(equity).toContain('data-testid="chart-workspace-empty"');
-    expect(equity).toContain("SPY requires Alpaca market data");
-    expect(equity).toContain("Alpaca market data provider");
+    expect(equity).toContain('data-testid="chart-workspace-loading"');
+    expect(equity).toContain("Loading validated Alpaca bars for SPY");
+    expect(equity).toContain("Alpaca market data bridge");
+    expect(equity).not.toContain('data-testid="chart-workspace-empty"');
   });
 
   it("routes /charts?symbol= through the workspace shell with active Charts navigation", () => {

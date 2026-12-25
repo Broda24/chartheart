@@ -23,6 +23,17 @@ export const CHART_HISTORY_TIMEFRAMES: readonly ChartHistoryTimeframe[] = [
   "12h",
   "1d",
 ];
+export const ALPACA_CHART_TIMEFRAMES: readonly ChartHistoryTimeframe[] = [
+  "5m",
+  "15m",
+  "1h",
+  "1d",
+];
+export function isAlpacaChartTimeframe(
+  value: string,
+): value is ChartHistoryTimeframe {
+  return (ALPACA_CHART_TIMEFRAMES as readonly string[]).includes(value);
+}
 export const CHART_RANGE_PRESETS: readonly ChartRangePreset[] = [
   "1D",
   "1W",
@@ -109,6 +120,8 @@ const CHART_ERROR_CODES = [
   "invalid_credentials",
   "missing_credentials",
   "vault_locked",
+  "unsupported_timeframe",
+  "unsupported_range",
 ] as const;
 type ChartErrorCode = (typeof CHART_ERROR_CODES)[number];
 const SYMBOL_PATTERN = /^[A-Z0-9][A-Z0-9._/-]{1,31}$/;
@@ -560,6 +573,10 @@ function parseChartSymbol(value: unknown): ChartSymbol | null {
       "precision",
       "currency",
       "tickSize",
+      "source",
+      "venue",
+      "delayTier",
+      "supportedTimeframes",
       "tradable",
     ]) ||
     typeof value.symbol !== "string" ||
@@ -570,7 +587,9 @@ function parseChartSymbol(value: unknown): ChartSymbol | null {
     value.base.length === 0 ||
     typeof value.quote !== "string" ||
     value.quote.length === 0 ||
-    value.assetClass !== "crypto" ||
+    (value.assetClass !== "crypto" &&
+      value.assetClass !== "us_equity" &&
+      value.assetClass !== "us_etf") ||
     typeof value.precision !== "number" ||
     !Number.isInteger(value.precision) ||
     value.precision < 0 ||
@@ -578,6 +597,18 @@ function parseChartSymbol(value: unknown): ChartSymbol | null {
     typeof value.currency !== "string" ||
     value.currency.length === 0 ||
     !isPositiveDecimal(value.tickSize) ||
+    (value.source !== "coinbase" && value.source !== "alpaca") ||
+    typeof value.venue !== "string" ||
+    value.venue.length === 0 ||
+    (value.delayTier !== "real-time" &&
+      value.delayTier !== "delayed" &&
+      value.delayTier !== "eod") ||
+    !Array.isArray(value.supportedTimeframes) ||
+    value.supportedTimeframes.length < 1 ||
+    value.supportedTimeframes.length > 8 ||
+    !value.supportedTimeframes.every(
+      (entry) => typeof entry === "string" && isChartHistoryTimeframe(entry),
+    ) ||
     typeof value.tradable !== "boolean"
   ) {
     return null;
@@ -587,11 +618,52 @@ function parseChartSymbol(value: unknown): ChartSymbol | null {
     name: value.name,
     base: value.base,
     quote: value.quote,
-    assetClass: "crypto",
+    assetClass: value.assetClass,
     precision: value.precision,
     currency: value.currency,
     tickSize: value.tickSize,
+    source: value.source,
+    venue: value.venue,
+    delayTier: value.delayTier,
+    supportedTimeframes: value.supportedTimeframes,
     tradable: value.tradable,
+  };
+}
+
+function parseChartSymbolProviderStatus(value: unknown): {
+  readonly id: "coinbase" | "alpaca";
+  readonly venue: string;
+  readonly state: "ready" | "gap";
+  readonly error: ReturnType<typeof parseSurfaceError>;
+} | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ["id", "venue", "state", "error"]) ||
+    (value.id !== "coinbase" && value.id !== "alpaca") ||
+    typeof value.venue !== "string" ||
+    value.venue.length === 0 ||
+    (value.state !== "ready" && value.state !== "gap")
+  ) {
+    return null;
+  }
+  let error: ReturnType<typeof parseSurfaceError> = null;
+  if (value.error !== null) {
+    error = parseSurfaceError(value.error);
+    if (error === null) {
+      return null;
+    }
+  }
+  if (value.state === "ready" && error !== null) {
+    return null;
+  }
+  if (value.state === "gap" && error === null) {
+    return null;
+  }
+  return {
+    id: value.id,
+    venue: value.venue,
+    state: value.state,
+    error,
   };
 }
 
@@ -606,19 +678,34 @@ export function parseChartSymbolSearchResponse(
       "venue",
       "fetchedAt",
       "symbols",
+      "providers",
       "truncated",
       "error",
     ]) ||
     typeof value.query !== "string" ||
     value.query.length > 64 ||
-    value.source !== "coinbase" ||
-    value.venue !== "Coinbase" ||
+    (value.source !== "coinbase" &&
+      value.source !== "alpaca" &&
+      value.source !== "mixed") ||
+    typeof value.venue !== "string" ||
+    value.venue.length === 0 ||
     (value.fetchedAt !== null && !isTimestamp(value.fetchedAt)) ||
     !Array.isArray(value.symbols) ||
     value.symbols.length > MAX_CHART_SYMBOL_SEARCH_RESULTS ||
+    !Array.isArray(value.providers) ||
+    value.providers.length < 1 ||
+    value.providers.length > 2 ||
     typeof value.truncated !== "boolean"
   ) {
     return null;
+  }
+  const providers = [];
+  for (const entry of value.providers) {
+    const provider = parseChartSymbolProviderStatus(entry);
+    if (provider === null) {
+      return null;
+    }
+    providers.push(provider);
   }
   const symbols: ChartSymbol[] = [];
   for (const entry of value.symbols) {
@@ -640,10 +727,11 @@ export function parseChartSymbolSearchResponse(
   }
   return {
     query: value.query,
-    source: "coinbase",
-    venue: "Coinbase",
+    source: value.source,
+    venue: value.venue,
     fetchedAt: value.fetchedAt,
     symbols,
+    providers,
     truncated: value.truncated,
     error,
   };
@@ -682,7 +770,9 @@ export function parseChartStreamMessage(
         "aggregation",
       ]) ||
       (value.state !== "live" && value.state !== "stale") ||
-      (value.freshness !== "live" && value.freshness !== "stale") ||
+      (value.freshness !== "live" &&
+        value.freshness !== "stale" &&
+        value.freshness !== "delayed") ||
       (value.asOf !== null && !isTimestamp(value.asOf)) ||
       (value.fetchedAt !== null && !isTimestamp(value.fetchedAt)) ||
       !isTimestamp(value.occurredAt)
@@ -698,7 +788,7 @@ export function parseChartStreamMessage(
     }
     if (value.state === "live") {
       if (
-        value.freshness !== "live" ||
+        (value.freshness !== "live" && value.freshness !== "delayed") ||
         error !== null ||
         value.asOf === null ||
         value.fetchedAt === null
@@ -738,7 +828,7 @@ export function parseChartStreamMessage(
       !Array.isArray(value.bars) ||
       value.bars.length < 1 ||
       value.bars.length > 5 ||
-      value.freshness !== "live" ||
+      (value.freshness !== "live" && value.freshness !== "delayed") ||
       !isTimestamp(value.asOf) ||
       !isTimestamp(value.fetchedAt) ||
       typeof value.updateSnapshotId !== "string" ||
@@ -769,7 +859,7 @@ export function parseChartStreamMessage(
       symbol,
       timeframe,
       bars,
-      freshness: "live",
+      freshness: value.freshness,
       asOf: value.asOf,
       fetchedAt: value.fetchedAt,
       updateSnapshotId: value.updateSnapshotId,
@@ -857,7 +947,7 @@ export function applyChartStreamStatus(
   }
   return {
     ...snapshot,
-    freshness: "live",
+    freshness: message.freshness,
     error: null,
     aggregation: message.aggregation,
     ...(message.fetchedAt === null ? {} : { fetchedAt: message.fetchedAt }),
@@ -910,7 +1000,7 @@ export function applyChartStreamBars(
   const requestedBars = Math.max(snapshot.coverage.requestedBars, bars.length);
   return {
     ...snapshot,
-    freshness: "live",
+    freshness: message.freshness,
     error: null,
     asOf: new Date(last.timestampMs).toISOString(),
     fetchedAt: message.fetchedAt,

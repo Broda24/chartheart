@@ -328,13 +328,80 @@ describe("chart history response parser", () => {
           precision: 2,
           currency: "USD",
           tickSize: "0.01",
+          source: "coinbase",
+          venue: "Coinbase",
+          delayTier: "real-time",
+          supportedTimeframes: [
+            "5m",
+            "15m",
+            "1h",
+            "2h",
+            "4h",
+            "6h",
+            "12h",
+            "1d",
+          ],
           tradable: true,
+        },
+      ],
+      providers: [
+        { id: "coinbase", venue: "Coinbase", state: "ready", error: null },
+        {
+          id: "alpaca",
+          venue: "Alpaca",
+          state: "gap",
+          error: {
+            code: "missing_credentials",
+            reason: "not_configured",
+            message: "Alpaca API key ID and API secret are not configured.",
+            occurredAt: "2026-12-25T10:00:00.000Z",
+            retryable: false,
+          },
         },
       ],
       truncated: false,
       error: null,
     });
     expect(search?.symbols[0]?.symbol).toBe("LTC-USD");
+    expect(search?.providers[1]).toMatchObject({
+      id: "alpaca",
+      state: "gap",
+    });
+
+    const mixed = parseChartSymbolSearchResponse({
+      ...search,
+      query: "a",
+      source: "mixed",
+      venue: "Multiple venues",
+      symbols: [
+        ...(search?.symbols ?? []),
+        {
+          symbol: "AAPL",
+          name: "Apple",
+          base: "AAPL",
+          quote: "USD",
+          assetClass: "us_equity",
+          precision: 2,
+          currency: "USD",
+          tickSize: "0.01",
+          source: "alpaca",
+          venue: "Alpaca",
+          delayTier: "real-time",
+          supportedTimeframes: ["5m", "15m", "1h", "1d"],
+          tradable: true,
+        },
+      ],
+    });
+    expect(mixed?.symbols.map((entry) => entry.source)).toEqual([
+      "coinbase",
+      "alpaca",
+    ]);
+    expect(mixed?.symbols[1]?.supportedTimeframes).toEqual([
+      "5m",
+      "15m",
+      "1h",
+      "1d",
+    ]);
     expect(
       parseChartSymbolSearchResponse({
         query: "x",
@@ -342,8 +409,28 @@ describe("chart history response parser", () => {
         venue: "Coinbase",
         fetchedAt: null,
         symbols: [{ symbol: "BAD SYMBOL", name: "Bad" }],
+        providers: [],
         truncated: false,
         error: null,
+      }),
+    ).toBeNull();
+    expect(
+      parseChartSymbolSearchResponse({
+        ...search,
+        providers: [
+          { id: "alpaca", venue: "Alpaca", state: "gap", error: null },
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      parseChartSymbolSearchResponse({
+        ...search,
+        symbols: [
+          {
+            ...search?.symbols[0],
+            supportedTimeframes: [],
+          },
+        ],
       }),
     ).toBeNull();
 
@@ -360,6 +447,33 @@ describe("chart history response parser", () => {
       type: "bars",
       bars: [{ close: "96140.00" }],
     });
+    expect(
+      parseChartStreamMessage({
+        ...liveStatusMessage,
+        symbol: "AAPL",
+        freshness: "delayed",
+      }),
+    ).toMatchObject({
+      type: "status",
+      state: "live",
+      freshness: "delayed",
+    });
+    expect(
+      parseChartStreamMessage({
+        ...barsMessage,
+        symbol: "AAPL",
+        freshness: "delayed",
+      }),
+    ).toMatchObject({
+      type: "bars",
+      freshness: "delayed",
+    });
+    expect(
+      parseChartStreamMessage({
+        ...barsMessage,
+        freshness: "stale",
+      }),
+    ).toBeNull();
     expect(
       parseChartStreamMessage({
         ...liveStatusMessage,
@@ -606,6 +720,19 @@ describe("Vela chart history provider adapter", () => {
           precision: 2,
           currency: "USD",
           tickSize: "0.01",
+          source: "coinbase",
+          venue: "Coinbase",
+          delayTier: "real-time",
+          supportedTimeframes: [
+            "5m",
+            "15m",
+            "1h",
+            "2h",
+            "4h",
+            "6h",
+            "12h",
+            "1d",
+          ],
           tradable: true,
         },
         {
@@ -617,8 +744,40 @@ describe("Vela chart history provider adapter", () => {
           precision: 2,
           currency: "USD",
           tickSize: "0.01",
+          source: "coinbase",
+          venue: "Coinbase",
+          delayTier: "real-time",
+          supportedTimeframes: [
+            "5m",
+            "15m",
+            "1h",
+            "2h",
+            "4h",
+            "6h",
+            "12h",
+            "1d",
+          ],
           tradable: true,
         },
+        {
+          symbol: "AAPL",
+          name: "Apple",
+          base: "AAPL",
+          quote: "USD",
+          assetClass: "us_equity",
+          precision: 2,
+          currency: "USD",
+          tickSize: "0.01",
+          source: "alpaca",
+          venue: "Alpaca",
+          delayTier: "real-time",
+          supportedTimeframes: ["5m", "15m", "1h", "1d"],
+          tradable: true,
+        },
+      ],
+      providers: [
+        { id: "coinbase", venue: "Coinbase", state: "ready", error: null },
+        { id: "alpaca", venue: "Alpaca", state: "ready", error: null },
       ],
       truncated: false,
       error: null,
@@ -665,6 +824,7 @@ describe("Vela chart history provider adapter", () => {
     await expect(provider.listSymbols?.()).resolves.toEqual([
       { ticker: "BTC-USD", description: "Bitcoin", type: "crypto" },
       { ticker: "LTC-USD", description: "Litecoin", type: "crypto" },
+      { ticker: "AAPL", description: "Apple", type: "us_equity" },
     ]);
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/market/chart/symbols?query=&limit=50",
@@ -846,6 +1006,92 @@ describe("Vela chart history provider adapter", () => {
     expect(latestSnapshot.bars.at(-1)?.close).toBe("96900.00");
     unsubscribe?.();
   });
+
+  it("exposes Alpaca provider metadata, timeout/unsupported timeframe handling and delayed freshness labels", async () => {
+    const alpacaSnapshot = {
+      ...readyResponse,
+      symbol: "AAPL",
+      name: "Apple",
+      assetClass: "us_equity",
+      source: "alpaca",
+      sourceLabel: "Alpaca IEX",
+      venue: "Alpaca",
+      aggregation: {
+        aggregated: false,
+        sourceTimeframe: "1h",
+        providerGranularitySeconds: 3_600,
+        label: "Alpaca IEX 1h bars",
+      },
+      staleAfterMs: 3_660_000,
+    };
+    const parsed = parseChartHistoryResponse(alpacaSnapshot);
+    expect(parsed).not.toBeNull();
+    if (parsed === null) {
+      throw new Error("Expected valid Alpaca chart fixture");
+    }
+    const provider = createChartHistoryProvider({ initialSnapshot: parsed });
+    expect(provider.info?.()).toMatchObject({
+      name: "alpaca",
+      displayName: "Alpaca",
+      requiresApiKey: true,
+      supportedTimeframes: ["5", "15", "60", "1D"],
+      capabilities: { enumerate: true, stream: true, symbolInfo: true },
+    });
+    await expect(provider.getSymbolInfo?.("AAPL")).resolves.toMatchObject({
+      ticker: "AAPL",
+      type: "us_equity",
+      currency: "USD",
+      timezone: "America/New_York",
+      session: "0930-1600",
+      mintick: 0.01,
+      timeframes: {
+        finest: "5",
+        default: "60",
+        list: ["5", "15", "60", "1D"],
+      },
+    });
+    let unsupported: unknown;
+    try {
+      await provider.getBars("AAPL", "240", {});
+    } catch (error) {
+      unsupported = error;
+    }
+    expect(unsupported).toBeInstanceOf(DataUnavailableError);
+    expect(unsupported).toMatchObject({ reason: "timeframe" });
+
+    const delayedStatus = parseChartStreamMessage({
+      ...liveStatusMessage,
+      symbol: "AAPL",
+      freshness: "delayed",
+      aggregation: {
+        aggregated: false,
+        sourceTimeframe: "1h",
+        providerGranularitySeconds: 3_600,
+        label: "Alpaca SIP 15m delayed 1h bars",
+      },
+    });
+    if (delayedStatus === null || delayedStatus.type !== "status") {
+      throw new Error("Expected parsed delayed status");
+    }
+    const delayedSnapshot = applyChartStreamStatus(parsed, delayedStatus);
+    expect(delayedSnapshot).toMatchObject({
+      freshness: "delayed",
+      error: null,
+      delayTier: "real-time",
+    });
+    const delayedBars = parseChartStreamMessage({
+      ...barsMessage,
+      symbol: "AAPL",
+      freshness: "delayed",
+    });
+    if (delayedBars === null || delayedBars.type !== "bars") {
+      throw new Error("Expected parsed delayed bars");
+    }
+    expect(applyChartStreamBars(parsed, delayedBars)).toMatchObject({
+      freshness: "delayed",
+      error: null,
+    });
+  });
 });
 
 describe("Vela theme tokens", () => {
@@ -913,6 +1159,28 @@ describe("chart workspace state panels and controls", () => {
     expect(empty).toContain('role="status"');
     expect(empty).toContain("No validated Coinbase bars for BTC-USD");
     expect(empty).toContain("Coinbase market data provider");
+
+    const settingsGap = renderToStaticMarkup(
+      <ChartErrorPanel
+        symbol="AAPL"
+        provider="Alpaca"
+        message="Alpaca API key ID and API secret are not configured. Add them in Settings to load US equities."
+        dependency="Alpaca BYOK credentials in Settings"
+        settingsLink
+        onRetry={() => undefined}
+      />,
+    );
+    expect(settingsGap).toContain("Alpaca chart history could not be loaded");
+    expect(settingsGap).toContain("Alpaca market data bridge");
+    expect(settingsGap).toContain('data-testid="chart-settings-link"');
+    expect(settingsGap).toContain('href="/settings"');
+    expect(settingsGap).toContain("Open Settings");
+
+    const loadingEquity = renderToStaticMarkup(
+      <ChartLoadingPanel symbol="SPY" />,
+    );
+    expect(loadingEquity).toContain("Loading validated Alpaca bars for SPY");
+    expect(loadingEquity).toContain("Alpaca market data bridge");
   });
 
   it("renders accessible symbol search, timeframe and range controls with aggregation labels", () => {
@@ -929,12 +1197,32 @@ describe("chart workspace state panels and controls", () => {
     );
     expect(html).toContain('data-testid="chart-controls"');
     expect(html).toContain('for="chart-symbol-search"');
-    expect(html).toContain("Search Coinbase symbols");
+    expect(html).toContain("Search markets and symbols");
     expect(html).toContain('data-testid="chart-timeframe-select"');
     expect(html).toContain("4h · aggregated from 1h");
     expect(html).toContain("5m · Coinbase");
     expect(html).toContain('data-testid="chart-range-1D"');
     expect(html).toContain('aria-pressed="true"');
     expect(html).toContain("1M · 2 bars");
+  });
+
+  it("renders provider-aware timeframes for Alpaca equities and marks unsupported intervals explicitly", () => {
+    const html = renderToStaticMarkup(
+      <ChartControls
+        symbol="AAPL"
+        timeframe="1h"
+        rangePreset="1M"
+        onSelectSymbol={() => undefined}
+        onSelectTimeframe={() => undefined}
+        onSelectRange={() => undefined}
+      />,
+    );
+    expect(html).toContain('data-provider="alpaca"');
+    expect(html).toContain("1h · Alpaca");
+    expect(html).toContain("5m · Alpaca");
+    expect(html).toContain("1d · Alpaca");
+    expect(html).toContain("4h · not supported by Alpaca");
+    expect(html).toContain('<option value="4h" disabled="">4h · not supported by Alpaca</option>');
+    expect(html).not.toContain("2h · aggregated from 1h");
   });
 });

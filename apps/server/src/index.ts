@@ -69,12 +69,16 @@ export type {
   MarketDataServiceOptions,
 } from "./marketdata/service.js";
 export {
+  ALPACA_FEEDS,
   DEFAULT_ALPACA_BASE_URL,
+  DEFAULT_ALPACA_FEED,
   DEFAULT_FED_H10_BASE_URL,
   DEFAULT_MARKET_DATA_ENDPOINTS,
   DEFAULT_TREASURY_YIELD_BASE_URL,
+  parseAlpacaFeed,
   parseMarketDataEndpointOverrides,
   resolveMarketDataEndpoints,
+  type AlpacaFeed,
   type MarketDataEndpointOverrides,
   type MarketDataEndpoints,
 } from "./marketdata/config.js";

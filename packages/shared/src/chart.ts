@@ -25,12 +25,42 @@ export const CHART_HISTORY_SUPPORTED_TIMEFRAMES = [
 export type ChartHistoryTimeframe =
   (typeof CHART_HISTORY_SUPPORTED_TIMEFRAMES)[number];
 
+/** Timeframes served directly by the Alpaca US equities/ETFs chart adapter. */
+export const ALPACA_CHART_TIMEFRAMES = ["5m", "15m", "1h", "1d"] as const;
+export type AlpacaChartTimeframe = (typeof ALPACA_CHART_TIMEFRAMES)[number];
+
+export function isAlpacaChartTimeframe(
+  value: string,
+): value is AlpacaChartTimeframe {
+  return (ALPACA_CHART_TIMEFRAMES as readonly string[]).includes(value);
+}
+
 export function isChartHistoryTimeframe(
   value: string,
 ): value is ChartHistoryTimeframe {
   return (CHART_HISTORY_SUPPORTED_TIMEFRAMES as readonly string[]).includes(
     value,
   );
+}
+
+export const CHART_SYMBOL_SOURCES = ["coinbase", "alpaca"] as const;
+export type ChartSymbolSource = (typeof CHART_SYMBOL_SOURCES)[number];
+
+export function chartTimeframesForSource(
+  source: ChartSymbolSource,
+): readonly ChartHistoryTimeframe[] {
+  return source === "alpaca"
+    ? ALPACA_CHART_TIMEFRAMES
+    : CHART_HISTORY_SUPPORTED_TIMEFRAMES;
+}
+
+export function isChartTimeframeSupportedForSource(
+  source: ChartSymbolSource,
+  timeframe: string,
+): timeframe is ChartHistoryTimeframe {
+  return (
+    chartTimeframesForSource(source) as readonly string[]
+  ).includes(timeframe);
 }
 
 /** Vela's canonical timeframe tokens (bare minutes, uppercase 1D). */
@@ -380,22 +410,66 @@ export const chartSymbolSchema = z
     name: z.string().min(1).max(120),
     base: z.string().min(1).max(32),
     quote: z.string().min(1).max(16),
-    assetClass: z.literal("crypto"),
+    assetClass: z.enum(["crypto", "us_equity", "us_etf"]),
     precision: z.number().int().min(0).max(18),
     currency: z.string().min(1).max(16),
     tickSize: positiveDecimalStringSchema,
+    source: z.enum(CHART_SYMBOL_SOURCES),
+    venue: z.string().min(1).max(80),
+    delayTier: z.enum(QUOTE_DELAY_TIERS),
+    supportedTimeframes: z
+      .array(z.enum(CHART_HISTORY_SUPPORTED_TIMEFRAMES))
+      .min(1)
+      .max(CHART_HISTORY_SUPPORTED_TIMEFRAMES.length),
     tradable: z.boolean(),
   })
   .strict();
 export type ChartSymbol = z.infer<typeof chartSymbolSchema>;
 
+export const chartSymbolProviderStatusSchema = z
+  .object({
+    id: z.enum(CHART_SYMBOL_SOURCES),
+    venue: z.string().min(1).max(80),
+    state: z.enum(["ready", "gap"]),
+    error: marketSurfaceErrorSchema.nullable(),
+  })
+  .strict()
+  .superRefine((provider, context) => {
+    if (provider.state === "ready" && provider.error !== null) {
+      context.addIssue({
+        code: "custom",
+        path: ["error"],
+        message: "Ready symbol provider must not carry an error",
+      });
+    }
+    if (provider.state === "gap" && provider.error === null) {
+      context.addIssue({
+        code: "custom",
+        path: ["error"],
+        message: "Gap symbol provider requires an explicit error",
+      });
+    }
+  });
+export type ChartSymbolProviderStatus = z.infer<
+  typeof chartSymbolProviderStatusSchema
+>;
+
+export const CHART_SYMBOL_SEARCH_SOURCES = [
+  "coinbase",
+  "alpaca",
+  "mixed",
+] as const;
+export type ChartSymbolSearchSource =
+  (typeof CHART_SYMBOL_SEARCH_SOURCES)[number];
+
 export const chartSymbolSearchResponseSchema = z
   .object({
     query: z.string().max(MAX_CHART_SYMBOL_QUERY_LENGTH),
-    source: z.literal("coinbase"),
-    venue: z.literal("Coinbase"),
+    source: z.enum(CHART_SYMBOL_SEARCH_SOURCES),
+    venue: z.string().min(1).max(80),
     fetchedAt: isoDateTimeSchema.nullable(),
     symbols: z.array(chartSymbolSchema).max(MAX_CHART_SYMBOL_SEARCH_RESULTS),
+    providers: z.array(chartSymbolProviderStatusSchema).min(1).max(2),
     truncated: z.boolean(),
     error: marketSurfaceErrorSchema.nullable(),
   })
@@ -415,6 +489,13 @@ export type ChartSymbolSearchResponse = z.infer<
 
 export const CHART_STREAM_STATUS_STATES = ["live", "stale"] as const;
 export type ChartStreamStatusState = (typeof CHART_STREAM_STATUS_STATES)[number];
+export const CHART_STREAM_FRESHNESS_STATES = [
+  "live",
+  "stale",
+  "delayed",
+] as const;
+export type ChartStreamFreshness =
+  (typeof CHART_STREAM_FRESHNESS_STATES)[number];
 
 export const chartStreamStatusMessageSchema = z
   .object({
@@ -422,7 +503,7 @@ export const chartStreamStatusMessageSchema = z
     symbol: z.string().min(1).max(32),
     timeframe: z.enum(CHART_HISTORY_SUPPORTED_TIMEFRAMES),
     state: z.enum(CHART_STREAM_STATUS_STATES),
-    freshness: z.enum(["live", "stale"]),
+    freshness: z.enum(CHART_STREAM_FRESHNESS_STATES),
     error: marketSurfaceErrorSchema.nullable(),
     asOf: isoDateTimeSchema.nullable(),
     fetchedAt: isoDateTimeSchema.nullable(),
@@ -432,11 +513,11 @@ export const chartStreamStatusMessageSchema = z
   .strict()
   .superRefine((message, context) => {
     if (message.state === "live") {
-      if (message.freshness !== "live") {
+      if (message.freshness === "stale") {
         context.addIssue({
           code: "custom",
           path: ["freshness"],
-          message: "Live stream status requires live freshness",
+          message: "Live stream status requires live or delayed freshness",
         });
       }
       if (message.error !== null) {
@@ -474,13 +555,15 @@ export type ChartStreamStatusMessage = z.infer<
   typeof chartStreamStatusMessageSchema
 >;
 
+export const CHART_STREAM_BARS_FRESHNESS_STATES = ["live", "delayed"] as const;
+
 export const chartStreamBarsMessageSchema = z
   .object({
     type: z.literal("bars"),
     symbol: z.string().min(1).max(32),
     timeframe: z.enum(CHART_HISTORY_SUPPORTED_TIMEFRAMES),
     bars: z.array(chartBarSchema).min(1).max(5),
-    freshness: z.literal("live"),
+    freshness: z.enum(CHART_STREAM_BARS_FRESHNESS_STATES),
     asOf: isoDateTimeSchema,
     fetchedAt: isoDateTimeSchema,
     updateSnapshotId: z.string().min(1).max(160),

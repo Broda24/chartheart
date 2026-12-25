@@ -256,6 +256,8 @@ describe("release workflow", () => {
       "/api/settings/providers",
       "/api/market/quote/BTC-USD",
       "/api/market/chart/bars",
+      "chartEquityResponse",
+      "Alpaca symbol search metadata",
       "/api/news/calendar",
       "/third-party-notices.txt",
       "HostConfig.Memory",
@@ -833,5 +835,7 @@ describe("M0 gate scripts and documentation", () => {
     expect(smokeScript).toContain("/api/news/calendar");
     expect(smokeScript).toContain("BLS optional API key is not configured");
     expect(smokeScript).toContain("BEA API UserID is not configured");
+    expect(smokeScript).toContain("Alpaca BYOK chart history/search/stream/errors");
+    expect(existsSync(join(repoRoot, "e2e", "alpaca-charts.spec.ts"))).toBe(true);
   });
 });

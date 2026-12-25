@@ -27,10 +27,12 @@ milestone.
 > Secret Vault with keyring Docker secret/rotation CLI, provider settings,
 > append-only Audit Log and keyless Coinbase quote feed. The M2 Chart
 > Workspace foundation now embeds Vela™ behind a lazy Charts route, fed by the
-> authenticated server-side Coinbase adapter (paginating deep 1h/3M history,
-> deterministic aggregated timeframes, symbol search and live SSE updates with
-> stale/reconnect recovery), dark/light host themes, attribution/license
-> notices and loading/error/empty states. M0 live release
+> authenticated server-side bridge for Coinbase crypto and Alpaca BYOK US
+> equities/ETFs (paginating deep 1h/3M history, deterministic aggregated
+> Coinbase timeframes, direct Alpaca 5m/15m/1h/1d bars and quotes/live updates,
+> cross-market symbol search and live SSE updates with stale/reconnect
+> recovery), dark/light host themes, attribution/license notices and
+> loading/error/empty states. M0 live release
 > details, digest and runbooks are preserved in
 > [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md).
 
@@ -578,37 +580,71 @@ validation/display foundation (`packages/shared/src/market-snapshot.ts`,
     `coverage` metadata and are bounded at 5,000 bars with explicit
     `truncated` coverage. Provider failures return safe 502/503 errors and a
     cached validated snapshot stays labelled `stale`, never live.
-  - **Coinbase product search**: `GET /api/market/chart/symbols?query=...&limit=...`
-    validates Coinbase's official `/products` payload and returns USD spot
-    products with symbol/name/precision/tick-size metadata; catalog majors and
-    extra products (fixture: `LTC-USD`, `LINK-USD`) chart without page
-    reloads, while unknown products/equities/invalid symbols show explicit
-    gaps instead of fabricated candles.
+  - **Alpaca BYOK equities/ETFs adapter**: the same chart-history route serves
+    catalog US equities and ETFs (SPY/QQQ/DIA, AAPL, MSFT, NVDA etc.) using
+    the Alpaca API key ID and secret decrypted server-side from the Secret
+    Vault only. Missing, invalid or vault-locked credentials return explicit
+    settings gaps (HTTP 409/423/502 with `missing_credentials` /
+    `vault_locked` / `invalid_credentials`, a Settings action link and no
+    bars or fake candles). The adapter requests `/v2/stocks/{symbol}/bars`
+    with bounded `limit`/`start`/`end`, follows `next_page_token` pagination
+    with duplicate-token/loop protection, and strictly validates symbol,
+    pagination token, timestamps, ordering/dedup, OHLC invariants, precision
+    and snapshot identity on every page. Direct Alpaca timeframes are `5m`,
+    `15m`, `1h` and `1d` (other chart timeframes return explicit
+    `unsupported_timeframe` errors and are disabled in the controls); range
+    presets use the same `1D`/`1W`/`1M`/`3M` contract with 5,000-bar
+    truncation coverage. The feed is selected server-side by
+    `CHARTHEART_ALPACA_FEED` (`iex` default real-time IEX; `sip` requires an
+    entitled plan; `delayed_sip` is labelled 15-minute delayed). Feed
+    entitlement failures return an explicit `feed_unavailable` error and
+    labels show venue/source (`Alpaca IEX` or delayed) and freshness/delay
+    tier. Rate limits return HTTP 429 with `Retry-After`/`retryAfterSeconds`;
+    malformed pages return safe 502 errors without echoing payloads; cached
+    validated bars become `stale` after provider failures and recover live.
+  - **Cross-market symbol search**: `GET /api/market/chart/symbols?query=...&limit=...`
+    validates Coinbase's official `/products` payload and merges the validated
+    catalog US equities/ETFs with per-symbol metadata (`source`, `venue`,
+    `assetClass`, precision, tick size, delay tier and supported
+    timeframes), provider status entries (including an explicit Alpaca
+    credentials gap without calling the network) and truncated/error flags.
+    Coinbase catalog majors and extra products (fixture: `LTC-USD`,
+    `LINK-USD`) and US equities/ETFs chart without page reloads; switching
+    between Coinbase crypto and Alpaca equities updates the URL/state,
+    provider source, Vela provider and timeframe availability in place.
+    Partial Coinbase failures still return Alpaca results with the explicit
+    provider error, while non-catalog symbols show explicit gaps instead of
+    fabricated candles.
   - **Live chart stream**: `GET /api/market/chart/stream?symbol=...&timeframe=...`
     is an authenticated SSE stream (server-secrets/Origin/session protections
-    unchanged) emitting validated `status` (`live`/`stale` + safe error) and
-    `bars` events for forming-candle changes and newly appended bars. The
-    server refreshes the latest validated bars on
-    `CHARTHEART_CHART_STREAM_POLL_INTERVAL_MS` (default 3 s); provider errors
-    are labelled stale and recovery resumes live updates. The SPA consumes the
-    stream, reconnects with backoff, refetches history to backfill missed bars,
-    and shows stale/reconnecting/error states (`chart-stale-note`,
+    unchanged) for Coinbase and Alpaca symbols, emitting validated `status`
+    (`live`/`delayed`/`stale` + safe error) and `bars` events for
+    forming-candle changes and newly appended bars. The server refreshes the
+    latest validated bars on `CHARTHEART_CHART_STREAM_POLL_INTERVAL_MS`
+    (default 3 s); missing Alpaca credentials emit a `stale` status carrying
+    the settings gap, provider errors/rate limits are labelled stale and
+    recovery resumes updates. The SPA consumes the stream, reconnects with
+    backoff, refetches history to backfill missed bars, and shows
+    stale/reconnecting/error states (`chart-stale-note`,
     `chart-stream-status`) while keeping only validated data. A bounded
     lookahead (`CHARTHEART_CHART_STREAM_LOOKAHEAD_MS`, default 0; fixture
     E2E uses 2 h, capped by the timeframe and disabled for aggregated series)
     exists only for deterministic fixture append tests.
-  - **Host controls and attribution**: visible symbol search, timeframe
-    selector and range preset buttons stay outside Vela, sync the URL query and
-    reload series without a full page reload. The host legend/status renders
-    accessible DOM labels for symbol, timeframe, venue, source, aggregation
-    label, range/coverage, freshness, delay, last price, OHLC, bar count and
-    timestamps; Vela renders candles on canvas with its default attribution
-    mark visible, plus host “Vela™”/Apache-2.0/license-notice footer links. The
-    host theme switch calls `ws.setTheme` with Chartheart dark/light tokens
-    (`#131722` / `#ffffff`). Loading, provider error and empty states preserve
-    the workspace panel and controls and name the missing dependency
-    (Chartheart API, Coinbase provider, product catalog, empty bar series or
-    unsupported catalog symbol).
+  - **Host controls and attribution**: visible cross-market symbol search
+    (keyboard navigable combobox/listbox with venue/asset badges and provider
+    gap notes), provider-aware timeframe selector (unsupported Alpaca
+    intervals disabled and labelled) and range preset buttons stay outside
+    Vela, sync the URL query and reload series without a full page reload. The
+    host legend/status renders accessible DOM labels for symbol, timeframe,
+    venue, source, aggregation label, range/coverage, freshness, delay, last
+    price, OHLC, bar count and timestamps; Vela renders candles on canvas with
+    its default attribution mark visible, plus host
+    “Vela™”/Apache-2.0/license-notice footer links. The host theme switch
+    calls `ws.setTheme` with Chartheart dark/light tokens (`#131722` /
+    `#ffffff`). Loading, provider error and empty states preserve the
+    workspace panel and controls and name the missing dependency (Chartheart
+    API, Coinbase/Alpaca provider, credentials in Settings, timeframe support,
+    empty bar series or unsupported catalog symbol).
 - **Vela attribution and license shipment**: `@luxalgo/vela` 0.11.7 and
   `@luxalgo/vela-ui` 0.4.7 are pinned exact versions (Apache-2.0, no
   `pinets`/`@luxalgo/vela-pinets`). `THIRD-PARTY-NOTICES.md`,
@@ -617,22 +653,30 @@ validation/display foundation (`packages/shared/src/market-snapshot.ts`,
   shipped by the Docker image and Vite dist; `pnpm license-boundary` checks
   them and the exact Vela pins.
 - **Chart fixtures & tests**: `scripts/coinbase-fixture-server.mjs` exposes
-  deterministic deep candle pages (300 rows/page), `/products`,
-  `/__fixture/chart?symbol=...&timeframe=...&range=...` (720 bars for 1M 1h),
-  and test controls `/__fixture/chart/tick` (forming candle) and
-  `/__fixture/chart/append` (new bar) used by the SSE live tests.
-  `apps/server/test/chart-history.test.ts`, `chart-stream.test.ts`,
+  deterministic deep Coinbase candle pages (300 rows/page), `/products`,
+  deterministic deep Alpaca 5m/15m/1h/1d bars with page tokens for every
+  catalog US equity/ETF, `/__fixture/chart?symbol=...&timeframe=...&range=...`
+  (720 bars for 1M 1h), and test controls `/__fixture/chart/tick` (forming
+  candle) and `/__fixture/chart/append` (new bar) for both markets plus
+  `alpacaMode` error controls (missing/unauthorized credentials, malformed
+  payload, HTTP 429 with `Retry-After: 5`, 503, feed entitlement 403 and
+  unsupported timeframe). `apps/server/test/chart-history.test.ts`,
+  `chart-stream.test.ts`, `alpaca-chart.test.ts`,
   `coinbase-fixture-server.test.ts`, `apps/web/test/chart-workspace.test.tsx`,
-  `packages/shared/test/chart.test.ts` and `e2e/charts.spec.ts` cover
-  auth/validation, pagination beyond 299/300 bars (1M and 3M),
-  deduplication/ordering/OHLC corruption rejection, deterministic aggregation
-  labels, coverage truncation, symbol search/corrupt product payloads, SSE
-  forming-candle updates/new-bar append/error/recovery, parser/theme
+  `packages/shared/test/chart.test.ts`, `e2e/charts.spec.ts` and
+  `e2e/alpaca-charts.spec.ts` cover auth/validation, Coinbase pagination
+  beyond 299/300 bars (1M and 3M), Alpaca pagination across pages with
+  deduplication/ordering/OHLC/precision corruption rejection, unsupported
+  timeframes, feed tiers/labels, deterministic aggregation labels, coverage
+  truncation, cross-market search/partial provider payloads, SSE forming-candle
+  updates/new-bar append/error/recovery for both markets, parser/theme
   tokens/state panels/controls, lazy chunk loading, fixture candle equality,
-  DOM legend values, URL-synced timeframe/range/symbol switching without
-  reload, stale/reconnect backfill, dark/light themes and viewports,
-  attribution/NOTICE serving and error/empty/unsupported states with no
-  console errors in the normal flow.
+  DOM legend values/precision/venue/delay/freshness, Settings credential gap
+  and Settings save flow, URL-synced timeframe/range/symbol/market switching
+  without reload, stale/reconnect backfill, rate-limit/error/unsupported
+  states, dark/light themes and viewports, attribution/NOTICE serving, no
+  credential leakage in network/DOM/logs and no console errors in normal
+  flows.
 - **Offline fixtures & tests**: provider contract tests cover malformed,
   duplicate, out-of-order, unaligned, precision-overflow, OHLC-invariant and
   stale-data cases; Postgres integration tests cover watchlist persistence and
@@ -645,8 +689,10 @@ validation/display foundation (`packages/shared/src/market-snapshot.ts`,
   `CHARTHEART_FED_H10_BASE_URL`, and `CHARTHEART_MARKETDATA_FED_H10_BASE_URL`
   when market data and macro fixtures differ); production defaults remain the
   official hosts. No live network is used by tests. The chart bridge uses the
-  same `CHARTHEART_COINBASE_BASE_URL` fixture override for its validated
-  deep multi-timeframe history and Coinbase product search.
+  same `CHARTHEART_COINBASE_BASE_URL` and `CHARTHEART_ALPACA_BASE_URL` fixture
+  overrides for its validated deep multi-timeframe history and cross-market
+  symbol search; `CHARTHEART_ALPACA_FEED` selects `iex` (default), `sip` or
+  `delayed_sip` and never silently claims an unavailable feed.
 
 See [`deploy/README.md`](deploy/README.md) for the service topology, memory
 caps, healthchecks, Postgres migrations, job queue CLI, secret-file setup,
@@ -689,20 +735,27 @@ live forming-candle and appended-bar updates without reload, Coinbase product
 search and URL-synced symbol/timeframe/range switching without reload,
 stale/reconnecting/error states with reconnect backfill, dark/light themes at
 1366×768 and 1920×1080 with no console errors in normal flows, plus
-loading/provider-error/empty/unsupported states); the compact design gate in
+loading/provider-error/empty/unsupported states) and
+`e2e/alpaca-charts.spec.ts` (missing/invalid key Settings gap, Settings UI
+credential save/replace, AAPL/SPY fixture bar equality with precision/venue/
+delay/freshness labels, cross-market search switching without reload, live
+Alpaca forming-candle/new-bar updates, rate-limit 429 + Retry-After, stale/
+recovery, malformed/unauthorized payload protection, unsupported timeframe
+state and no key leakage in network/DOM/logs); the compact design gate in
 `e2e/design-gate.spec.ts` checking login, Settings and the complete Market
 Pulse at 1366×768 and 1920×1080 in dark/light themes for overflow, accessible
 controls/names/labels, theme switching, WCAG contrast tokens and keyboard
 focus indicators; and the warm-cache startpage performance budget
 `e2e/performance.spec.ts` ≤2.5 s) in the `e2e` job. The `compose-smoke` job also
 exercises the authenticated quote REST snapshot, validation, stale error and
-recovery path, the authenticated chart history fixture bars, the authenticated
+recovery path, the authenticated Coinbase and Alpaca chart history/search/
+stream fixture values, rate-limit/unsupported/error states, the authenticated
 macro regime snapshot/score/gaps and the news/release calendar
 snapshot/placeholders/gaps against the same test fixture override. The `build`
 job additionally runs `pnpm bundle-budget` (shell + Market Pulse ≤300 kB gzip
 and lazy Chart route ≤650 kB gzip; v0.2.0 shell measured 95,917 B gzip in CI
 run `51801069392`, v0.1.0 was 79,044 B; the current M2 build measures
-**97,569 B** shell and **514,721 B** Chart route gzip in this worktree) and
+**97,677 B** shell and **515,973 B** Chart route gzip in this worktree) and
 `pnpm license-boundary` (core manifests/lockfile exclude
 `pinets`/`@luxalgo/vela-pinets` and Vela notices/license files ship).
 

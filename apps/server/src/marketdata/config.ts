@@ -9,6 +9,28 @@ export const DEFAULT_ALPACA_BASE_URL = "https://data.alpaca.markets";
 export const DEFAULT_TREASURY_YIELD_BASE_URL = "https://home.treasury.gov";
 export const DEFAULT_FED_H10_BASE_URL = "https://www.federalreserve.gov";
 
+export const ALPACA_FEEDS = ["iex", "sip", "delayed_sip"] as const;
+export type AlpacaFeed = (typeof ALPACA_FEEDS)[number];
+export const DEFAULT_ALPACA_FEED: AlpacaFeed = "iex";
+
+/**
+ * Selects the Alpaca market-data feed. IEX is included with the free tier and
+ * provides real-time IEX trades; SIP requires a paid entitlement; delayed_sip
+ * is the optional 15-minute delayed consolidated feed.
+ */
+export function parseAlpacaFeed(env: MarketDataEnv): AlpacaFeed {
+  const raw = (env.CHARTHEART_ALPACA_FEED ?? "").trim().toLowerCase();
+  if (raw.length === 0) {
+    return DEFAULT_ALPACA_FEED;
+  }
+  if ((ALPACA_FEEDS as readonly string[]).includes(raw)) {
+    return raw as AlpacaFeed;
+  }
+  throw new Error(
+    `CHARTHEART_ALPACA_FEED must be one of ${ALPACA_FEEDS.join(", ")}`,
+  );
+}
+
 export interface MarketDataEndpoints {
   readonly coinbaseBaseUrl: string;
   readonly alpacaBaseUrl: string;

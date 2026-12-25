@@ -22,6 +22,7 @@ import {
 import {
   MARKET_TEST_NOW,
   createMarketFixtureTransport,
+  createTestVaultWithAlpacaCredentials,
   type MarketFixtureTransport,
 } from "./support/market-data-fixtures.js";
 import { createMemoryWatchlistStore } from "./support/watchlist-fixtures.js";
@@ -35,6 +36,8 @@ const MUTATION_HEADERS = {
   "sec-fetch-site": "same-origin",
 };
 const HOUR_MS = 3_600_000;
+const ALPACA_KEY = "synthetic-alpaca-stream-key";
+const ALPACA_SECRET = "synthetic-alpaca-stream-secret";
 
 interface StreamTestHarness {
   readonly app: FastifyInstance;
@@ -59,7 +62,9 @@ afterEach(async () => {
   }
 });
 
-async function createStreamHarness(): Promise<StreamTestHarness> {
+async function createStreamHarness(
+  options: { readonly withAlpacaCredentials?: boolean } = {},
+): Promise<StreamTestHarness> {
   const logs: string[] = [];
   const destination: DestinationStream = {
     write(line: string): void {
@@ -76,9 +81,48 @@ async function createStreamHarness(): Promise<StreamTestHarness> {
     tick: null as { readonly close: string; readonly high: string; readonly volume: number } | null,
     appended: null as { readonly timestampMs: number; readonly close: string } | null,
   };
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
   const wrapped: ProviderTransport = {
     async request(input) {
       const response = await fixture.transport.request(input);
+      if (input.url.includes("/v2/stocks/AAPL/bars")) {
+        if (!isRecord(response.body) || !Array.isArray(response.body.bars)) {
+          return response;
+        }
+        const bars = response.body.bars.map((bar) => ({
+          ...(isRecord(bar) ? bar : {}),
+        }));
+        if (chart.appended !== null) {
+          const last = bars.at(-1);
+          const open = Number(last?.c ?? chart.appended.close);
+          const close = Number(chart.appended.close);
+          bars.push({
+            t: new Date(chart.appended.timestampMs).toISOString(),
+            o: open,
+            h: Math.max(open, close) + 1,
+            l: Math.min(open, close) - 1,
+            c: close,
+            v: 777,
+            n: 10,
+            vw: close,
+          });
+        } else if (chart.tick !== null && bars.length > 0) {
+          const last = bars.at(-1);
+          if (last !== undefined) {
+            const close = Number(chart.tick.close);
+            last.c = close;
+            last.h = Math.max(Number(last.h), Number(chart.tick.high), close);
+            last.l = Math.min(Number(last.l), close);
+            last.v = chart.tick.volume;
+            last.vw = close;
+          }
+        }
+        return {
+          ...response,
+          body: { ...response.body, bars, next_page_token: null },
+        };
+      }
       if (!input.url.includes("/candles")) {
         return response;
       }
@@ -119,18 +163,27 @@ async function createStreamHarness(): Promise<StreamTestHarness> {
     },
   };
   const material = createTestKeyringMaterial(1, [1]);
+  const vault =
+    options.withAlpacaCredentials === true
+      ? createTestVaultWithAlpacaCredentials(ALPACA_KEY, ALPACA_SECRET)
+      : null;
+  const vaultStore =
+    vault === null ? createMemorySecretVaultStore() : vault.vaultStore;
+  const keyringJson = vault === null ? material.json : vault.keyringJson;
   const service = new MarketDataService({
     clock,
     logger,
     transport: wrapped,
-    vaultStore: createMemorySecretVaultStore(),
+    vaultStore,
     vaultKeyFile: "/run/secrets/test_keyring",
-    readKeyFile: keyringReader(material.json),
+    readKeyFile: keyringReader(keyringJson),
   });
   const app = buildServer({
     authStore,
     authConfig: testAuthConfig(),
-    vaultStore: createMemorySecretVaultStore(),
+    vaultStore,
+    vaultKeyFile: "/run/secrets/test_keyring",
+    readKeyFile: keyringReader(keyringJson),
     auditStore,
     clock,
     logger,
@@ -265,7 +318,7 @@ describe("Chart history live SSE stream", () => {
     expect(missing.status).toBe(400);
 
     const unsupported = await fetch(
-      `${harness.baseUrl}/api/market/chart/stream?symbol=SPY&timeframe=1h`,
+      `${harness.baseUrl}/api/market/chart/stream?symbol=NOPE&timeframe=1h`,
       { headers: { cookie: harness.cookie } },
     );
     expect(unsupported.status).toBe(404);
@@ -447,6 +500,182 @@ describe("Chart history live SSE stream", () => {
     } finally {
       controller.abort();
       await reader.close();
+    }
+  });
+
+  it("streams validated Alpaca forming-candle updates and new bars and reports missing credentials explicitly", async () => {
+    const harness = await createStreamHarness({ withAlpacaCredentials: true });
+    const historyResponse = await fetch(
+      `${harness.baseUrl}/api/market/chart/bars?symbol=AAPL&timeframe=1h&range=1M`,
+      { headers: { cookie: harness.cookie } },
+    );
+    expect(historyResponse.status).toBe(200);
+    const history = chartHistoryResponseSchema.parse(
+      await historyResponse.json(),
+    );
+    expect(history).toMatchObject({
+      source: "alpaca",
+      sourceLabel: "Alpaca IEX",
+      venue: "Alpaca",
+      freshness: "live",
+    });
+    expect(history.bars).toHaveLength(720);
+
+    const controller = new AbortController();
+    const streamResponse = await fetch(
+      `${harness.baseUrl}/api/market/chart/stream?symbol=AAPL&timeframe=1h`,
+      { headers: { cookie: harness.cookie }, signal: controller.signal },
+    );
+    expect(streamResponse.status).toBe(200);
+    expect(streamResponse.headers.get("content-type")).toContain(
+      "text/event-stream",
+    );
+    const reader = new SseReader(streamResponse);
+    try {
+      const statusEvent = await reader.next((event) => event.event === "status");
+      expect(parseMessage(statusEvent.data)).toMatchObject({
+        type: "status",
+        symbol: "AAPL",
+        timeframe: "1h",
+        state: "live",
+        freshness: "live",
+        error: null,
+        aggregation: {
+          aggregated: false,
+          sourceTimeframe: "1h",
+          providerGranularitySeconds: 3_600,
+          label: "Alpaca IEX 1h bars",
+        },
+      });
+
+      const barsEvent = await reader.next((event) => event.event === "bars");
+      const firstBars = parseMessage(barsEvent.data);
+      if (firstBars.type !== "bars") {
+        throw new Error("Expected Alpaca bars message");
+      }
+      const firstLatest = firstBars.bars.at(-1);
+      expect(firstLatest).toMatchObject({
+        timestampMs: Date.parse(MARKET_TEST_NOW),
+        close: "228.60",
+        high: "229.10",
+        low: "223.50",
+      });
+      const firstUpdateId = firstBars.updateSnapshotId;
+
+      harness.chart.tick = {
+        close: "231.45",
+        high: "232.00",
+        volume: 555,
+      };
+      const tickEvent = await reader.next(
+        (event) =>
+          event.event === "bars" && event.data.includes("231.45"),
+      );
+      const tickMessage = parseMessage(tickEvent.data);
+      if (tickMessage.type !== "bars") {
+        throw new Error("Expected Alpaca tick bars message");
+      }
+      expect(tickMessage.bars.at(-1)).toMatchObject({
+        timestampMs: Date.parse(MARKET_TEST_NOW),
+        close: "231.45",
+        volume: "555",
+      });
+      expect(tickMessage.updateSnapshotId).not.toBe(firstUpdateId);
+
+      harness.chart.tick = null;
+      harness.chart.appended = {
+        timestampMs: Date.parse(MARKET_TEST_NOW) + HOUR_MS,
+        close: "232.10",
+      };
+      const appendEvent = await reader.next(
+        (event) =>
+          event.event === "bars" && event.data.includes("232.10"),
+      );
+      const appendMessage = parseMessage(appendEvent.data);
+      if (appendMessage.type !== "bars") {
+        throw new Error("Expected Alpaca append bars message");
+      }
+      expect(appendMessage.bars.at(-1)).toMatchObject({
+        timestampMs: Date.parse(MARKET_TEST_NOW) + HOUR_MS,
+        close: "232.10",
+      });
+
+      harness.fixture.setFailure("alpaca", { invalid: true });
+      const staleEvent = await reader.next(
+        (event) =>
+          event.event === "status" && event.data.includes('"stale"'),
+      );
+      expect(parseMessage(staleEvent.data)).toMatchObject({
+        type: "status",
+        symbol: "AAPL",
+        state: "stale",
+        freshness: "stale",
+        error: { code: "invalid_payload", retryable: false },
+        aggregation: { label: "Alpaca IEX 1h bars" },
+      });
+      expect(staleEvent.data).not.toContain("fixture-payload-marker");
+
+      harness.fixture.setFailure("alpaca", null);
+      const recoveredStatus = await reader.next(
+        (event) =>
+          event.event === "status" &&
+          event.data.includes('"live"') &&
+          event.data.includes("error\":null"),
+      );
+      expect(parseMessage(recoveredStatus.data)).toMatchObject({
+        state: "live",
+        freshness: "live",
+        error: null,
+      });
+      const recoveredBars = await reader.next(
+        (event) =>
+          event.event === "bars" && event.data.includes("232.10"),
+      );
+      const recovered = parseMessage(recoveredBars.data);
+      if (recovered.type !== "bars") {
+        throw new Error("Expected recovered Alpaca bars message");
+      }
+      expect(recovered.bars.at(-1)?.timestampMs).toBe(
+        Date.parse(MARKET_TEST_NOW) + HOUR_MS,
+      );
+      expect(harness.logs.join("\n")).not.toContain(ALPACA_KEY);
+      expect(harness.logs.join("\n")).not.toContain(ALPACA_SECRET);
+    } finally {
+      controller.abort();
+      await reader.close();
+    }
+
+    const missingHarness = await createStreamHarness();
+    const missingController = new AbortController();
+    const missingStream = await fetch(
+      `${missingHarness.baseUrl}/api/market/chart/stream?symbol=AAPL&timeframe=1h`,
+      { headers: { cookie: missingHarness.cookie }, signal: missingController.signal },
+    );
+    expect(missingStream.status).toBe(200);
+    const missingReader = new SseReader(missingStream);
+    try {
+      const staleEvent = await missingReader.next(
+        (event) => event.event === "status" && event.data.includes('"stale"'),
+      );
+      const stale = parseMessage(staleEvent.data);
+      expect(stale).toMatchObject({
+        type: "status",
+        symbol: "AAPL",
+        timeframe: "1h",
+        state: "stale",
+        freshness: "stale",
+        error: {
+          code: "missing_credentials",
+          reason: "not_configured",
+          retryable: false,
+        },
+      });
+      if (stale.type === "status" && stale.error !== null) {
+        expect(stale.error.message).toContain("Settings");
+      }
+    } finally {
+      missingController.abort();
+      await missingReader.close();
     }
   });
 });

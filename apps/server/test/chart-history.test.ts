@@ -164,10 +164,19 @@ describe("Chart history route", () => {
       url: "/api/market/chart/bars?symbol=SPY&timeframe=1h",
       headers: { cookie: harness.cookie },
     });
-    expect(equity.statusCode).toBe(404);
-    expect(equity.json()).toMatchObject({
-      error: { code: "unsupported_symbol" },
+    expect(equity.statusCode).toBe(409);
+    const equityBody = equity.json<{ error: { message: string } }>();
+    expect(equityBody).toMatchObject({
+      error: {
+        code: "missing_credentials",
+        reason: "not_configured",
+      },
     });
+    expect(equityBody.error.message).toContain(
+      "Alpaca API key ID and API secret are not configured",
+    );
+    expect(equityBody.error.message).toContain("Settings");
+    expect(equity.body).not.toContain('"bars":[');
 
     const timeframe = await harness.app.inject({
       method: "GET",
@@ -513,6 +522,19 @@ describe("Chart history route", () => {
       fetchedAt: "2026-12-25T10:00:00.000Z",
       truncated: false,
       error: null,
+      providers: [
+        { id: "coinbase", venue: "Coinbase", state: "ready", error: null },
+        {
+          id: "alpaca",
+          venue: "Alpaca",
+          state: "gap",
+          error: {
+            code: "missing_credentials",
+            reason: "not_configured",
+            retryable: false,
+          },
+        },
+      ],
     });
     expect(ltcBody.symbols[0]).toEqual({
       symbol: "LTC-USD",
@@ -523,8 +545,82 @@ describe("Chart history route", () => {
       precision: 2,
       currency: "USD",
       tickSize: "0.01",
+      source: "coinbase",
+      venue: "Coinbase",
+      delayTier: "real-time",
+      supportedTimeframes: ["5m", "15m", "1h", "2h", "4h", "6h", "12h", "1d"],
       tradable: true,
     });
+
+    const equitySearch = await harness.app.inject({
+      method: "GET",
+      url: "/api/market/chart/symbols?query=aapl",
+      headers: { cookie: harness.cookie },
+    });
+    expect(equitySearch.statusCode).toBe(200);
+    const equityBody = chartSymbolSearchResponseSchema.parse(
+      equitySearch.json(),
+    );
+    expect(equityBody).toMatchObject({
+      query: "aapl",
+      source: "alpaca",
+      venue: "Alpaca",
+      error: null,
+      providers: [
+        { id: "coinbase", venue: "Coinbase", state: "ready", error: null },
+        {
+          id: "alpaca",
+          venue: "Alpaca",
+          state: "gap",
+          error: { code: "missing_credentials" },
+        },
+      ],
+    });
+    expect(equityBody.symbols[0]).toMatchObject({
+      symbol: "AAPL",
+      name: "Apple",
+      base: "AAPL",
+      quote: "USD",
+      assetClass: "us_equity",
+      source: "alpaca",
+      venue: "Alpaca",
+      delayTier: "real-time",
+      precision: 2,
+      currency: "USD",
+      tickSize: "0.01",
+      supportedTimeframes: ["5m", "15m", "1h", "1d"],
+    });
+
+    const mixedSearch = await harness.app.inject({
+      method: "GET",
+      url: "/api/market/chart/symbols?query=a&limit=50",
+      headers: { cookie: harness.cookie },
+    });
+    expect(mixedSearch.statusCode).toBe(200);
+    const mixedBody = chartSymbolSearchResponseSchema.parse(mixedSearch.json());
+    expect(mixedBody.source).toBe("mixed");
+    expect(mixedBody.venue).toBe("Multiple venues");
+    expect(
+      mixedBody.symbols.some((entry) => entry.symbol === "AAPL"),
+    ).toBe(true);
+    expect(
+      mixedBody.symbols.some((entry) => entry.source === "coinbase"),
+    ).toBe(true);
+    const emptyMixed = await harness.app.inject({
+      method: "GET",
+      url: "/api/market/chart/symbols?limit=50",
+      headers: { cookie: harness.cookie },
+    });
+    const emptyMixedBody = chartSymbolSearchResponseSchema.parse(
+      emptyMixed.json(),
+    );
+    expect(emptyMixedBody.source).toBe("mixed");
+    expect(
+      emptyMixedBody.symbols.some((entry) => entry.symbol === "AAPL"),
+    ).toBe(true);
+    expect(
+      emptyMixedBody.symbols.some((entry) => entry.symbol === "BTC-USD"),
+    ).toBe(true);
 
     const link = await harness.app.inject({
       method: "GET",
@@ -714,23 +810,33 @@ describe("Chart history route", () => {
     ).toBe(true);
   });
 
-  it("validates Alpaca catalog symbols as unsupported Coinbase chart symbols without provider calls", async () => {
+  it("requires Alpaca credentials in Settings for catalog equities and never calls the provider without them", async () => {
     const harness = await createHarness();
     const spy = await harness.app.inject({
       method: "GET",
       url: "/api/market/chart/bars?symbol=SPY&timeframe=1h&range=1M",
       headers: { cookie: harness.cookie },
     });
-    expect(spy.statusCode).toBe(404);
-    expect(spy.json()).toMatchObject({
-      error: { code: "unsupported_symbol" },
+    expect(spy.statusCode).toBe(409);
+    const spyBody = spy.json<{ error: { message: string } }>();
+    expect(spyBody).toMatchObject({
+      error: {
+        code: "missing_credentials",
+        reason: "not_configured",
+      },
     });
+    expect(spyBody.error.message).toContain("Add them in Settings");
+    expect(spy.body).not.toContain('"bars"');
     expect(harness.fixture.requests).toHaveLength(0);
 
-    const snapshot = await harness.service.resolveChartInstrument("AAPL");
-    expect(snapshot.ok).toBe(false);
-    if (!snapshot.ok) {
-      expect(snapshot.error.reason).toBe("unsupported_symbol");
+    const aapl = await harness.service.resolveChartInstrument("AAPL");
+    expect(aapl.ok).toBe(true);
+    if (aapl.ok) {
+      expect(aapl.instrument).toMatchObject({
+        symbol: "AAPL",
+        source: "alpaca",
+        assetClass: "us_equity",
+      });
     }
   });
 });
