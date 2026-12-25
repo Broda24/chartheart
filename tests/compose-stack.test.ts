@@ -242,6 +242,8 @@ describe("container build and CI smoke guards", () => {
     expect(smokeScript).toContain("Secret Vault is locked");
     expect(smokeScript).toContain("CHARTHEART_VAULT_KEY_FILE");
     expect(smokeScript).toContain("provider.connection.tested");
+    expect(smokeScript).toContain("settingsBaseHeaders");
+    expect(smokeScript).toMatch(/method: "DELETE",\s+headers: settingsBaseHeaders/);
     expect(ciText).not.toContain("pull_request_target");
     expect(ciText).not.toContain("self-hosted");
   });

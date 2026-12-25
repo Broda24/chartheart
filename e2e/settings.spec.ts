@@ -81,7 +81,21 @@ function containerLogs(): string {
 
 async function loginThroughUi(page: Page): Promise<void> {
   await page.goto("/");
-  if (new URL(page.url()).pathname === "/setup") {
+  const setupHeading = page.getByRole("heading", {
+    name: "Create the Admin account",
+  });
+  const loginHeading = page.getByRole("heading", {
+    name: "Sign in to Chartheart",
+  });
+  const workspaceHeading = page.getByRole("heading", {
+    name: "Chartheart workspace",
+  });
+
+  // Wait for the SPA to resolve its initial session request and redirect to
+  // /setup, /login or render the authenticated workspace.
+  await expect(setupHeading.or(loginHeading).or(workspaceHeading)).toBeVisible();
+
+  if (await setupHeading.isVisible()) {
     const token = process.env.E2E_SETUP_TOKEN;
     if (token === undefined || token.length === 0) {
       throw new Error("E2E_SETUP_TOKEN is required to initialize the stack");
@@ -90,10 +104,12 @@ async function loginThroughUi(page: Page): Promise<void> {
     await page.getByLabel("Admin email").fill(ADMIN_EMAIL);
     await page.getByLabel("Password", { exact: true }).fill(ADMIN_PASSWORD);
     await page.getByRole("button", { name: "Create Admin" }).click();
+    await expect(loginHeading).toBeVisible();
     await expect(page).toHaveURL(/\/login$/);
   }
-  if (new URL(page.url()).pathname === "/login") {
-    for (let attempt = 1; attempt <= 2; attempt += 1) {
+
+  if (await loginHeading.isVisible()) {
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
       await page.getByLabel("Email").fill(ADMIN_EMAIL);
       await page.getByLabel("Password").fill(ADMIN_PASSWORD);
       const responsePromise = page.waitForResponse(
@@ -106,7 +122,7 @@ async function loginThroughUi(page: Page): Promise<void> {
       if (response.status() === 200) {
         break;
       }
-      if (response.status() === 429 && attempt === 1) {
+      if (response.status() === 429 && attempt < 3) {
         const retryAfterSeconds = Number(
           response.headers()["retry-after"] ?? "1",
         );
@@ -119,9 +135,7 @@ async function loginThroughUi(page: Page): Promise<void> {
     }
   }
   await expect(page).toHaveURL(/\/$/);
-  await expect(
-    page.getByRole("heading", { name: "Chartheart workspace" }),
-  ).toBeVisible();
+  await expect(workspaceHeading).toBeVisible();
 }
 
 async function openSettings(page: Page): Promise<void> {
@@ -383,6 +397,9 @@ test("Admin saves, stores, tests, replaces and deletes provider credentials with
   );
   await card.getByRole("button", { name: "Replace credentials" }).click();
   expect((await restoreResponsePromise).status()).toBe(200);
+  await expect(
+    page.getByText("OpenAI-compatible credentials replaced."),
+  ).toBeVisible();
   await expect(card.getByText("Configured")).toBeVisible();
 
   const deleteResponsePromise = page.waitForResponse(

@@ -518,10 +518,15 @@ async function main(providerFixture) {
   step("checking Secret Vault provider settings, rotation, locked vault and Audit Log");
   const activeCookie = newLoginCookie;
   const activeCsrf = String(newLoginBody.csrfToken);
-  const settingsHeaders = {
-    ...mutationHeaders,
+  const settingsBaseHeaders = {
+    origin,
+    "sec-fetch-site": "same-origin",
     cookie: activeCookie,
     "x-csrf-token": activeCsrf,
+  };
+  const settingsHeaders = {
+    ...settingsBaseHeaders,
+    "content-type": "application/json",
   };
   const providerKeyOne = ["smoke", "provider", "key", randomUUID()].join("-");
   const providerKeyTwo = ["smoke", "provider", "key", randomUUID()].join("-");
@@ -784,7 +789,7 @@ async function main(providerFixture) {
     `${baseUrl}/api/settings/providers/openai_compatible/credentials`,
     {
       method: "DELETE",
-      headers: settingsHeaders,
+      headers: settingsBaseHeaders,
     },
   );
   for (const [label, response] of [
@@ -828,7 +833,7 @@ async function main(providerFixture) {
     `${baseUrl}/api/settings/providers/openai_compatible/credentials`,
     {
       method: "DELETE",
-      headers: settingsHeaders,
+      headers: settingsBaseHeaders,
     },
   );
   if (deleteResponse.status !== 200) {
