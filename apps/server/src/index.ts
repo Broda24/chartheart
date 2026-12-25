@@ -40,6 +40,7 @@ export type { MarketQuoteFeedOptions } from "./market/feed.js";
 export { MARKET_STREAM_PATH } from "./market/routes.js";
 export { providerAdapterFor } from "./provider/index.js";
 export { assembleMacroRegimeSnapshot } from "./macro/assemble.js";
+export { assembleNewsCalendarSnapshot } from "./macro/news-calendar.js";
 export {
   DEFAULT_MACRO_ENDPOINTS,
   parseMacroConfig,

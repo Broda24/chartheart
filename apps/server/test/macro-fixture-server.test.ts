@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   createLogger,
   macroRegimeSnapshotSchema,
+  newsCalendarSnapshotSchema,
 } from "@chartheart/shared";
 import { parseMacroConfig } from "../src/macro/config.js";
 import { MacroRegimeService } from "../src/macro/service.js";
@@ -126,6 +127,28 @@ describe("deterministic macro fixture server contract", () => {
         (gap) => gap.sourceId === "bls" && gap.code === "optional_key_unconfigured",
       ),
     ).toBe(true);
+
+    const calendar = await service.getNewsCalendar();
+    expect(newsCalendarSnapshotSchema.parse(calendar)).toEqual(calendar);
+    expect(calendar.news.map((item) => item.title)).toEqual([
+      "Federal Reserve issues FOMC statement & projections",
+    ]);
+    expect(calendar.news[0]?.link).toBe(
+      "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261218a.htm",
+    );
+    const releases = Object.fromEntries(
+      calendar.releases.map((release) => [release.id, release]),
+    );
+    expect(releases.treasury_10y?.rawValue).toBe("4.18");
+    expect(releases.fed_h10_broad_dollar?.rawValue).toBe("103.11");
+    expect(releases.bls_cpi?.rawValue).toBe("324.054");
+    expect(releases.bls_cpi?.keyState).toBe("optional_key_missing");
+    expect(releases.bls_unemployment?.rawValue).toBe("4.2");
+    expect(releases.bea_gdp).toMatchObject({
+      status: "gap",
+      rawValue: null,
+      keyState: "key_missing",
+    });
   });
 
   it("supports deterministic fixture failure mode and reset", async () => {

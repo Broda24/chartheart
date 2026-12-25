@@ -6,27 +6,27 @@ auditable AI Quant without order execution. This repository holds the pnpm
 TypeScript monorepo that will deliver the Docker Compose stack milestone by
 milestone.
 
-> **Status:** **v0.1.0 M0 Walking Skeleton released** on 2026-12-25
-> ([GitHub Release v0.1.0](https://github.com/Broda24/chartheart/releases/tag/v0.1.0)):
-> pnpm workspace, React/Vite SPA shell served by Fastify with first-run
-> setup, login and protected workspace routes, `/health` with Postgres status,
-> expand/contract Postgres migrations, a Postgres-backed job queue and worker
-> heartbeat, the three-container Compose stack (`app`, `worker`, `postgres`)
-> with resource caps, hardened single-Admin sessions with a container
-> password-reset CLI and per-IP auth rate limiting, an AES-256-GCM Secret Vault
-> with keyring file Docker secret, provider settings for
-> Coinbase/Alpaca/placeholder AI providers, rotation CLI and an append-only
-> Postgres Audit Log, plus a keyless public Coinbase BTC-USD quote adapter
-> feeding a minimal authenticated Market Pulse home view over a protected REST
-> snapshot and WebSocket stream. The v0.1.0 release is published with image
-> `ghcr.io/broda24/chartheart:0.1.0` (digest
-> `sha256:954c325a54034e8bd7a97bfef147f0e1a7ae358fa6181a298f6e1a95c7f7e5a6`),
-> OCI labels, SPDX-2.3 SBOM and keyless Cosign signature; fresh-runner
-> clean-host verification passed (run `51784929357`). M0 gate evidence,
-> release notes and update runbooks are documented in
-> [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md). Charts and Quant views
-> arrive in later milestones. Live GitHub repository hardening status is
-> recorded in the GitHub hardening runbook.
+> **Status:** **v0.2.0 M1 Market Pulse release candidate** prepared on
+> 2026-12-25 (tag publication, immutable GHCR digest and clean-host release
+> verification are finalized by the orchestrator after the `v0.2.0` tag run;
+> see [`docs/releases/v0.2.0.md`](docs/releases/v0.2.0.md)): deterministic
+> Macro-Regime-Score home, BTC-USD live Coinbase quote, validated six-tile
+> cross-asset snapshot, persisted Postgres Watchlist, Top Movers and an
+> official news & macro-release calendar (`GET /api/news/calendar`) with
+> official Federal Reserve RSS attribution, validated Treasury/Fed H.10/BLS/BEA
+> release details and explicit BLS/BEA key-missing placeholders. Market Pulse
+> works fully without an LLM and is checked in dark/light themes at 1366×768
+> and 1920×1080, with keyboard/focus/contrast gates and a ≤2.5 s warm-cache
+> startpage budget in Playwright E2E. M0 (v0.1.0, 2026-12-25) remains the
+> published foundation: pnpm workspace, React/Vite SPA shell served by Fastify
+> with first-run setup, login and protected workspace routes, `/health` with
+> Postgres status, expand/contract Postgres migrations, Postgres job queue and
+> worker, three-container Compose stack (`app`, `worker`, `postgres`) with
+> resource caps, Argon2id sessions with reset CLI/rate limiting, AES-256-GCM
+> Secret Vault with keyring Docker secret/rotation CLI, provider settings,
+> append-only Audit Log and keyless Coinbase quote feed. Charts and Quant views
+> arrive in later milestones. M0 live release details, digest and runbooks are
+> preserved in [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md).
 
 ## Repository layout
 
@@ -43,7 +43,7 @@ milestone.
 | `compose.yaml` | Three-container core stack (`app`, `worker`, `postgres`) for local builds |
 | `compose.release.yaml` | Clean-host release stack using the published GHCR image (no build) |
 | `scripts/` | Compose smoke check, release checks (metadata, install, bundle budget, license boundary), secret scan and GitHub hardening verifier |
-| `docs/releases/` | Milestone release notes and gate evidence (`v0.1.0.md`) |
+| `docs/releases/` | Milestone release notes and gate evidence (`v0.1.0.md`, `v0.2.0.md`) |
 | `docs/operations/` | Install, update, dependency, hardening and release gate runbooks |
 | `.github/` | CI/release workflows and Dependabot configuration |
 
@@ -119,6 +119,16 @@ digest with keyless Cosign, verifies a fresh-runner install from the published
 digest via [`compose.release.yaml`](compose.release.yaml), and creates the
 GitHub Release with notes, digest link and SBOM asset.
 
+**M1 v0.2.0 preparation (2026-12-25, pending orchestrator tag):** root and all
+workspace manifests plus `deploy/Dockerfile` are bumped to `0.2.0`;
+`compose.release.yaml` defaults to `ghcr.io/broda24/chartheart:0.2.0` with no
+build section; `node scripts/release-meta.mjs --tag v0.2.0` validates the
+metadata and `docs/releases/v0.2.0.md`. The tag-only release workflow will
+publish immutable SemVer/digest tags, OCI labels, SPDX SBOM and keyless Cosign
+signature and run clean-host verification; run IDs, SBOM package count and
+digest remain placeholders in the v0.2.0 notes until the orchestrator pushes
+the tag. No live v0.2.0 release or GHCR digest is claimed here.
+
 **Live v0.1.0 (2026-12-25):** PR #7 (M0 tickets 24–28 plus the CodeQL fix) was
 merged to `main` at `aa5d9fc` and tag `v0.1.0` was created on that commit. The
 tagged release pipeline published
@@ -139,8 +149,10 @@ GitHub-hosted runner with an anonymous pull, release Compose stack
 (`--pull never`), health/auth/vault/Market Pulse/migrations/worker/caps: PASS.
 Future tag releases run the corrected release workflow end-to-end.
 
+- [Release notes v0.2.0 (M1)](docs/releases/v0.2.0.md) — release candidate;
+  tag/digest placeholders pending orchestrator
 - [Release notes v0.1.0 (M0)](docs/releases/v0.1.0.md) and
-  [M0 release gates](docs/operations/release-gates.md)
+  [M0/M1 release gates](docs/operations/release-gates.md)
 - [Clean-host install from GHCR](docs/operations/release-install.md)
 - [Manual read-only verification of a published digest](docs/operations/release-install.md#manual-verification-of-a-published-digest-read-only-workflow)
   — `gh workflow run verify-release.yml -f image_ref=ghcr.io/broda24/chartheart@sha256:<digest>`
@@ -399,6 +411,65 @@ without any LLM or AI provider configured.
   values/score/gaps against the validated API fixture, and browser route
   interception verifies loading/unavailable/error states.
 
+### Official news, macro-release calendar and complete Market Pulse home
+
+The authenticated `GET /api/news/calendar` endpoint (`Cache-Control: no-store`,
+same Admin session and CSRF/Origin protections as the rest of `/api`) returns a
+strict content-addressed **news/release calendar snapshot** (`snapshotId`
+`sha256:…`, `snapshotHash`) assembled deterministically from the same validated
+official macro source outcomes as the regime snapshot:
+
+- **Official news**: validated Federal Reserve RSS items (`fed_rss`) with
+  title, official `https://www.federalreserve.gov` link, `sourceId`,
+  `sourceLabel`, `publishedAt` (nullable if the feed omits it) and `fetchedAt`.
+- **Macro release calendar**: fixed validated entries for US 10-year Treasury
+  yield (`treasury_10y`), Fed H.10 broad dollar index
+  (`fed_h10_broad_dollar`), BLS CPI (`bls_cpi`), BLS unemployment
+  (`bls_unemployment`) and BEA real GDP (`bea_gdp`). Available entries expose
+  raw validated value, unit, series ID, frequency, delay tier, release date,
+  as-of timestamp, fetched timestamp, details/note and freshness; gap entries
+  expose an explicit gap with no value, date or timestamp.
+- **Explicit key-missing placeholders**: BLS keyless v1 operation is labelled
+  `keyState: "optional_key_missing"` with an explicit optional-key placeholder
+  while still showing validated BLS values; BEA without a UserID is labelled
+  `keyState: "key_missing"` with a source placeholder and a `bea_gdp` gap
+  (`missing_credentials`) — never an invented value/date. Source statuses for
+  `fed_rss`, `treasury`, `fed_h10`, `bls` and `bea` expose available/stale/
+  key-missing/unavailable state plus placeholder/error messages and fetch
+  times. Cached validated payloads after provider failure are labelled stale
+  with a `cached_fallback` gap.
+- **Safe links and validation**: links are restricted by an HTTPS official-host
+  allowlist (`www.federalreserve.gov`, `home.treasury.gov`, `www.bls.gov`,
+  `www.bea.gov`) in shared Zod schemas, server assembly and the browser parser;
+  non-official RSS links are rejected and omitted. RSS content is rendered as
+  plain Untrusted Content with source attribution, `target="_blank"` and
+  `rel="noopener noreferrer"`; no HTML is injected.
+- **Complete Market Pulse home** (`MarketPulse.tsx`): responsive desktop grid
+  assembling the `RegimeCard` (regime gauge/inputs/readings/gaps), live
+  BTC-USD quote panel, six snapshot tiles, persisted Watchlist, Top Movers and
+  `NewsCalendar` section. All sections work with zero LLM configured; every
+  section has accessible headings/landmarks, loading/error/empty states that
+  name the missing dependency, keyboard-visible focus rings and WCAG-contrast
+  tokens in dark and light themes. Symbol rows and header actions link cleanly
+  to `/charts?symbol=...`, `/charts` and `/settings`. Dense layout is checked
+  at 1366×768 and 1920×1080; responsive CSS stacks grids below desktop width.
+- **Offline fixtures & E2E**: the test-only `compose.e2e.yaml` macro fixture
+  covers all calendar sources deterministically. `e2e/news-calendar.spec.ts`
+  compares displayed DOM values, sources, timestamps, release details,
+  allowlist links, BLS/BEA key placeholders and gaps against the validated API
+  response; it also checks loading/empty/error states naming dependencies and
+  complete Market Pulse section/chart navigation without an LLM.
+  `compose-smoke.mjs` and `scripts/verify-release-install.mjs` verify the
+  calendar endpoint and auth boundary.
+- **Performance**: `e2e/performance.spec.ts` measures warm-cache Market Pulse
+  interactive readiness (all sections and values ready) against a **2,500 ms**
+  budget on the fixture Compose stack (median of three warm reloads); CI sets
+  `E2E_STARTPAGE_BUDGET_MS=2500`. `pnpm bundle-budget` keeps shell + Market
+  Pulse JS within **300,000 B gzip** (this worktree build measured **95,897 B
+  gzip** / 347,966 B raw, 32% of budget). `e2e/design-gate.spec.ts` adds
+  contrast-token, keyboard-focus/accessibility checks and both-viewport/
+  both-theme coverage of the complete home.
+
 ### Market-data validation, freshness and display foundation
 
 `@chartheart/shared` provides the pure data-quality building blocks used by
@@ -517,20 +588,26 @@ and accessible loading/empty/error states against the deterministic Coinbase
 fixture service; the Macro-Regime-Score regime card values, weights, sources,
 gaps, readings and releases compared against the validated macro API fixture
 and its loading/empty/error states against `scripts/macro-fixture-server.mjs`;
-provider settings save/store/test/replace/delete with
+the official news/release calendar values, sources, timestamps, release
+details, allowlisted links, BLS/BEA key-missing placeholders and gaps compared
+against `/api/news/calendar` plus loading/empty/error states and complete
+Market Pulse navigation; provider settings save/store/test/replace/delete with
 offline fixture, rate-limit retry guidance, optional-key BLS state/gap updates,
 Settings state/capability gaps matching the server API fixture data for the
 full M1 provider registry, locked-vault UI/API denial, secret-absence checks in
-API/DOM/logs and append-only audit rows; and the compact design gate in
-`e2e/design-gate.spec.ts` checking login, Settings and Market Pulse at
-1366×768 and 1920×1080 in dark/light themes for overflow, accessible controls/
-labels and theme switching) in the `e2e` job. The `compose-smoke` job also
+API/DOM/logs and append-only audit rows; the compact design gate in
+`e2e/design-gate.spec.ts` checking login, Settings and the complete Market
+Pulse at 1366×768 and 1920×1080 in dark/light themes for overflow, accessible
+controls/names/labels, theme switching, WCAG contrast tokens and keyboard
+focus indicators; and the warm-cache startpage performance budget
+`e2e/performance.spec.ts` ≤2.5 s) in the `e2e` job. The `compose-smoke` job also
 exercises the authenticated quote REST snapshot, validation, stale error and
-recovery path and the authenticated macro regime snapshot/score/gaps against
-the same test fixture override. The `build` job additionally
-runs `pnpm bundle-budget` (shell + Market Pulse ≤300 kB gzip; measured
-79,044 B gzip for v0.1.0) and `pnpm license-boundary` (core manifests/lockfile
-exclude `pinets`/`@luxalgo/vela-pinets`).
+recovery path, the authenticated macro regime snapshot/score/gaps and the
+news/release calendar snapshot/placeholders/gaps against the same test fixture
+override. The `build` job additionally runs `pnpm bundle-budget` (shell + Market
+Pulse ≤300 kB gzip; measured 95,897 B gzip in the v0.2.0 worktree; v0.1.0 was
+79,044 B) and `pnpm license-boundary` (core manifests/lockfile exclude
+`pinets`/`@luxalgo/vela-pinets`).
 
 The secret scan exits non-zero on detected credentials or forbidden tracked
 paths (for example `.env` or private key files) and never prints the detected
@@ -574,8 +651,9 @@ Runbooks:
 - [Public-release hygiene runbook](docs/operations/public-release-hygiene.md)
   — history audit, private staging verification and the final switch to public
   visibility.
-- [Release notes v0.1.0](docs/releases/v0.1.0.md),
-  [release gates](docs/operations/release-gates.md),
+- [Release notes v0.2.0 (M1)](docs/releases/v0.2.0.md),
+  [release notes v0.1.0 (M0)](docs/releases/v0.1.0.md),
+  [release gates (M0 + M1)](docs/operations/release-gates.md),
   [clean-host install](docs/operations/release-install.md),
   [Arcane click-update and rollback](docs/operations/arcane-updates.md) and
   [dependency update policy](docs/operations/dependency-updates.md).
@@ -597,7 +675,14 @@ contexts. Issues and pull requests stay enabled, but creation is restricted to
 collaborators only. Do not disable the Pull requests feature entirely: it
 blocks merges to protected `main` for the Operator too.
 
-**Live release status:** `v0.1.0` is published at
+**M1 release status:** `v0.2.0` release metadata, notes
+([`docs/releases/v0.2.0.md`](docs/releases/v0.2.0.md)), M1 gate evidence and
+M1 Market Pulse implementation are prepared in the integration worktree. The
+v0.2.0 tag, GHCR publication digest/run IDs, SBOM/signature and GitHub Release
+are finalized by the orchestrator through the tag-only release workflow after
+merge and green CI; no live v0.2.0 publication is claimed yet.
+
+**Live release status (M0):** `v0.1.0` is published at
 [GitHub Release v0.1.0](https://github.com/Broda24/chartheart/releases/tag/v0.1.0)
 (tag on `aa5d9fc`, image digest
 `sha256:954c325a54034e8bd7a97bfef147f0e1a7ae358fa6181a298f6e1a95c7f7e5a6`,

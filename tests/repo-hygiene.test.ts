@@ -89,6 +89,7 @@ describe("repository hygiene", () => {
     expect(readme).toContain("docs/operations/github-hardening.md");
     expect(readme).toContain("docs/operations/public-release-hygiene.md");
     expect(readme).toContain("docs/releases/v0.1.0.md");
+    expect(readme).toContain("docs/releases/v0.2.0.md");
     expect(readme).toContain("docs/operations/release-install.md");
     expect(readme).toContain("docs/operations/arcane-updates.md");
     expect(readme).toContain("docs/operations/dependency-updates.md");

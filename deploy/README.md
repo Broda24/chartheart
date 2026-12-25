@@ -26,6 +26,10 @@ build step. The shared application image is built from
   [`docs/operations/arcane-updates.md`](../docs/operations/arcane-updates.md).
 - Dependency update policy (Dependabot, grouped Vela/Pine stack, green gates):
   [`docs/operations/dependency-updates.md`](../docs/operations/dependency-updates.md).
+- v0.2.0 M1 release notes (release candidate; live publication pending
+  orchestrator) and M0/M1 gates:
+  [`docs/releases/v0.2.0.md`](../docs/releases/v0.2.0.md),
+  [`docs/operations/release-gates.md`](../docs/operations/release-gates.md).
 - v0.1.0 release notes and M0 gates:
   [`docs/releases/v0.1.0.md`](../docs/releases/v0.1.0.md),
   [`docs/operations/release-gates.md`](../docs/operations/release-gates.md).
@@ -34,7 +38,7 @@ build step. The shared application image is built from
 
 | Service | Build / image | Host port | Memory cap | Healthcheck |
 | --- | --- | --- | --- | --- |
-| `app` | `chartheart-core:local` (local build) / `${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.1.0}` in `compose.release.yaml` (server command) | `${CHARTHEART_PORT:-3000}` → `3000` | 768 MB | HTTP `GET /health` |
+| `app` | `chartheart-core:local` (local build) / `${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.2.0}` in `compose.release.yaml` (server command) | `${CHARTHEART_PORT:-3000}` → `3000` | 768 MB | HTTP `GET /health` |
 | `worker` | same image as `app` (worker command) | none | 512 MB | Postgres worker heartbeat via `worker-health` |
 | `postgres` | `postgres:17-alpine` | none | 768 MB | `pg_isready` |
 
@@ -265,6 +269,8 @@ other mutations.
 | `POST` | `/api/market/watchlist` | Add a catalog symbol `{ "symbol": "BTC-USD" }`; audited as `watchlist.symbol.added` |
 | `DELETE` | `/api/market/watchlist/:symbol` | Remove a persisted symbol; audited as `watchlist.symbol.removed` |
 | `GET` | `/api/market/movers` | Crypto majors top-3 (Coinbase candles) and US large caps top-3 (Alpaca BYOK), with explicit gaps/partial coverage for missing inputs |
+| `GET` | `/api/macro/regime` | Deterministic Macro-Regime-Score snapshot with inputs, weights, scores, sources, timestamps, readings, releases and gaps |
+| `GET` | `/api/news/calendar` | Official Federal Reserve RSS news and validated Treasury/Fed H.10/BLS/BEA macro-release calendar with official allowlisted links, timestamps, release details and explicit BLS/BEA key-missing placeholders/gaps |
 
 Watchlist symbols persist in Postgres table `watchlist_symbols` (migrations
 `0008_expand_watchlist`, `0009_contract_watchlist`). Snapshot and watchlist
@@ -276,6 +282,21 @@ Federal Reserve H.10 broad dollar index CSV. Missing keys/sources render
 explicit gaps with no fabricated values; provider failures label cached values
 stale, never live. The SPA exposes `/charts?symbol=...` as an explicit M2 Vela
 chart placeholder reached from watchlist/mover symbol links.
+
+The complete Market Pulse home also renders the official news/release calendar
+from `GET /api/news/calendar` (Admin session required, `Cache-Control:
+no-store`). News items come from the official Federal Reserve RSS feed with
+source attribution, published/fetched timestamps and allowlisted HTTPS links;
+macro release entries cover the validated US 10Y, Fed H.10 broad dollar, BLS
+CPI/unemployment and BEA GDP readings with release dates, as-of/fetched
+timestamps, units, frequency, delay tier and details. BLS without its optional
+key is labelled `optional_key_missing` while keyless v1 values remain visible;
+BEA without a UserID is labelled `key_missing` with an explicit gap/placeholder
+and no invented value or date. Malformed/non-official links and payloads are
+rejected server-side and client-side. The responsive dark/light Market Pulse
+grid is checked at 1366×768 and 1920×1080, including keyboard focus, contrast
+tokens, loading/error/empty states, chart/watchlist links and the ≤2.5 s
+warm-cache startpage budget in Playwright E2E.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -436,6 +457,8 @@ E2E_SESSION_IDLE_TIMEOUT_SECONDS=8 \
 E2E_COMPOSE_PROJECT=chartheart-e2e \
 E2E_VAULT_KEYRING_PATH=secrets/vault_keyring.json \
 E2E_COINBASE_FIXTURE_URL=http://127.0.0.1:18080 \
+E2E_MACRO_FIXTURE_URL=http://127.0.0.1:18081 \
+E2E_STARTPAGE_BUDGET_MS=2500 \
   pnpm test:e2e
 docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e down --volumes --remove-orphans
 ```

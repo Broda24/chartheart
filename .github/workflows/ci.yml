@@ -146,6 +146,7 @@ jobs:
       CHARTHEART_MACRO_FIXTURE_PORT: "18081"
       E2E_COINBASE_FIXTURE_URL: http://127.0.0.1:18080
       E2E_MACRO_FIXTURE_URL: http://127.0.0.1:18081
+      E2E_STARTPAGE_BUDGET_MS: "2500"
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
