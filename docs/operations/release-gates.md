@@ -8,11 +8,13 @@ GitHub Release is created.
 
 ## M1 Market Pulse (v0.2.0) exit gates
 
-**M1 status (2026-12-25, this worktree):** all five gate categories are
-implemented and recorded with local/CI-runnable evidence; tag push `v0.2.0`,
-GHCR publication, clean-host verification run IDs and the GitHub Release are
-the remaining orchestrator steps (see
-[`docs/releases/v0.2.0.md`](../releases/v0.2.0.md)). Historical M0 gates and
+**M1 status (2026-12-25):** all five gate categories pass with integration CI
+run `51801069392` green across all seven jobs (`typecheck`, `lint`, `test`
+against real Postgres, `build`, `secret-scan`, `compose-smoke`, `e2e` incl.
+design/performance gates). Tag `v0.2.0` publishes the immutable image, SPDX
+SBOM and Cosign signature and runs clean-host verification before creating the
+GitHub Release; final live artifacts and run IDs are recorded in
+[`docs/releases/v0.2.0.md`](../releases/v0.2.0.md). Historical M0 gates and
 evidence remain below unchanged.
 
 ### Function
@@ -56,9 +58,9 @@ evidence remain below unchanged.
   navigation without an LLM), and extended `e2e/macro-regime.spec.ts` /
   `e2e/market-snapshot-watchlist.spec.ts`. `compose-smoke.mjs` and
   `verify-release-install.mjs` verify `/api/news/calendar` auth and shape.
-  Worktree command: `pnpm typecheck && pnpm lint && pnpm test` passed.
-  Remaining CI/orchestrator step: Compose-backed `pnpm test:e2e` and tag
-  release verification.
+  CI run `51801069392`: 58 test files / 415 tests passed against real
+  Postgres, compose-smoke PASS, Playwright E2E 19 passed (including news
+  calendar, macro regime, snapshot/watchlist, settings and design gates).
 
 ### Design
 
@@ -77,15 +79,14 @@ evidence remain below unchanged.
   expose `role="status"`/`role="alert"` semantics and name the missing
   dependency (`Chartheart API`, Postgres, Coinbase, Alpaca, official RSS,
   Treasury, Fed H.10, BLS, BEA).
-- [x] Worktree evidence: `apps/web/test/*` view tests and
-  `e2e/design-gate.spec.ts` updated; `pnpm typecheck && pnpm lint && pnpm test`
-  passed. Browser design gate runs in CI `e2e` (`pnpm test:e2e`).
+- [x] Evidence: `apps/web/test/*` view tests passed; Playwright design gate
+  passed in CI `e2e` run `51801069392` in both themes and both viewports.
 
 ### Performance
 
 - [x] Bundle budget: shell + Market Pulse JS gzip ≤300,000 B enforced by
-  `pnpm bundle-budget` (also in `pnpm verify` and CI `build`). Measured in this
-  worktree production build: **95,897 B gzip** (raw 347,966 B, 32% of budget).
+  `pnpm bundle-budget` (also in `pnpm verify` and CI `build`). Measured in CI
+  build run `51801069392`: **95,917 B gzip** (raw 348,075 B, 32% of budget).
 - [x] Startpage budget: warm-cache Market Pulse interactive ≤**2.5 s**
   (**2,500 ms**, `E2E_STARTPAGE_BUDGET_MS=2500` in CI) measured by
   `e2e/performance.spec.ts` on the deterministic fixture Compose stack. The
@@ -93,8 +94,8 @@ evidence remain below unchanged.
   waits until all Market Pulse sections and displayed values are ready
   (quote live, regime partial, snapshot/watchlist/movers/news-calendar ready),
   asserting median ≤ budget and logging/annotating samples.
-  Worktree evidence: bundle budget passed; Compose performance measurement runs
-  in CI `e2e`/orchestrator (Docker host required).
+  Evidence: CI `e2e` run `51801069392` measured warm-cache median **191 ms**
+  (samples 191 ms, 156 ms, 291 ms; budget 2,500 ms).
 - [x] Container caps unchanged and inside the 2 vCPU / 4 GB home-server
   budget: `postgres` 768 MB + `app` 768 MB + `worker` 512 MB = **2,048 MB**;
   asserted by `tests/compose-stack.test.ts`, `tests/release.test.ts`,
@@ -116,9 +117,9 @@ evidence remain below unchanged.
   append-only Audit Log, deterministic secret scan, AGPL license boundary
   (`pinets` and `@luxalgo/vela-pinets` absent from core manifests/lockfile),
   least-privilege tag-only release workflow and public-repo hardening.
-  Worktree evidence: `pnpm verify` (including `bundle-budget`,
-  `license-boundary`, `secret-scan`) and tests passed; no new secrets or local
-  paths committed.
+  Evidence: CI run `51801069392` passed `typecheck`, `lint`, `test` (415
+  tests), `build`, `bundle-budget`, `license-boundary` and `secret-scan` (240
+  tracked files); no new secrets or local paths committed.
 
 ### Operations
 
@@ -129,20 +130,18 @@ evidence remain below unchanged.
   `ghcr.io/broda24/chartheart:0.2.0` with no build section.
 - [x] Release metadata validated by
   `node scripts/release-meta.mjs --tag v0.2.0`; `docs/releases/v0.2.0.md`
-  records M1 highlights, gate table, artifacts/upgrade/rollback notes, known
-  limits and explicit placeholders for live tag workflow run/digest/GitHub
-  Release details (no claim of live publication).
+  records M1 highlights, gate table, artifacts/upgrade/rollback notes and known
+  limits with CI evidence from run `51801069392`.
 - [x] CI/release integration extended: CI `e2e` env sets
   `E2E_STARTPAGE_BUDGET_MS=2500` and runs the new Playwright specs;
   `compose-smoke.mjs` verifies `/api/news/calendar`; release install
   verification checks the authenticated calendar endpoint shape. Existing M0
   release workflow, protected `release` environment, immutable SemVer/digest,
   SPDX SBOM and keyless Cosign pipeline remain unchanged.
-- [ ] Orchestrator follow-up: merge/integrate branch, confirm CI green
-  (`typecheck`, `lint`, `test`, `build`, `secret-scan`, `compose-smoke`,
-  `e2e`), push tag `v0.2.0`, observe release workflow publication/SBOM/Cosign/
-  clean-host verification and replace the placeholders in
-  `docs/releases/v0.2.0.md` with the final run IDs and image digest.
+- [ ] Orchestrator follow-up: merge `integration` into `main` via protected
+  PR with CI/CodeQL green, push tag `v0.2.0`, observe release workflow
+  publication/SBOM/Cosign/clean-host verification and record final run IDs and
+  image digest in `docs/releases/v0.2.0.md`.
 
 ## M0 exit summary (historical)
 
