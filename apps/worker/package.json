@@ -1,0 +1,21 @@
+{
+  "name": "@chartheart/worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Chartheart background worker placeholder",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "@chartheart/shared": "workspace:*"
+  }
+}

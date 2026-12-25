@@ -1,0 +1,22 @@
+{
+  "name": "@chartheart/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Chartheart API server placeholder",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "@chartheart/shared": "workspace:*",
+    "fastify": "^5.12.10"
+  }
+}
