@@ -7,6 +7,7 @@ import {
   passwordValidationError,
   verifyPassword,
   verifySetupToken,
+  trimTrailingSlashes,
   ADMIN_PASSWORD_MAX_LENGTH,
   SESSION_COOKIE_NAME,
   adminEmailSchema,
@@ -300,7 +301,7 @@ function getDummyPasswordHash(): Promise<string> {
 }
 
 function routeKey(request: FastifyRequest): string {
-  const path = (request.url.split("?")[0] ?? "/").replace(/\/+$/, "") || "/";
+  const path = trimTrailingSlashes(request.url.split("?")[0] ?? "/") || "/";
   return `${request.method.toUpperCase()} ${path}`;
 }
 
@@ -308,7 +309,7 @@ export function registerAuth(
   app: FastifyInstance,
   options: AuthServiceOptions,
 ): void {
-  const { store, config } = options;
+  const { config } = options;
 
   app.addHook("onRequest", async (request, reply) => {
     if (request.is404) {
@@ -362,6 +363,18 @@ export function registerAuth(
     return payload;
   });
 
+  app.register((authApp, _pluginOptions, done) => {
+    registerAuthRoutes(authApp, options);
+    done();
+  });
+}
+
+function registerAuthRoutes(
+  app: FastifyInstance,
+  options: AuthServiceOptions,
+): void {
+  const { store, config } = options;
+
   app.get("/api/auth/session", async (request, reply) => {
     const hasAdmin = await store.hasAdmin();
     if (!hasAdmin) {
@@ -387,166 +400,188 @@ export function registerAuth(
     });
   });
 
-  app.post("/api/auth/setup", async (request, reply) => {
-    const hasAdmin = await store.hasAdmin();
-    if (hasAdmin) {
-      return sendError(reply, 409, "setup_closed", "Initial setup is already complete");
-    }
-    if (config.setupToken === undefined) {
-      return sendError(
-        reply,
-        503,
-        "setup_unavailable",
-        "Setup token is not configured. Set CHARTHEART_SETUP_TOKEN or CHARTHEART_SETUP_TOKEN_FILE and restart.",
-      );
-    }
-    if (!isPlainObject(request.body)) {
-      return sendError(reply, 400, "invalid_request", "Request body must be a JSON object");
-    }
-    const setupToken = request.body.setupToken;
-    if (
-      typeof setupToken !== "string" ||
-      setupToken.length === 0 ||
-      setupToken.length > 4_096 ||
-      !verifySetupToken(config.setupToken, setupToken)
-    ) {
-      request.log.info({ service: "app", event: "auth.setup.invalid_token" }, "setup token rejected");
-      return sendError(reply, 403, "invalid_setup_token", "Invalid setup token");
-    }
-
-    const emailResult = adminEmailSchema.safeParse(request.body.email);
-    if (!emailResult.success) {
-      return sendError(reply, 400, "validation_error", "Enter a valid email address");
-    }
-    const password = request.body.password;
-    if (typeof password !== "string" || password.length === 0) {
-      return sendError(reply, 400, "validation_error", "Password is required");
-    }
-    if (password.length > ADMIN_PASSWORD_MAX_LENGTH) {
-      return sendError(
-        reply,
-        400,
-        "validation_error",
-        `Password must be at most ${ADMIN_PASSWORD_MAX_LENGTH} characters`,
-      );
-    }
-    const passwordError = passwordValidationError(password);
-    if (passwordError !== null) {
-      return sendError(reply, 400, "validation_error", passwordError);
-    }
-
-    const now = options.clock().toISOString();
-    const passwordHash = await hashPassword(password);
-    const result = await store.createAdmin({
-      email: emailResult.data,
-      passwordHash,
-      now,
-    });
-    if (result === "already_exists") {
-      return sendError(reply, 409, "setup_closed", "Initial setup is already complete");
-    }
-    request.log.info({ service: "app", event: "auth.setup.completed" }, "initial admin created");
-    return reply.code(201).send({
-      created: true,
-      admin: { email: emailResult.data },
-    });
-  });
-
-  app.post("/api/auth/login", async (request, reply) => {
-    const hasAdmin = await store.hasAdmin();
-    if (!hasAdmin) {
-      return sendError(reply, 409, "setup_required", "Initial setup is required");
-    }
-    const now = options.clock();
-    const nowMs = now.getTime();
-    const nowIso = now.toISOString();
-
-    const throttle = await store.getLoginThrottle(LOGIN_THROTTLE_KEY);
-    if (throttle?.nextAttemptAt != null) {
-      const nextAttemptMs = Date.parse(throttle.nextAttemptAt);
-      if (Number.isFinite(nextAttemptMs) && nowMs < nextAttemptMs) {
-        const retryAfterSeconds = Math.max(1, Math.ceil((nextAttemptMs - nowMs) / 1_000));
-        request.log.info({ service: "app", event: "auth.login.throttled" }, "login throttled");
-        return reply
-          .header("retry-after", String(retryAfterSeconds))
-          .code(429)
-          .send({
-            error: {
-              code: "too_many_attempts",
-              message: "Too many failed login attempts. Try again later.",
-              retryAfterSeconds,
-            },
-          });
+  app.post(
+    "/api/auth/setup",
+    {
+      config: {
+        rateLimit: {
+          max: config.rateLimit.setup.max,
+          timeWindow: config.rateLimit.setup.windowMs,
+        },
+      },
+    },
+    async (request, reply) => {
+      const hasAdmin = await store.hasAdmin();
+      if (hasAdmin) {
+        return sendError(reply, 409, "setup_closed", "Initial setup is already complete");
       }
-    }
+      if (config.setupToken === undefined) {
+        return sendError(
+          reply,
+          503,
+          "setup_unavailable",
+          "Setup token is not configured. Set CHARTHEART_SETUP_TOKEN or CHARTHEART_SETUP_TOKEN_FILE and restart.",
+        );
+      }
+      if (!isPlainObject(request.body)) {
+        return sendError(reply, 400, "invalid_request", "Request body must be a JSON object");
+      }
+      const setupToken = request.body.setupToken;
+      if (
+        typeof setupToken !== "string" ||
+        setupToken.length === 0 ||
+        setupToken.length > 4_096 ||
+        !verifySetupToken(config.setupToken, setupToken)
+      ) {
+        request.log.info({ service: "app", event: "auth.setup.invalid_token" }, "setup token rejected");
+        return sendError(reply, 403, "invalid_setup_token", "Invalid setup token");
+      }
 
-    const parsed = adminLoginRequestSchema.safeParse(request.body);
-    if (!parsed.success) {
-      return sendError(reply, 400, "validation_error", "Email and password are required");
-    }
-    const admin = await store.getAdmin();
-    if (admin === null) {
-      return sendError(reply, 409, "setup_required", "Initial setup is required");
-    }
+      const emailResult = adminEmailSchema.safeParse(request.body.email);
+      if (!emailResult.success) {
+        return sendError(reply, 400, "validation_error", "Enter a valid email address");
+      }
+      const password = request.body.password;
+      if (typeof password !== "string" || password.length === 0) {
+        return sendError(reply, 400, "validation_error", "Password is required");
+      }
+      if (password.length > ADMIN_PASSWORD_MAX_LENGTH) {
+        return sendError(
+          reply,
+          400,
+          "validation_error",
+          `Password must be at most ${ADMIN_PASSWORD_MAX_LENGTH} characters`,
+        );
+      }
+      const passwordError = passwordValidationError(password);
+      if (passwordError !== null) {
+        return sendError(reply, 400, "validation_error", passwordError);
+      }
 
-    const emailMatches = constantTimeEqual(admin.email.toLowerCase(), parsed.data.email);
-    let passwordMatches = false;
-    if (emailMatches) {
-      passwordMatches = await verifyPassword(admin.passwordHash, parsed.data.password);
-    } else {
-      await verifyPassword(await getDummyPasswordHash(), parsed.data.password);
-    }
-
-    if (!emailMatches || !passwordMatches) {
-      await store.recordLoginFailure({
-        key: LOGIN_THROTTLE_KEY,
-        now: nowIso,
-        throttle: config.loginThrottle,
+      const now = options.clock().toISOString();
+      const passwordHash = await hashPassword(password);
+      const result = await store.createAdmin({
+        email: emailResult.data,
+        passwordHash,
+        now,
       });
-      request.log.info({ service: "app", event: "auth.login.failed" }, "login failed");
-      return sendError(reply, 401, "invalid_credentials", "Invalid email or password");
-    }
+      if (result === "already_exists") {
+        return sendError(reply, 409, "setup_closed", "Initial setup is already complete");
+      }
+      request.log.info({ service: "app", event: "auth.setup.completed" }, "initial admin created");
+      return reply.code(201).send({
+        created: true,
+        admin: { email: emailResult.data },
+      });
+    },
+  );
 
-    await store.resetLoginThrottle(LOGIN_THROTTLE_KEY);
+  app.post(
+    "/api/auth/login",
+    {
+      config: {
+        rateLimit: {
+          max: config.rateLimit.login.max,
+          timeWindow: config.rateLimit.login.windowMs,
+        },
+      },
+    },
+    async (request, reply) => {
+      const hasAdmin = await store.hasAdmin();
+      if (!hasAdmin) {
+        return sendError(reply, 409, "setup_required", "Initial setup is required");
+      }
+      const now = options.clock();
+      const nowMs = now.getTime();
+      const nowIso = now.toISOString();
 
-    const existingToken = readSessionToken(request.headers.cookie);
-    if (existingToken !== null) {
-      await store.revokeSessionByTokenHash(hashSessionToken(existingToken), nowIso);
-    }
+      const throttle = await store.getLoginThrottle(LOGIN_THROTTLE_KEY);
+      if (throttle?.nextAttemptAt != null) {
+        const nextAttemptMs = Date.parse(throttle.nextAttemptAt);
+        if (Number.isFinite(nextAttemptMs) && nowMs < nextAttemptMs) {
+          const retryAfterSeconds = Math.max(1, Math.ceil((nextAttemptMs - nowMs) / 1_000));
+          request.log.info({ service: "app", event: "auth.login.throttled" }, "login throttled");
+          return reply
+            .header("retry-after", String(retryAfterSeconds))
+            .code(429)
+            .send({
+              error: {
+                code: "too_many_attempts",
+                message: "Too many failed login attempts. Try again later.",
+                retryAfterSeconds,
+              },
+            });
+        }
+      }
 
-    const sessionToken = generateSessionToken();
-    const csrfToken = generateCsrfToken();
-    const expiresAt = new Date(nowMs + config.sessionAbsoluteTimeoutMs).toISOString();
-    const session = await store.createSession({
-      tokenHash: hashSessionToken(sessionToken),
-      csrfToken,
-      createdAt: nowIso,
-      lastSeenAt: nowIso,
-      expiresAt,
-    });
+      const parsed = adminLoginRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return sendError(reply, 400, "validation_error", "Email and password are required");
+      }
+      const admin = await store.getAdmin();
+      if (admin === null) {
+        return sendError(reply, 409, "setup_required", "Initial setup is required");
+      }
 
-    reply.header(
-      "set-cookie",
-      serializeSessionCookie(
-        sessionToken,
-        Math.floor(config.sessionAbsoluteTimeoutMs / 1_000),
-        isSecureCookie(request, config),
-      ),
-    );
-    request.log.info({ service: "app", event: "auth.login.succeeded" }, "login succeeded");
-    return reply.code(200).send({
-      authenticated: true,
-      setupRequired: false,
-      admin: { email: admin.email },
-      csrfToken,
-      expiresAt: session.expiresAt,
-      idleExpiresAt: computeIdleExpiresAt(
-        nowMs,
-        session.expiresAt,
-        config.sessionIdleTimeoutMs,
-      ),
-    });
-  });
+      const emailMatches = constantTimeEqual(admin.email.toLowerCase(), parsed.data.email);
+      let passwordMatches = false;
+      if (emailMatches) {
+        passwordMatches = await verifyPassword(admin.passwordHash, parsed.data.password);
+      } else {
+        await verifyPassword(await getDummyPasswordHash(), parsed.data.password);
+      }
+
+      if (!emailMatches || !passwordMatches) {
+        await store.recordLoginFailure({
+          key: LOGIN_THROTTLE_KEY,
+          now: nowIso,
+          throttle: config.loginThrottle,
+        });
+        request.log.info({ service: "app", event: "auth.login.failed" }, "login failed");
+        return sendError(reply, 401, "invalid_credentials", "Invalid email or password");
+      }
+
+      await store.resetLoginThrottle(LOGIN_THROTTLE_KEY);
+
+      const existingToken = readSessionToken(request.headers.cookie);
+      if (existingToken !== null) {
+        await store.revokeSessionByTokenHash(hashSessionToken(existingToken), nowIso);
+      }
+
+      const sessionToken = generateSessionToken();
+      const csrfToken = generateCsrfToken();
+      const expiresAt = new Date(nowMs + config.sessionAbsoluteTimeoutMs).toISOString();
+      const session = await store.createSession({
+        tokenHash: hashSessionToken(sessionToken),
+        csrfToken,
+        createdAt: nowIso,
+        lastSeenAt: nowIso,
+        expiresAt,
+      });
+
+      reply.header(
+        "set-cookie",
+        serializeSessionCookie(
+          sessionToken,
+          Math.floor(config.sessionAbsoluteTimeoutMs / 1_000),
+          isSecureCookie(request, config),
+        ),
+      );
+      request.log.info({ service: "app", event: "auth.login.succeeded" }, "login succeeded");
+      return reply.code(200).send({
+        authenticated: true,
+        setupRequired: false,
+        admin: { email: admin.email },
+        csrfToken,
+        expiresAt: session.expiresAt,
+        idleExpiresAt: computeIdleExpiresAt(
+          nowMs,
+          session.expiresAt,
+          config.sessionIdleTimeoutMs,
+        ),
+      });
+    },
+  );
 
   app.get("/api/auth/me", async (request, reply) => {
     const context = getRequestContext(request);

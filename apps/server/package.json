@@ -18,6 +18,7 @@
   "dependencies": {
     "@chartheart/db": "workspace:*",
     "@chartheart/shared": "workspace:*",
+    "@fastify/rate-limit": "^11.3.1",
     "@fastify/static": "^11.0.0",
     "fastify": "^5.12.10",
     "ws": "^8.23.4"

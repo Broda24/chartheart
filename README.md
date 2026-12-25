@@ -140,8 +140,12 @@ public.
 Chartheart has exactly one Admin account and no signup, registration or
 user-management routes. First-run setup requires the configured one-time setup
 token (timing-safe comparison); passwords need at least 12 characters and are
-stored as Argon2id hashes. Login failures are throttled with exponential backoff
-persisted in Postgres; sessions rotate on login, are stored hashed in Postgres,
+stored as Argon2id hashes. `/api/auth/setup` and `/api/auth/login` are
+additionally rate-limited per client IP with `@fastify/rate-limit` (defaults:
+setup 5 requests / 10 minutes, login 30 requests / 5 minutes; configurable via
+`CHARTHEART_SETUP_RATE_LIMIT_*` / `CHARTHEART_LOGIN_RATE_LIMIT_*` env vars;
+429 responses use `rate_limited` plus `Retry-After`). Login failures keep the
+existing exponential backoff persisted in Postgres; sessions rotate on login, are stored hashed in Postgres,
 and enforce a 12-hour idle timeout plus a 7-day absolute expiry. The session
 cookie is `HttpOnly`, `SameSite=Lax`, `Path=/`, and `Secure` when
 `CHARTHEART_PUBLIC_ORIGIN` uses `https://` (or behind a trusted TLS proxy).

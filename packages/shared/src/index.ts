@@ -35,6 +35,7 @@ export {
 export {
   ADMIN_PASSWORD_MAX_LENGTH,
   ADMIN_PASSWORD_MIN_LENGTH,
+  DEFAULT_AUTH_RATE_LIMIT,
   DEFAULT_LOGIN_THROTTLE,
   DEFAULT_SESSION_ABSOLUTE_TIMEOUT_MS,
   DEFAULT_SESSION_IDLE_TIMEOUT_MS,
@@ -65,10 +66,14 @@ export {
   type AdminSetupRequest,
   type AuthLoginResponse,
   type AuthMeResponse,
+  type AuthRateLimitConfig,
+  type AuthRateLimitRule,
   type AuthSessionResponse,
   type AuthSetupResponse,
   type LoginThrottleConfig,
 } from "./auth.js";
+
+export { trimTrailingSlashes } from "./url.js";
 
 export {
   BTC_USD_PRECISION,

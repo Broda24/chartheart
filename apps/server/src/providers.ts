@@ -1,6 +1,7 @@
 import {
   PROVIDER_TEST_REASONS,
   providerTestReasonMessage,
+  trimTrailingSlashes,
   type ProviderId,
   type ProviderTestOutcome,
   type ProviderTestReason,
@@ -71,7 +72,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function joinBaseUrl(baseUrl: string, path: string): string {
-  return `${baseUrl.replace(/\/+$/, "")}${path}`;
+  return `${trimTrailingSlashes(baseUrl)}${path}`;
 }
 
 function failure(

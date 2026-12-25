@@ -109,6 +109,20 @@ describe("Coinbase public quote adapter contract", () => {
     );
   });
 
+  it("trims long trailing-slash base URL runs without regular expressions", async () => {
+    const { fetchImpl, calls } = mockFetch(() => jsonResponse(validPayload));
+    const adapter = createCoinbaseQuoteAdapter({
+      baseUrl: `http://coinbase-fixture:8080${"/".repeat(200_000)}`,
+      fetchImpl,
+    });
+
+    await adapter.fetchQuote("BTC-USD");
+
+    expect(calls[0]?.url).toBe(
+      "http://coinbase-fixture:8080/v2/prices/BTC-USD/spot",
+    );
+  });
+
   it("rejects requests for symbols other than BTC-USD before any network call", async () => {
     const { fetchImpl, calls } = mockFetch(() => jsonResponse(validPayload));
     const adapter = createCoinbaseQuoteAdapter({ fetchImpl });

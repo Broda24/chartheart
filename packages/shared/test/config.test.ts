@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_AUTH_RATE_LIMIT,
   DEFAULT_LOGIN_THROTTLE,
   DEFAULT_SESSION_ABSOLUTE_TIMEOUT_MS,
   DEFAULT_SESSION_IDLE_TIMEOUT_MS,
@@ -16,6 +17,7 @@ const defaultAuth = {
   sessionIdleTimeoutMs: DEFAULT_SESSION_IDLE_TIMEOUT_MS,
   sessionAbsoluteTimeoutMs: DEFAULT_SESSION_ABSOLUTE_TIMEOUT_MS,
   loginThrottle: DEFAULT_LOGIN_THROTTLE,
+  rateLimit: DEFAULT_AUTH_RATE_LIMIT,
 };
 
 const defaultCoinbase = {
@@ -137,6 +139,7 @@ describe("environment config parsing", () => {
       sessionIdleTimeoutMs: 60_000,
       sessionAbsoluteTimeoutMs: 120_000,
       loginThrottle: { baseDelayMs: 3_000, maxDelayMs: 9_000, freeAttempts: 2 },
+      rateLimit: DEFAULT_AUTH_RATE_LIMIT,
     });
 
     expect(() =>
@@ -159,6 +162,38 @@ describe("environment config parsing", () => {
         CHARTHEART_PUBLIC_ORIGIN: "https://*.example.test",
       }),
     ).toThrow();
+  });
+
+  it("parses auth rate limit settings with secure defaults and bounds", () => {
+    const defaults = parseServerConfig({ DATABASE_URL: validDatabaseUrl });
+    expect(defaults.auth.rateLimit).toEqual({
+      setup: { max: 5, windowMs: 600_000 },
+      login: { max: 30, windowMs: 300_000 },
+    });
+
+    const parsed = parseServerConfig({
+      DATABASE_URL: validDatabaseUrl,
+      CHARTHEART_SETUP_RATE_LIMIT_MAX: "2",
+      CHARTHEART_SETUP_RATE_LIMIT_WINDOW_SECONDS: "60",
+      CHARTHEART_LOGIN_RATE_LIMIT_MAX: "10",
+      CHARTHEART_LOGIN_RATE_LIMIT_WINDOW_SECONDS: "120",
+    });
+    expect(parsed.auth.rateLimit).toEqual({
+      setup: { max: 2, windowMs: 60_000 },
+      login: { max: 10, windowMs: 120_000 },
+    });
+
+    for (const env of [
+      { CHARTHEART_SETUP_RATE_LIMIT_MAX: "0" },
+      { CHARTHEART_LOGIN_RATE_LIMIT_MAX: "101000" },
+      { CHARTHEART_SETUP_RATE_LIMIT_WINDOW_SECONDS: "0" },
+      { CHARTHEART_LOGIN_RATE_LIMIT_WINDOW_SECONDS: "86401" },
+      { CHARTHEART_LOGIN_RATE_LIMIT_MAX: "1.5" },
+    ]) {
+      expect(() =>
+        parseServerConfig({ DATABASE_URL: validDatabaseUrl, ...env }),
+      ).toThrow();
+    }
   });
 
   it("parses Coinbase quote feed settings with bounds and safe URLs", () => {
@@ -185,12 +220,21 @@ describe("environment config parsing", () => {
     });
     expect(emptyOverrides.coinbase).toEqual(defaultCoinbase);
 
+    const longTrailingSlashes = parseServerConfig({
+      DATABASE_URL: validDatabaseUrl,
+      CHARTHEART_COINBASE_BASE_URL: `http://coinbase-fixture:8080${"/".repeat(100_000)}`,
+    });
+    expect(longTrailingSlashes.coinbase.baseUrl).toBe(
+      "http://coinbase-fixture:8080",
+    );
+
     for (const baseUrl of [
       "ftp://api.coinbase.com",
       "https://user:pass@api.coinbase.com",
       "https://api.coinbase.com/?x=1",
       "https://api.coinbase.com/#frag",
       "not a url",
+      "not a url////",
     ]) {
       expect(() =>
         parseServerConfig({
