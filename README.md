@@ -664,7 +664,7 @@ validation/display foundation (`packages/shared/src/market-snapshot.ts`,
   `chart-stream.test.ts`, `alpaca-chart.test.ts`,
   `coinbase-fixture-server.test.ts`, `apps/web/test/chart-workspace.test.tsx`,
   `packages/shared/test/chart.test.ts`, `e2e/charts.spec.ts` and
-  `e2e/alpaca-charts.spec.ts` cover auth/validation, Coinbase pagination
+  `e2e/charts-alpaca.spec.ts` cover auth/validation, Coinbase pagination
   beyond 299/300 bars (1M and 3M), Alpaca pagination across pages with
   deduplication/ordering/OHLC/precision corruption rejection, unsupported
   timeframes, feed tiers/labels, deterministic aggregation labels, coverage
@@ -736,7 +736,7 @@ search and URL-synced symbol/timeframe/range switching without reload,
 stale/reconnecting/error states with reconnect backfill, dark/light themes at
 1366×768 and 1920×1080 with no console errors in normal flows, plus
 loading/provider-error/empty/unsupported states) and
-`e2e/alpaca-charts.spec.ts` (missing/invalid key Settings gap, Settings UI
+`e2e/charts-alpaca.spec.ts` (missing/invalid key Settings gap, Settings UI
 credential save/replace, AAPL/SPY fixture bar equality with precision/venue/
 delay/freshness labels, cross-market search switching without reload, live
 Alpaca forming-candle/new-bar updates, rate-limit 429 + Retry-After, stale/

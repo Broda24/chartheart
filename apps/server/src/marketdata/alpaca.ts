@@ -803,6 +803,7 @@ export async function fetchAlpacaChartHistory(
         url,
         method: "GET",
         headers: alpacaHeaders(credentials),
+        maxResponseChars: 2_000_000,
       },
       `${instrument.symbol} chart bars`,
       feed,

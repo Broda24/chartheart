@@ -65,7 +65,7 @@ add-on) are still open for the M2 exit.
   OHLC/precision rejection, tier limits, feed gaps, rate limits, unsupported
   timeframes, stale/recovery, server-side-only credentials and no secret
   leakage; fixture server supports deep Alpaca bars, live tick/append and
-  `alpacaMode` error controls; `e2e/alpaca-charts.spec.ts` verifies missing/
+  `alpacaMode` error controls; `e2e/charts-alpaca.spec.ts` verifies missing/
   invalid key Settings gaps, Settings UI credential save/replace, AAPL/SPY
   fixture values/precision/venue/delay/freshness, cross-market search
   switching without reload, live AAPL updates, rate-limit/stale/recovery,

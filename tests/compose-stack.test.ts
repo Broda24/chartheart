@@ -425,7 +425,7 @@ describe("container build and CI smoke guards", () => {
     ).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "news-calendar.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "charts.spec.ts"))).toBe(true);
-    expect(existsSync(join(repoRoot, "e2e", "alpaca-charts.spec.ts"))).toBe(true);
+    expect(existsSync(join(repoRoot, "e2e", "charts-alpaca.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "performance.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "playwright.config.ts"))).toBe(true);
   });
