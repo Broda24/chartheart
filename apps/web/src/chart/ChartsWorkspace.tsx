@@ -22,6 +22,7 @@ import {
   ChartsLayoutBar,
   type ChartsLayoutBarNotice,
 } from "./ChartsLayoutBar";
+import { PineAddonPanel } from "./PineAddonPanel";
 import type { ChartWorkspacePersistenceNotice } from "./ChartWorkspaceSurface";
 import type { ChartWorkspaceSaveState } from "./ChartWorkspaceToolbar";
 import {
@@ -574,6 +575,13 @@ export default function ChartsWorkspace({
         onSave={handleSaveLayout}
         onLoad={handleLoadLayout}
         onDelete={handleDeleteLayout}
+      />
+
+      <PineAddonPanel
+        symbol={activeCell.selection.symbol}
+        timeframe={activeCell.selection.timeframe}
+        rangePreset={activeCell.selection.rangePreset}
+        theme={theme}
       />
 
       <div

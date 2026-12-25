@@ -4,6 +4,7 @@
 .opencode
 AGENTS.md
 docs/agents
+addons
 node_modules
 **/node_modules
 **/dist

@@ -34,6 +34,13 @@ jobs:
         run: node scripts/release-meta.mjs --tag "$GITHUB_REF_NAME" --github-output
       - name: Run release commit verification gates
         run: pnpm verify
+      - name: Install, typecheck and test optional PineTS add-on
+        run: |
+          set -euo pipefail
+          cd addons/pinets
+          npm ci
+          npm run typecheck
+          npm test
 
   publish-image:
     name: publish-ghcr-image
@@ -46,9 +53,13 @@ jobs:
       packages: write
       id-token: write
     outputs:
+      version: ${{ needs.validate.outputs.version }}
       image: ${{ steps.meta.outputs.image }}
       digest: ${{ steps.build.outputs.digest }}
       ref: ${{ steps.published.outputs.ref }}
+      pinets_image: ${{ steps.pinets-meta.outputs.image }}
+      pinets_digest: ${{ steps.build-pinets.outputs.digest }}
+      pinets_ref: ${{ steps.pinets-published.outputs.ref }}
     steps:
       - uses: actions/checkout@v7
       - name: Compute registry image metadata
@@ -70,6 +81,26 @@ jobs:
               echo "${image}:latest"
             fi
             echo "RELEASE_TAGS"
+          } >> "$GITHUB_OUTPUT"
+      - name: Compute add-on image metadata
+        id: pinets-meta
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          PRE_RELEASE: ${{ needs.validate.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          owner="$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          image="ghcr.io/${owner}/chartheart-pinets"
+          short_sha="${GITHUB_SHA::7}"
+          {
+            echo "image=${image}"
+            echo "tags<<PINETS_RELEASE_TAGS"
+            echo "${image}:${VERSION}"
+            echo "${image}:sha-${short_sha}"
+            if [ "${PRE_RELEASE}" != "true" ]; then
+              echo "${image}:latest"
+            fi
+            echo "PINETS_RELEASE_TAGS"
           } >> "$GITHUB_OUTPUT"
       - name: Log in to GHCR with GITHUB_TOKEN
         uses: docker/login-action@v4
@@ -95,6 +126,22 @@ jobs:
             exit 1
           fi
           echo "Confirmed ${IMAGE}:${VERSION} does not exist yet."
+      - name: Fail if immutable add-on SemVer tag already exists
+        env:
+          PINETS_IMAGE: ${{ steps.pinets-meta.outputs.image }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          if inspect_output="$(docker buildx imagetools inspect "${PINETS_IMAGE}:${VERSION}" 2>&1)"; then
+            echo "::error::Immutable tag ${PINETS_IMAGE}:${VERSION} already exists; refusing to overwrite it."
+            exit 1
+          fi
+          if ! printf '%s\n' "${inspect_output}" | grep -Eiq 'not found|manifest unknown|name unknown|404'; then
+            echo "::error::Could not confirm that ${PINETS_IMAGE}:${VERSION} is unused; failing closed."
+            printf '%s\n' "${inspect_output}" | sed -n '1,20p'
+            exit 1
+          fi
+          echo "Confirmed ${PINETS_IMAGE}:${VERSION} does not exist yet."
       - name: Build and push core image
         id: build
         uses: docker/build-push-action@v7
@@ -129,6 +176,41 @@ jobs:
           docker buildx imagetools inspect "${ref}" >/dev/null
           echo "ref=${ref}" >> "$GITHUB_OUTPUT"
           echo "Published ${ref}."
+      - name: Build and push optional AGPL PineTS add-on image
+        id: build-pinets
+        uses: docker/build-push-action@v7
+        with:
+          context: ./addons/pinets
+          file: addons/pinets/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.pinets-meta.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.validate.outputs.version }}
+            org.opencontainers.image.title=Chartheart PineTS add-on (AGPL-3.0-only)
+            org.opencontainers.image.description=Optional AGPL-3.0-only PineTS preview add-on; separate image and SBOM, disabled by default
+            org.opencontainers.image.licenses=AGPL-3.0-only
+          build-args: |
+            VERSION=${{ needs.validate.outputs.version }}
+            REVISION=${{ github.sha }}
+            SOURCE=${{ github.server_url }}/${{ github.repository }}
+      - name: Verify published add-on digest reference
+        id: pinets-published
+        env:
+          PINETS_IMAGE: ${{ steps.pinets-meta.outputs.image }}
+          DIGEST: ${{ steps.build-pinets.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Published add-on image digest is missing or invalid."
+            exit 1
+          fi
+          ref="${PINETS_IMAGE}@${DIGEST}"
+          docker buildx imagetools inspect "${ref}" >/dev/null
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+          echo "Published ${ref}."
       - name: Generate SPDX SBOM for published image
         uses: anchore/sbom-action@v0
         with:
@@ -138,14 +220,26 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
           github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Validate SBOM output
+      - name: Generate SPDX SBOM for published AGPL add-on image
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ steps.pinets-meta.outputs.image }}@${{ steps.build-pinets.outputs.digest }}
+          format: spdx-json
+          output-file: chartheart-pinets-${{ needs.validate.outputs.version }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Validate SBOM outputs and AGPL boundary
         env:
           VERSION: ${{ needs.validate.outputs.version }}
         run: |
           set -euo pipefail
           sbom="chartheart-${VERSION}.spdx.json"
+          pinets_sbom="chartheart-pinets-${VERSION}.spdx.json"
           test -s "${sbom}"
-          node -e 'const fs = require("node:fs"); const doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); if (typeof doc.spdxVersion !== "string" || !Array.isArray(doc.packages)) { process.exit(1); } console.log(`SBOM validated: spdxVersion=${doc.spdxVersion} packages=${doc.packages.length}`);' "${sbom}"
+          test -s "${pinets_sbom}"
+          node scripts/check-sbom-boundary.mjs --mode core --file "${sbom}"
+          node scripts/check-sbom-boundary.mjs --mode addon --file "${pinets_sbom}"
       - name: Install Cosign
         uses: sigstore/cosign-installer@v3
         with:
@@ -156,6 +250,12 @@ jobs:
         run: |
           set -euo pipefail
           cosign sign --yes "${IMAGE_REF}"
+      - name: Sign published add-on image digest with Cosign keyless
+        env:
+          PINETS_REF: ${{ steps.pinets-published.outputs.ref }}
+        run: |
+          set -euo pipefail
+          cosign sign --yes "${PINETS_REF}"
       - name: Verify Cosign signature
         env:
           IMAGE_REF: ${{ steps.published.outputs.ref }}
@@ -168,11 +268,30 @@ jobs:
             "${IMAGE_REF}" > /tmp/cosign-verify.json
           test -s /tmp/cosign-verify.json
           echo "Cosign signature verified for ${IMAGE_REF}."
-      - name: Upload SBOM release artifact
+      - name: Verify Cosign signature for add-on image
+        env:
+          PINETS_REF: ${{ steps.pinets-published.outputs.ref }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cosign verify \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/tags/${TAG}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "${PINETS_REF}" > /tmp/cosign-verify-pinets.json
+          test -s /tmp/cosign-verify-pinets.json
+          echo "Cosign signature verified for ${PINETS_REF}."
+      - name: Upload core SBOM release artifact
         uses: actions/upload-artifact@v7
         with:
           name: release-sbom
           path: chartheart-${{ needs.validate.outputs.version }}.spdx.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload add-on SBOM release artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-sbom-pinets
+          path: chartheart-pinets-${{ needs.validate.outputs.version }}.spdx.json
           if-no-files-found: error
           retention-days: 7
 
@@ -180,7 +299,7 @@ jobs:
     name: verify-release-install
     needs: publish-image
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     environment: release
     permissions:
       contents: read
@@ -190,6 +309,7 @@ jobs:
       - name: Prepare synthetic release verification environment
         env:
           IMAGE_REF: ${{ needs.publish-image.outputs.ref }}
+          PINETS_IMAGE_REF: ${{ needs.publish-image.outputs.pinets_ref }}
         run: |
           set -euo pipefail
           mkdir -p secrets
@@ -205,6 +325,8 @@ jobs:
             echo "CHARTHEART_IMAGE=${IMAGE_REF}"
             echo "CHARTHEART_PORT=3000"
             echo "CHARTHEART_PUBLIC_ORIGIN=http://127.0.0.1:3000"
+            echo "RELEASE_VERIFY_PINETS_IMAGE=${PINETS_IMAGE_REF}"
+            echo "RELEASE_VERIFY_VERSION=${{ needs.publish-image.outputs.version }}"
             echo "CHARTHEART_SETUP_TOKEN=${setup_token}"
             echo "CHARTHEART_VAULT_KEYRING_FILE=secrets/vault_keyring.json"
             echo "POSTGRES_USER=chartheart_release"
@@ -231,6 +353,21 @@ jobs:
             printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USER}" --password-stdin >/dev/null
             docker pull "${IMAGE_REF}"
           fi
+      - name: Pull published add-on image (anonymous preferred)
+        env:
+          PINETS_IMAGE_REF: ${{ needs.publish-image.outputs.pinets_ref }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          docker logout ghcr.io >/dev/null 2>&1 || true
+          if docker pull "${PINETS_IMAGE_REF}"; then
+            echo "Anonymous GHCR pull of add-on image succeeded; package is public."
+          else
+            echo "::warning::Anonymous GHCR pull of add-on image failed; retrying with GITHUB_TOKEN. Set container package chartheart-pinets visibility to public."
+            printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USER}" --password-stdin >/dev/null
+            docker pull "${PINETS_IMAGE_REF}"
+          fi
       - name: Pull external service images
         run: |
           set -euo pipefail
@@ -242,6 +379,16 @@ jobs:
           docker compose -f compose.release.yaml -p "${RELEASE_VERIFY_PROJECT}" up -d --wait --wait-timeout 180 --pull never
       - name: Verify release stack health, auth, data and caps
         run: node scripts/verify-release-install.mjs
+      - name: Verify published AGPL add-on image (health, caps, license, worker, CSP)
+        env:
+          PINETS_IMAGE_REF: ${{ needs.publish-image.outputs.pinets_ref }}
+          VERSION: ${{ needs.publish-image.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/verify-pinets-image.mjs \
+            --image "${PINETS_IMAGE_REF}" \
+            --expected-version "${VERSION}" \
+            --port 18090
       - name: Tear down release verification stack
         if: always()
         run: docker compose -f compose.release.yaml -p chartheart-release-verify down --volumes --remove-orphans
@@ -265,6 +412,10 @@ jobs:
         with:
           name: release-sbom
           path: release-assets
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-sbom-pinets
+          path: release-assets
       - name: Create published GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -274,10 +425,14 @@ jobs:
           NOTES_FILE: ${{ needs.validate.outputs.notes_file }}
           IMAGE: ${{ needs.publish-image.outputs.image }}
           IMAGE_REF: ${{ needs.publish-image.outputs.ref }}
+          PINETS_IMAGE: ${{ needs.publish-image.outputs.pinets_image }}
+          PINETS_REF: ${{ needs.publish-image.outputs.pinets_ref }}
         run: |
           set -euo pipefail
           sbom="release-assets/chartheart-${VERSION}.spdx.json"
+          pinets_sbom="release-assets/chartheart-pinets-${VERSION}.spdx.json"
           test -s "${sbom}"
+          test -s "${pinets_sbom}"
           if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             echo "::error::GitHub Release ${TAG} already exists; refusing to overwrite a published release."
             exit 1
@@ -290,14 +445,18 @@ jobs:
             echo
             echo "## Release artifacts"
             echo
-            echo "- Image: \`${IMAGE}:${VERSION}\` (immutable SemVer tag)"
-            echo "- Digest: \`${IMAGE_REF}\`"
-            echo "- Package: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/pkgs/container/chartheart"
-            echo "- SBOM asset: \`chartheart-${VERSION}.spdx.json\` (SPDX JSON)"
-            echo "- Signature: keyless Cosign signature on the image digest via GitHub Actions OIDC"
+            echo "- Core image: \`${IMAGE}:${VERSION}\` (immutable SemVer tag)"
+            echo "- Core digest: \`${IMAGE_REF}\`"
+            echo "- Core package: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/pkgs/container/chartheart"
+            echo "- Core SBOM asset: \`chartheart-${VERSION}.spdx.json\` (SPDX JSON, no PineTS)"
+            echo "- Optional AGPL-3.0-only add-on image: \`${PINETS_IMAGE}:${VERSION}\` (separate image, disabled by default)"
+            echo "- Add-on digest: \`${PINETS_REF}\`"
+            echo "- Add-on package: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/pkgs/container/chartheart-pinets"
+            echo "- Add-on SBOM asset: \`chartheart-pinets-${VERSION}.spdx.json\` (SPDX JSON, AGPL-3.0-only)"
+            echo "- Signature: keyless Cosign signatures on both image digests via GitHub Actions OIDC"
             echo "- Release workflow: \`.github/workflows/release.yml\` at tag \`${TAG}\`"
           } >> "${body}"
-          args=(release create "${TAG}" "${sbom}" --repo "${GITHUB_REPOSITORY}" --title "Chartheart v${VERSION}" --notes-file "${body}" --verify-tag)
+          args=(release create "${TAG}" "${sbom}" "${pinets_sbom}" --repo "${GITHUB_REPOSITORY}" --title "Chartheart v${VERSION}" --notes-file "${body}" --verify-tag)
           if [ "${PRE_RELEASE}" = "true" ]; then
             args+=(--prerelease)
           fi

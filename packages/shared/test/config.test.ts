@@ -127,6 +127,32 @@ describe("environment config parsing", () => {
     ).toThrow(/could not be read/);
   });
 
+  it("parses the optional PineTS add-on URL as disabled by default and rejects unsafe URLs", () => {
+    const defaults = parseServerConfig({ DATABASE_URL: validDatabaseUrl });
+    expect(defaults.pinetsAddonUrl).toBeUndefined();
+    expect(defaults).not.toHaveProperty("pinetsAddonUrl");
+
+    const configured = parseServerConfig({
+      DATABASE_URL: validDatabaseUrl,
+      CHARTHEART_PINETS_ADDON_URL: " http://pinets-worker:8090/ ",
+    });
+    expect(configured.pinetsAddonUrl).toBe("http://pinets-worker:8090");
+
+    for (const value of [
+      "ftp://pinets-worker:8090",
+      "http://user:pass@pinets-worker:8090",
+      "http://pinets-worker:8090?x=1",
+      "not-a-url",
+    ]) {
+      expect(() =>
+        parseServerConfig({
+          DATABASE_URL: validDatabaseUrl,
+          CHARTHEART_PINETS_ADDON_URL: value,
+        }),
+      ).toThrow(/CHARTHEART_PINETS_ADDON_URL/);
+    }
+  });
+
   it("loads only the path of the vault keyring secret file, never key material from env", () => {
     const parsed = parseServerConfig({
       DATABASE_URL: validDatabaseUrl,

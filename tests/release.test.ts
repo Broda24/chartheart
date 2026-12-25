@@ -29,6 +29,8 @@ interface ComposeService {
   readonly healthcheck?: unknown;
   readonly mem_limit?: string;
   readonly memswap_limit?: string;
+  readonly cpus?: number;
+  readonly profiles?: readonly string[];
   readonly stop_grace_period?: string;
   readonly depends_on?: Readonly<Record<string, unknown>>;
   readonly restart?: string;
@@ -83,11 +85,11 @@ afterEach(() => {
 });
 
 describe("release version metadata", () => {
-  it("uses version 0.2.0 across root, workspace manifests and Dockerfile with release notes", () => {
+  it("uses version 0.3.0 across root, workspace manifests, add-on and Dockerfiles with release notes", () => {
     const rootPackage = JSON.parse(
       readFileSync(join(repoRoot, "package.json"), "utf8"),
     ) as { version?: string };
-    expect(rootPackage.version).toBe("0.2.0");
+    expect(rootPackage.version).toBe("0.3.0");
 
     for (const manifestPath of [
       "apps/server/package.json",
@@ -97,23 +99,30 @@ describe("release version metadata", () => {
       "packages/shared/package.json",
       "packages/widget-catalog/package.json",
       "services/pinets-worker/package.json",
+      "addons/pinets/package.json",
     ]) {
       const manifest = JSON.parse(
         readFileSync(join(repoRoot, manifestPath), "utf8"),
       ) as { version?: string };
-      expect(manifest.version, manifestPath).toBe("0.2.0");
+      expect(manifest.version, manifestPath).toBe("0.3.0");
     }
 
     const dockerfile = readFileSync(join(repoRoot, "deploy", "Dockerfile"), "utf8");
-    expect(dockerfile).toMatch(/^ARG VERSION=0\.2\.0$/m);
+    expect(dockerfile).toMatch(/^ARG VERSION=0\.3\.0$/m);
+    const addonDockerfile = readFileSync(
+      join(repoRoot, "addons", "pinets", "Dockerfile"),
+      "utf8",
+    );
+    expect(addonDockerfile).toMatch(/^ARG VERSION=0\.3\.0$/m);
+    expect(existsSync(join(repoRoot, "docs", "releases", "v0.3.0.md"))).toBe(true);
     expect(existsSync(join(repoRoot, "docs", "releases", "v0.2.0.md"))).toBe(true);
     expect(existsSync(join(repoRoot, "docs", "releases", "v0.1.0.md"))).toBe(true);
 
-    const valid = runNode("release-meta.mjs", ["--tag", "v0.2.0"]);
+    const valid = runNode("release-meta.mjs", ["--tag", "v0.3.0"]);
     expect(valid.status).toBe(0);
-    expect(valid.stdout).toContain("valid release v0.2.0");
+    expect(valid.stdout).toContain("valid release v0.3.0");
 
-    const mismatched = runNode("release-meta.mjs", ["--tag", "v0.2.1"]);
+    const mismatched = runNode("release-meta.mjs", ["--tag", "v0.3.1"]);
     expect(mismatched.status).not.toBe(0);
     expect(mismatched.stderr).toContain("does not match root package.json version");
   });
@@ -205,7 +214,7 @@ describe("release workflow", () => {
     ]);
   });
 
-  it("publishes immutable tags, OCI labels, SBOM, Cosign signature and verified clean install", () => {
+  it("publishes immutable core and AGPL add-on tags, OCI labels, separate SBOMs, Cosign signatures and verified clean install", () => {
     const publishRuns = runStepRuns(release.jobs["publish-image"]).join("\n");
     expect(releaseText).toContain("platforms: linux/amd64");
     expect(releaseText).toMatch(/uses: docker\/build-push-action@v\d+/);
@@ -216,6 +225,14 @@ describe("release workflow", () => {
     expect(releaseText).toContain("org.opencontainers.image.source");
     expect(releaseText).toContain("org.opencontainers.image.revision");
     expect(releaseText).toContain("org.opencontainers.image.version");
+    expect(releaseText).toContain("org.opencontainers.image.licenses=AGPL-3.0-only");
+    expect(releaseText).toContain("Chartheart PineTS add-on (AGPL-3.0-only)");
+    expect(releaseText).toContain("context: ./addons/pinets");
+    expect(releaseText).toContain("file: addons/pinets/Dockerfile");
+    expect(releaseText).toContain("chartheart-pinets-${{ needs.validate.outputs.version }}.spdx.json");
+    expect(releaseText).toContain("release-sbom-pinets");
+    expect(releaseText).toContain("scripts/check-sbom-boundary.mjs --mode core");
+    expect(releaseText).toContain("scripts/check-sbom-boundary.mjs --mode addon");
     expect(publishRuns).toContain("imagetools inspect");
     expect(publishRuns).toContain("refusing to overwrite");
     expect(releaseText).toMatch(/uses: anchore\/sbom-action@v\d+/);
@@ -224,6 +241,7 @@ describe("release workflow", () => {
     expect(releaseText).toContain("cosign sign --yes");
     expect(releaseText).toContain("cosign verify");
     expect(releaseText).toContain('ghcr.io/${owner}/chartheart');
+    expect(releaseText).toContain('ghcr.io/${owner}/chartheart-pinets');
     expect(releaseText).toContain('echo "${image}:sha-${short_sha}"');
     expect(releaseText).toContain('if [ "${PRE_RELEASE}" != "true" ]; then');
     expect(releaseText).toContain("release create");
@@ -231,18 +249,23 @@ describe("release workflow", () => {
     expect(releaseText).toContain("--notes-file");
     expect(releaseText).toContain('gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}"');
     expect(releaseText).toContain(
-      'release create "${TAG}" "${sbom}" --repo "${GITHUB_REPOSITORY}"',
+      'release create "${TAG}" "${sbom}" "${pinets_sbom}" --repo "${GITHUB_REPOSITORY}"',
     );
     expect(releaseText).toContain("verify-release-install.mjs");
+    expect(releaseText).toContain("verify-pinets-image.mjs");
     expect(releaseText).toContain("compose.release.yaml");
     expect(releaseText).toContain("--pull never");
     expect(releaseText).not.toContain("--build");
+    expect(releaseText).toContain("npm ci");
+    expect(releaseText).toContain("npm test");
 
     const verifyInstallRuns = runStepRuns(release.jobs["verify-install"]).join("\n");
     expect(verifyInstallRuns).toContain("pull postgres");
     expect(verifyInstallRuns.indexOf("pull postgres")).toBeLessThan(
       verifyInstallRuns.indexOf("--pull never"),
     );
+    expect(verifyInstallRuns).toContain("verify-pinets-image.mjs");
+    expect(verifyInstallRuns).toContain('--expected-version "${VERSION}"');
 
     const installCheck = readFileSync(
       join(repoRoot, "scripts", "verify-release-install.mjs"),
@@ -256,6 +279,10 @@ describe("release workflow", () => {
       "/api/settings/providers",
       "/api/market/quote/BTC-USD",
       "/api/market/chart/bars",
+      "/api/market/chart/pinets/status",
+      "/pinets-addon/index.html",
+      "pinets-worker",
+      "core image",
       "chartEquityResponse",
       "Alpaca symbol search metadata",
       "/api/news/calendar",
@@ -356,16 +383,28 @@ describe("release Compose stack", () => {
   const base = parse(baseText) as ComposeDocument;
   const release = parse(releaseText) as ComposeDocument;
 
-  it("overrides app/worker with the published GHCR image and no build section", () => {
+  it("overrides app/worker with the published GHCR image and pins the separate AGPL add-on image with no build sections", () => {
     expect(release.name).toBe("chartheart");
-    expect(Object.keys(release.services).sort()).toEqual(["app", "postgres", "worker"]);
+    expect(Object.keys(release.services).sort()).toEqual([
+      "app",
+      "pinets-worker",
+      "postgres",
+      "worker",
+    ]);
     expect(releaseText).not.toMatch(/^\s*build:\s*/m);
-    const expectedImage = "${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.2.0}";
+    const expectedImage = "${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.3.0}";
+    const expectedPinetsImage =
+      "${CHARTHEART_PINETS_IMAGE:-ghcr.io/broda24/chartheart-pinets:0.3.0}";
     expect(release.services.app?.image).toBe(expectedImage);
     expect(release.services.worker?.image).toBe(expectedImage);
+    expect(release.services["pinets-worker"]?.image).toBe(expectedPinetsImage);
     expect(release.services.postgres?.image).toBe("postgres:17-alpine");
     expect(release.services.app?.build).toBeUndefined();
     expect(release.services.worker?.build).toBeUndefined();
+    expect(release.services["pinets-worker"]?.build).toBeUndefined();
+    expect(release.services["pinets-worker"]?.profiles).toEqual(["pinets"]);
+    expect(base.services["pinets-worker"]?.image).toBe("chartheart-pinets:local");
+    expect(base.services["pinets-worker"]?.profiles).toEqual(["pinets"]);
     expect(releaseText).not.toContain("compose.e2e");
     expect(releaseText).not.toContain("coinbase-fixture");
     expect(releaseText).toContain("https://api.coinbase.com");
@@ -375,10 +414,18 @@ describe("release Compose stack", () => {
     expect(release.services.postgres?.mem_limit).toBe("768m");
     expect(release.services.app?.mem_limit).toBe("768m");
     expect(release.services.worker?.mem_limit).toBe("512m");
+    expect(release.services["pinets-worker"]?.mem_limit).toBe("768m");
     expect(release.services.postgres?.memswap_limit).toBe("768m");
     expect(release.services.app?.memswap_limit).toBe("768m");
     expect(release.services.worker?.memswap_limit).toBe("512m");
-    for (const serviceName of ["postgres", "app", "worker"] as const) {
+    expect(release.services["pinets-worker"]?.memswap_limit).toBe("768m");
+    expect(release.services["pinets-worker"]?.cpus).toBe(1);
+    for (const serviceName of [
+      "postgres",
+      "app",
+      "worker",
+      "pinets-worker",
+    ] as const) {
       const baseService = base.services[serviceName];
       const releaseService = release.services[serviceName];
       expect(releaseService?.mem_limit).toBe(baseService?.mem_limit);
@@ -394,6 +441,8 @@ describe("release Compose stack", () => {
       expect(releaseService?.restart).toBe(baseService?.restart);
       expect(releaseService?.stop_grace_period).toBe(baseService?.stop_grace_period);
     }
+    expect(release.services["pinets-worker"]?.ports).toBeUndefined();
+    expect(release.services["pinets-worker"]?.secrets).toBeUndefined();
     expect(release.volumes).toEqual(base.volumes);
     expect(release.networks).toEqual(base.networks);
     expect(release.secrets).toEqual(base.secrets);
@@ -590,6 +639,15 @@ describe("M0 gate scripts and documentation", () => {
     expect(webPackage.dependencies?.["@luxalgo/vela-pinets"]).toBeUndefined();
     expect(webPackage.dependencies?.pinets).toBeUndefined();
 
+    const addonPackage = JSON.parse(
+      readFileSync(join(repoRoot, "addons", "pinets", "package.json"), "utf8"),
+    ) as { license?: string; dependencies?: Record<string, string> };
+    expect(addonPackage.license).toBe("AGPL-3.0-only");
+    expect(addonPackage.dependencies?.["@luxalgo/vela"]).toBe("0.11.7");
+    expect(addonPackage.dependencies?.["@luxalgo/vela-ui"]).toBe("0.4.7");
+    expect(addonPackage.dependencies?.["@luxalgo/vela-pinets"]).toBe("0.3.8");
+    expect(addonPackage.dependencies?.pinets).toBe("0.13.2");
+
     for (const [path, expected] of [
       ["THIRD-PARTY-NOTICES.md", ["Vela", "LuxAlgo", "ATTRIBUTION REQUIREMENT"]],
       ["licenses/vela/LICENSE", ["Apache License", "Version 2.0"]],
@@ -597,6 +655,20 @@ describe("M0 gate scripts and documentation", () => {
       ["apps/web/public/third-party-notices.txt", ["Vela", "LuxAlgo"]],
       ["apps/web/public/vela-NOTICE.txt", ["LuxAlgo"]],
       ["apps/web/public/vela-LICENSE.txt", ["Apache License"]],
+      ["addons/pinets/LICENSE", ["GNU AFFERO GENERAL PUBLIC LICENSE", "Version 3"]],
+      [
+        "addons/pinets/NOTICE",
+        [
+          "AGPL-3.0-only",
+          "LuxAlgo",
+          "ATTRIBUTION REQUIREMENT",
+          "pinets",
+          "@luxalgo/vela-pinets",
+          "https://github.com/Broda24/chartheart",
+        ],
+      ],
+      ["addons/pinets/VELA-LICENSE", ["Apache License", "Version 2.0"]],
+      ["addons/pinets/VELA-NOTICE", ["LuxAlgo", "ATTRIBUTION REQUIREMENT"]],
     ] as const) {
       expect(existsSync(join(repoRoot, path))).toBe(true);
       const text = readFileSync(join(repoRoot, path), "utf8");
@@ -608,10 +680,21 @@ describe("M0 gate scripts and documentation", () => {
     const dockerfile = readFileSync(join(repoRoot, "deploy", "Dockerfile"), "utf8");
     expect(dockerfile).toContain("COPY THIRD-PARTY-NOTICES.md ./");
     expect(dockerfile).toContain("COPY licenses ./licenses");
+    expect(dockerfile).not.toContain("addons");
+    expect(dockerfile).not.toContain("pinets-worker");
+    expect(dockerfile).not.toContain("@luxalgo/vela-pinets");
+    expect(readFileSync(join(repoRoot, ".dockerignore"), "utf8")).toContain("addons");
+    expect(readFileSync(join(repoRoot, "pnpm-workspace.yaml"), "utf8")).not.toContain(
+      "addons",
+    );
+    expect(existsSync(join(repoRoot, "addons", "pinets", "package-lock.json"))).toBe(
+      true,
+    );
 
     const workspaceSources = [
       "apps/web/src/chart/ChartsWorkspace.tsx",
       "apps/web/src/chart/ChartWorkspaceSurface.tsx",
+      "apps/web/src/chart/PineAddonPanel.tsx",
     ]
       .map((path) => readFileSync(join(repoRoot, path), "utf8"))
       .join("\n");
@@ -621,12 +704,14 @@ describe("M0 gate scripts and documentation", () => {
       "/third-party-notices.txt",
       "setTheme",
       "chartheartVelaTheme",
+      "AGPL-3.0-only",
+      "Load AGPL Pine preview (opt-in)",
     ]) {
       expect(workspaceSources).toContain(marker);
     }
   });
 
-  it("configures grouped Vela/Pine Dependabot updates and documents the policy", () => {
+  it("configures grouped Vela/Pine Dependabot updates for core and add-on lockfiles and documents the policy", () => {
     const dependabotText = readFileSync(
       join(repoRoot, ".github", "dependabot.yml"),
       "utf8",
@@ -637,16 +722,23 @@ describe("M0 gate scripts and documentation", () => {
     const dependabot = parse(dependabotText) as {
       updates?: Array<{
         "package-ecosystem"?: string;
+        directory?: string;
         groups?: Record<string, { patterns?: readonly string[] }>;
       }>;
     };
-    const npmUpdate = dependabot.updates?.find(
+    const npmUpdates = (dependabot.updates ?? []).filter(
       (update) => update["package-ecosystem"] === "npm",
     );
-    expect(npmUpdate?.groups?.["vela-pine"]?.patterns).toEqual([
-      "@luxalgo/*",
-      "pinets",
+    expect(npmUpdates.map((update) => update.directory).sort()).toEqual([
+      "/",
+      "/addons/pinets",
     ]);
+    for (const update of npmUpdates) {
+      expect(update.groups?.["vela-pine"]?.patterns).toEqual([
+        "@luxalgo/*",
+        "pinets",
+      ]);
+    }
     const policy = readFileSync(
       join(repoRoot, "docs", "operations", "dependency-updates.md"),
       "utf8",
@@ -659,6 +751,9 @@ describe("M0 gate scripts and documentation", () => {
       "Red blocks",
       "auto-merge",
       "pnpm-lock.yaml",
+      "package-lock.json",
+      "addons/pinets",
+      "pinets-worker",
       "digest",
     ]) {
       expect(policy.toLowerCase()).toContain(expected.toLowerCase());
@@ -843,5 +938,155 @@ describe("M0 gate scripts and documentation", () => {
     expect(smokeScript).toContain("BEA API UserID is not configured");
     expect(smokeScript).toContain("Alpaca BYOK chart history/search/stream/errors");
     expect(existsSync(join(repoRoot, "e2e", "charts-alpaca.spec.ts"))).toBe(true);
+  });
+
+  it("ships M2 v0.3.0 release notes, gates, add-on boundary checks, SBOM checks and Pine preview E2E", () => {
+    const m2Notes = readFileSync(
+      join(repoRoot, "docs", "releases", "v0.3.0.md"),
+      "utf8",
+    );
+    for (const expected of [
+      "v0.3.0",
+      "M2 Chart Workspace",
+      "PineTS",
+      "AGPL-3.0-only",
+      "pinets-worker",
+      "Function",
+      "Design",
+      "Performance",
+      "Security",
+      "Operations",
+      "orchestrator",
+      "chartheart-pinets",
+      "release-sbom-pinets",
+      "charts-pinets.spec.ts",
+    ]) {
+      expect(m2Notes.toLowerCase()).toContain(expected.toLowerCase());
+    }
+    expect(m2Notes).not.toMatch(/published at .*releases\/tag\/v0\.3\.0/);
+
+    const gates = readFileSync(
+      join(repoRoot, "docs", "operations", "release-gates.md"),
+      "utf8",
+    );
+    for (const expected of [
+      "M2 Chart Workspace",
+      "v0.3.0",
+      "tickets 34–39",
+      "pinets-worker",
+      "AGPL-3.0-only",
+      "PineWorkerEngine",
+      "worker-src 'self'",
+      "charts-pinets.spec.ts",
+      "check-sbom-boundary",
+      "chartheart-pinets",
+      "2.75 GB",
+    ]) {
+      expect(gates.toLowerCase()).toContain(expected.toLowerCase());
+    }
+
+    const pinetsSpec = readFileSync(
+      join(repoRoot, "e2e", "charts-pinets.spec.ts"),
+      "utf8",
+    );
+    for (const expected of [
+      "pinets-addon-optin",
+      "pinets-script-error",
+      "data-strategy-trades",
+      "data-indicator-plots",
+      "worker-src 'self'",
+      "forbiddenRequests",
+      "allow-same-origin",
+      "Chartheart EMA 20",
+      "Chartheart EMA Cross",
+    ]) {
+      expect(pinetsSpec).toContain(expected);
+    }
+
+    expect(
+      existsSync(join(repoRoot, "addons", "pinets", "scripts", "check-addon.mjs")),
+    ).toBe(true);
+    expect(
+      existsSync(join(repoRoot, "scripts", "verify-pinets-image.mjs")),
+    ).toBe(true);
+    expect(
+      existsSync(join(repoRoot, "scripts", "check-sbom-boundary.mjs")),
+    ).toBe(true);
+
+    const sbomCore = makeTempDir("chartheart-sbom-core-");
+    const coreSbom = join(sbomCore, "core.spdx.json");
+    writeFileSync(
+      coreSbom,
+      JSON.stringify({
+        spdxVersion: "SPDX-2.3",
+        packages: [
+          { name: "@luxalgo/vela", versionInfo: "0.11.7" },
+          { name: "fastify", versionInfo: "5.12.10" },
+        ],
+      }),
+      "utf8",
+    );
+    const corePass = runNode("check-sbom-boundary.mjs", [
+      "--mode",
+      "core",
+      "--file",
+      coreSbom,
+    ]);
+    expect(corePass.status).toBe(0);
+    expect(corePass.stdout).toContain("no PineTS packages");
+
+    const contaminatedCore = join(sbomCore, "core-bad.spdx.json");
+    writeFileSync(
+      contaminatedCore,
+      JSON.stringify({
+        spdxVersion: "SPDX-2.3",
+        packages: [{ name: "pinets", versionInfo: "0.13.2" }],
+      }),
+      "utf8",
+    );
+    const coreFail = runNode("check-sbom-boundary.mjs", [
+      "--mode",
+      "core",
+      "--file",
+      contaminatedCore,
+    ]);
+    expect(coreFail.status).not.toBe(0);
+    expect(coreFail.stderr).toContain("forbidden PineTS packages");
+
+    const addonSbom = join(sbomCore, "addon.spdx.json");
+    writeFileSync(
+      addonSbom,
+      JSON.stringify({
+        spdxVersion: "SPDX-2.3",
+        packages: [
+          { name: "pinets", versionInfo: "0.13.2", licenseConcluded: "AGPL-3.0-only" },
+          { name: "@luxalgo/vela-pinets", versionInfo: "0.3.8" },
+        ],
+      }),
+      "utf8",
+    );
+    const addonPass = runNode("check-sbom-boundary.mjs", [
+      "--mode",
+      "addon",
+      "--file",
+      addonSbom,
+    ]);
+    expect(addonPass.status).toBe(0);
+    expect(addonPass.stdout).toContain("AGPL-3.0-only");
+
+    const addonMissing = join(sbomCore, "addon-bad.spdx.json");
+    writeFileSync(
+      addonMissing,
+      JSON.stringify({ spdxVersion: "SPDX-2.3", packages: [{ name: "fastify" }] }),
+      "utf8",
+    );
+    const addonFail = runNode("check-sbom-boundary.mjs", [
+      "--mode",
+      "addon",
+      "--file",
+      addonMissing,
+    ]);
+    expect(addonFail.status).not.toBe(0);
+    expect(addonFail.stderr).toContain("missing the expected PineTS packages");
   });
 });

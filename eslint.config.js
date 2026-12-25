@@ -12,6 +12,7 @@ export default tseslint.config(
       ".scratch/**",
       ".opencode/**",
       "docs/agents/**",
+      "addons/**",
     ],
   },
   {
