@@ -4,11 +4,17 @@ import {
   useState,
   type ReactElement,
 } from "react";
+import {
+  formatDelayTierLabel,
+  formatFreshnessLabel,
+  formatQuotePrice,
+  formatStaleThreshold,
+  formatUtcTimestamp,
+  tabularNumberClassName,
+} from "@chartheart/shared/display";
 import { ApiError, fetchMarketQuote } from "./api";
 import {
   BTC_USD_SYMBOL,
-  formatQuotePrice,
-  formatUtcTimestamp,
   parseMarketServerMessage,
   type MarketQuoteSnapshot,
 } from "./market";
@@ -22,25 +28,6 @@ export type MarketPulsePanelState =
       readonly streamDisconnected: boolean;
       readonly streamProtocolError: string | null;
     };
-
-function delayTierLabel(delayTier: "real-time" | "delayed" | "eod"): string {
-  switch (delayTier) {
-    case "real-time":
-      return "Real-time";
-    case "delayed":
-      return "Delayed";
-    case "eod":
-      return "End of day";
-  }
-}
-
-function formatStaleThreshold(staleAfterMs: number): string {
-  if (staleAfterMs >= 1_000 && staleAfterMs % 1_000 === 0) {
-    const seconds = staleAfterMs / 1_000;
-    return `${seconds} s`;
-  }
-  return `${staleAfterMs} ms`;
-}
 
 function PanelHeader({
   sourceLabel,
@@ -73,7 +60,7 @@ function PanelHeader({
             data-freshness={freshness}
           >
             <span className="dot" aria-hidden="true" />
-            {freshness === "live" ? "Live" : "Stale"}
+            {formatFreshnessLabel(freshness)}
           </span>
         )}
         {delayTier === null ? null : (
@@ -82,7 +69,7 @@ function PanelHeader({
             data-testid="market-pulse-delay"
             data-delay-tier={delayTier}
           >
-            {delayTierLabel(delayTier as "real-time" | "delayed" | "eod")}
+            {formatDelayTierLabel(delayTier as "real-time" | "delayed" | "eod")}
           </span>
         )}
       </div>
@@ -245,8 +232,8 @@ export function MarketPulsePanel({
   const isStale = snapshot.status === "stale" || streamOnlyStale;
   const effectiveStatus = isStale ? "stale" : "live";
   const effectiveFreshness = isStale ? "stale" : "live";
-  const freshnessLabel = isStale ? "Stale" : "Live";
-  const delayLabel = delayTierLabel(quote.delayTier);
+  const freshnessLabel = formatFreshnessLabel(effectiveFreshness);
+  const delayLabel = formatDelayTierLabel(quote.delayTier);
 
   return (
     <section
@@ -271,7 +258,7 @@ export function MarketPulsePanel({
       <div className="market-pulse-body">
         <div className="market-price-row">
           <span
-            className="market-price mono"
+            className={tabularNumberClassName("market-price mono")}
             data-testid="market-pulse-price"
             data-raw-price={quote.price}
           >

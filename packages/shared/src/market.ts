@@ -1,4 +1,10 @@
 import { z } from "zod";
+import {
+  isZeroDecimalString,
+  isValidPositiveDecimalString,
+} from "./decimal.js";
+
+export { isZeroDecimalString, isValidPositiveDecimalString };
 
 export const SUPPORTED_QUOTE_SYMBOLS = ["BTC-USD"] as const;
 export type QuoteSymbol = (typeof SUPPORTED_QUOTE_SYMBOLS)[number];
@@ -57,16 +63,6 @@ export type QuoteErrorReason = (typeof QUOTE_ERROR_REASONS)[number];
 
 export const MARKET_WS_ERROR_CODES = ["invalid_message", "unsupported_symbol"] as const;
 export type MarketWsErrorCode = (typeof MARKET_WS_ERROR_CODES)[number];
-
-const DECIMAL_PATTERN = /^(?:0|[1-9]\d{0,17})(?:\.\d{1,18})?$/;
-
-export function isValidPositiveDecimalString(value: string): boolean {
-  return DECIMAL_PATTERN.test(value) && /[1-9]/.test(value);
-}
-
-export function isZeroDecimalString(value: string): boolean {
-  return /^(?:0+(?:\.0+)?|\.0+)$/.test(value);
-}
 
 export const positiveDecimalStringSchema = z
   .string()

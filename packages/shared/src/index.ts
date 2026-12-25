@@ -121,6 +121,119 @@ export {
 } from "./market.js";
 
 export {
+  addDecimalStrings,
+  compareDecimalStrings,
+  decimalPlaces,
+  isSignedDecimalString,
+  maxDecimalString,
+  minDecimalString,
+  normalizeDecimalString,
+  roundDecimalString,
+} from "./decimal.js";
+
+export {
+  MARKET_TIMEFRAMES,
+  TIMEFRAME_DURATION_MS,
+  alignTimestampToTimeframe,
+  isHigherTimeframeMultiple,
+  isMarketTimeframe,
+  isTimestampAlignedToTimeframe,
+  timeframeDurationMs,
+  type MarketTimeframe,
+} from "./timeframes.js";
+
+export {
+  DEFAULT_INSTRUMENT_SPECS,
+  instrumentSpecFor,
+  type InstrumentSpec,
+} from "./instruments.js";
+
+export {
+  MARKET_DATA_ERROR_CODES,
+  MARKET_DATA_ERROR_REASONS,
+  ProviderDataError,
+  isProviderDataError,
+  type MarketDataErrorCode,
+  type MarketDataErrorReason,
+  type ProviderDataErrorOptions,
+} from "./market-errors.js";
+
+export {
+  DATA_ORIGINS,
+  assertDataProvenanceAllowed,
+  dataProvenanceSchema,
+  resolveDataProvenance,
+  type DataOrigin,
+  type DataPolicyOptions,
+  type DataProvenance,
+  type DataProvenanceInput,
+} from "./market-data-policy.js";
+
+export {
+  canonicalJsonStringify,
+  createSnapshotIdentity,
+} from "./snapshot-hash.js";
+
+export {
+  DATA_FRESHNESS_STATES,
+  DEFAULT_FRESHNESS_POLICY,
+  PROVIDER_FRESHNESS_POLICIES,
+  evaluateFreshness,
+  freshnessPolicyFor,
+  staleAfterMsFor,
+  staleAfterMsForBar,
+  staleAfterMsForQuote,
+  validateQuoteTimestampOrder,
+  type DataFreshnessState,
+  type FreshnessAssessment,
+  type FreshnessEvaluationInput,
+  type ProviderFreshnessPolicy,
+  type QuoteTimestampOrder,
+} from "./freshness.js";
+
+export {
+  MAX_PROVIDER_BARS,
+  aggregateBarSnapshot,
+  findBarGaps,
+  mergeCanonicalBarSnapshots,
+  normalizeProviderBars,
+  normalizeProviderQuote,
+  providerBarSchema,
+  providerBarSeriesPayloadSchema,
+  providerQuotePayloadSchema,
+  providerTimestampSchema,
+  type BarGap,
+  type BarNormalizationOptions,
+  type CanonicalBar,
+  type CanonicalBarRecord,
+  type CanonicalBarSnapshot,
+  type CanonicalQuote,
+  type ProviderBarPayload,
+  type ProviderBarSeriesPayload,
+  type ProviderQuotePayload,
+  type QuoteNormalizationOptions,
+  type ValidatedBarMetadata,
+  type ValidatedInstrumentMetadata,
+} from "./market-validation.js";
+
+export {
+  TABULAR_NUMBERS_CLASS,
+  formatDelayTierLabel,
+  formatFreshnessLabel,
+  formatInstrumentPrice,
+  formatPercentChange,
+  formatPrice,
+  formatPriceForSpec,
+  formatQuantity,
+  formatQuotePrice,
+  formatStaleThreshold,
+  formatTimestampInTimeZone,
+  formatUtcTimestamp,
+  tabularNumberClassName,
+  type DisplayPriceSpec,
+} from "./display.js";
+
+export {
   databaseUrlSchema,
   parseDatabaseUrl,
   parseServerConfig,

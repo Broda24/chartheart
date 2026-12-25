@@ -1,3 +1,5 @@
+export { formatQuotePrice, formatUtcTimestamp } from "@chartheart/shared/display";
+
 export const BTC_USD_SYMBOL = "BTC-USD" as const;
 
 export type QuoteDelayTier = "real-time" | "delayed" | "eod";
@@ -256,56 +258,4 @@ export function parseMarketServerMessage(
   return null;
 }
 
-function addOneToDigits(digits: string): string {
-  const result = digits.split("");
-  let index = result.length - 1;
-  while (index >= 0) {
-    const digit = result[index] ?? "0";
-    if (digit === "9") {
-      result[index] = "0";
-      index -= 1;
-    } else {
-      result[index] = String(Number(digit) + 1);
-      return result.join("");
-    }
-  }
-  return `1${result.join("")}`;
-}
 
-function groupIntegerDigits(integerDigits: string): string {
-  return integerDigits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-}
-
-export function formatQuotePrice(
-  price: string,
-  precision: number,
-  currency: string,
-): string {
-  if (!isPositiveDecimal(price) || !Number.isInteger(precision) || precision < 0 || precision > 18) {
-    return price;
-  }
-  const [intPart = "0", fracPart = ""] = price.split(".");
-  let combined = intPart + fracPart.slice(0, precision).padEnd(precision, "0");
-  const nextDigit = fracPart[precision];
-  if (nextDigit !== undefined && nextDigit >= "5") {
-    combined = addOneToDigits(combined);
-  }
-  const integerLength = combined.length - precision;
-  const integerDigits = (
-    integerLength > 0 ? combined.slice(0, integerLength) : "0"
-  ).replace(/^0+(?=\d)/, "");
-  const fractionDigits =
-    precision > 0 ? combined.slice(combined.length - precision) : "";
-  const formatted =
-    groupIntegerDigits(integerDigits) +
-    (precision > 0 ? `.${fractionDigits}` : "");
-  return currency === "USD" ? `$${formatted}` : `${formatted} ${currency}`;
-}
-
-export function formatUtcTimestamp(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) {
-    return iso;
-  }
-  return `${date.toISOString().replace("T", " ").replace(/\.\d{3}Z$/, "")} UTC`;
-}

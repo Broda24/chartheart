@@ -8,6 +8,7 @@ function src(relativePath: string): string {
 export default defineConfig({
   resolve: {
     alias: {
+      "@chartheart/shared/display": src("./packages/shared/src/display.ts"),
       "@chartheart/shared": src("./packages/shared/src/index.ts"),
       "@chartheart/db": src("./packages/db/src/index.ts"),
       "@chartheart/widget-catalog": src("./packages/widget-catalog/src/index.ts"),

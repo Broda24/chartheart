@@ -20,6 +20,7 @@
     "types": ["node"],
     "paths": {
       "@chartheart/shared": ["./packages/shared/src/index.ts"],
+      "@chartheart/shared/display": ["./packages/shared/src/display.ts"],
       "@chartheart/db": ["./packages/db/src/index.ts"],
       "@chartheart/widget-catalog": ["./packages/widget-catalog/src/index.ts"],
       "@chartheart/server": ["./apps/server/src/index.ts"],

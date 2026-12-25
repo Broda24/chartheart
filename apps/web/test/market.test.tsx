@@ -132,6 +132,7 @@ describe("Market Pulse minimal view", () => {
     expect(html).toContain(`data-as-of="${AS_OF}"`);
     expect(html).toContain('data-source="coinbase"');
     expect(html).toContain("$96,123.45");
+    expect(html).toContain("tabular-nums");
     expect(html).toContain("Coinbase");
     expect(html).toContain("2026-12-25 10:00:00 UTC");
     expect(html).toContain(">Live<");
