@@ -6,13 +6,18 @@ which has no `build:` section and runs the isolated `app`, `worker` and
 `postgres` services with the same caps, ports, secrets, healthchecks and
 environments as the local development stack in `compose.yaml`.
 
-The v0.2.0 M1 release candidate defaults `CHARTHEART_IMAGE` to
-`ghcr.io/broda24/chartheart:0.2.0`; the published digest, SBOM and signature
-are finalized by the orchestrator's tag workflow (see
-[`docs/releases/v0.2.0.md`](../releases/v0.2.0.md)). The v0.1.0 material below
-is preserved as published history; for v0.2.0 pin the digest from the GitHub
-Release once published and verify the new `/api/news/calendar` endpoint after
-login.
+The v0.2.0 M1 release defaults `CHARTHEART_IMAGE` to
+`ghcr.io/broda24/chartheart:0.2.0`. It was published on 2026-12-25 as
+[GitHub Release v0.2.0](https://github.com/Broda24/chartheart/releases/tag/v0.2.0)
+(tag `v0.2.0` on `ebf0301`, PR #15), image digest
+`ghcr.io/broda24/chartheart@sha256:c9b5a377348f51aa3434c66614bd15cfba28185e51afba72f1fcb10450a3576d`,
+SPDX-2.3 SBOM `chartheart-0.2.0.spdx.json` (287 packages) and verified keyless
+Cosign signature; release workflow run `51802854978` passed clean-host
+verification from the published digest (see
+[`docs/releases/v0.2.0.md`](../releases/v0.2.0.md)). Pin the v0.2.0 digest from
+the GitHub Release for reproducible installs and verify the new
+`/api/news/calendar` endpoint after login. The v0.1.0 material below is
+preserved as published history.
 
 ## Release artifact conventions
 
@@ -20,30 +25,39 @@ login.
   derives it from the repository owner).
 - Architecture: `linux/amd64` (documented target for M0; no ARM64 image is
   published yet).
-- Published v0.1.0 release:
+- Published v0.2.0 release (current):
+  [GitHub Release v0.2.0](https://github.com/Broda24/chartheart/releases/tag/v0.2.0)
+  (tag `v0.2.0` on `ebf0301`, PR #15), tags `0.2.0`, `sha-ebf0301` and stable
+  `latest`, digest
+  `ghcr.io/broda24/chartheart@sha256:c9b5a377348f51aa3434c66614bd15cfba28185e51afba72f1fcb10450a3576d`,
+  SPDX-2.3 SBOM `chartheart-0.2.0.spdx.json` (287 packages), keyless Cosign
+  signed/verified in release run `51802854978`.
+- Published v0.1.0 release (historical):
   [GitHub Release v0.1.0](https://github.com/Broda24/chartheart/releases/tag/v0.1.0)
   (tag `v0.1.0` on `aa5d9fc`), tags `0.1.0`, `sha-aa5d9fc` and stable `latest`,
   digest
   `ghcr.io/broda24/chartheart@sha256:954c325a54034e8bd7a97bfef147f0e1a7ae358fa6181a298f6e1a95c7f7e5a6`.
-- Immutable SemVer tag: `0.1.0` (tag `v0.1.0`); `latest` is only a moving
-  pointer for stable SemVer releases; `sha-<short>` identifies the release
-  commit.
+- Immutable SemVer tag: `0.2.0` (tag `v0.2.0`; `0.1.0` historical); `latest`
+  is only a moving pointer for stable SemVer releases; `sha-<short>`
+  identifies the release commit.
 - Canonical reproducible reference is the digest from the GitHub Release:
-  `ghcr.io/broda24/chartheart@sha256:<digest>` (for v0.1.0 use the digest
+  `ghcr.io/broda24/chartheart@sha256:<digest>` (for v0.2.0 use the digest
   above). Pin the digest for production and rollback. Never reuse or move a
   SemVer tag.
 - OCI labels on the image include `org.opencontainers.image.source`,
   `.revision`, `.version`, `.title` and `.description`.
 - Each GitHub Release attaches the SPDX-2.3 SBOM
-  (`chartheart-<version>.spdx.json`; v0.1.0: `chartheart-0.1.0.spdx.json`,
-  287 packages) and documents the digest and keyless Cosign signature (signed
-  and verified in release workflow run `51783063318`). Verify the signature:
+  (`chartheart-<version>.spdx.json`; v0.2.0: `chartheart-0.2.0.spdx.json`,
+  287 packages; v0.1.0: `chartheart-0.1.0.spdx.json`, 287 packages) and
+  documents the digest and keyless Cosign signature (v0.2.0 signed and
+  verified in release workflow run `51802854978`; v0.1.0 in run `51783063318`).
+  Verify the v0.2.0 signature:
 
   ```bash
   cosign verify \
-    --certificate-identity "https://github.com/Broda24/chartheart/.github/workflows/release.yml@refs/tags/v0.1.0" \
+    --certificate-identity "https://github.com/Broda24/chartheart/.github/workflows/release.yml@refs/tags/v0.2.0" \
     --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-    ghcr.io/broda24/chartheart@sha256:954c325a54034e8bd7a97bfef147f0e1a7ae358fa6181a298f6e1a95c7f7e5a6
+    ghcr.io/broda24/chartheart@sha256:c9b5a377348f51aa3434c66614bd15cfba28185e51afba72f1fcb10450a3576d
   ```
 
 ## Requirements
@@ -57,8 +71,9 @@ login.
   (`https://api.coinbase.com`) unless overridden by the operator.
 - Docker secrets/keyring files kept outside git with restricted permissions.
 - The `chartheart` package on GHCR is **public** (confirmed by anonymous
-  fresh-runner pulls in clean-host verification run `51784929357` and release
-  run `51783063318`), so clean hosts can pull without credentials. For private
+  fresh-runner pulls in clean-host verification run `51784929357`, release
+  runs `51783063318` and `51802854978`), so clean hosts can pull without
+  credentials. For private
   mirrors or alternative registries, log the host in with a read-only package
   token. The release workflow still prefers an anonymous pull and falls back
   to `GITHUB_TOKEN` with a warning if verification runs before a package is
@@ -68,7 +83,7 @@ login.
 ## Prepare the host directory
 
 Copy `compose.release.yaml` to the host deployment directory (for example from
-the `v0.1.0` tag or the GitHub Release). Create a local `.env` from the
+the `v0.2.0` tag or the GitHub Release). Create a local `.env` from the
 placeholder template (`.env.example` in the repository; never commit it) and
 adjust placeholders only:
 
@@ -150,6 +165,18 @@ Market Pulse endpoint, migrations, worker heartbeat, queued job execution,
 memory caps, published image reference and secret isolation. The workflow
 pre-pulls the external `postgres:17-alpine` image before starting Compose with
 `--pull never`, alongside the anonymous pull of the exact core image digest.
+
+Live v0.2.0 history: release workflow run `51802854978` passed
+`validate-release`, `publish-ghcr-image`, `verify-release-install` and
+`publish-github-release` (tag `v0.2.0` on `ebf0301`, PR #15, digest
+`sha256:c9b5a377348f51aa3434c66614bd15cfba28185e51afba72f1fcb10450a3576d`,
+tags `:0.2.0`, `:sha-ebf0301`, `:latest`, SPDX-2.3 SBOM
+`chartheart-0.2.0.spdx.json` with 287 packages, keyless Cosign signed and
+verified, anonymous GHCR pull succeeded, and clean-host `--pull never`
+verification passed health/auth/vault/Market Pulse/news calendar/migrations/
+worker/caps before the GitHub Release was published). The database migrations
+`0007_expand_macro_cache`, `0008_expand_watchlist` and
+`0009_contract_watchlist` apply automatically on startup and are idempotent.
 
 Live v0.1.0 history: release workflow run `51783063318` passed
 `validate-release` and `publish-ghcr-image` (digest

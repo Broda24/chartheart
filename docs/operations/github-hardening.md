@@ -4,9 +4,11 @@ Status: applied live on `Broda24/chartheart` (public since 2026-12-25). The
 protected `release` environment exists with custom deployment tag policy `v*`,
 and the read-only verifier passes **18/18** with `--expect-visibility public`
 (17/17 before Ticket 28 added the `release-environment` check). CI and CodeQL
-runs are green, including the CodeQL fixes in PR #7 and the release
-verification fix in PR #13. `v0.1.0` is published from tag `v0.1.0` on
-`aa5d9fc`; see the live activation record below and
+runs are green, including the CodeQL fixes in PR #7, the release verification
+fix in PR #13 and the M1 CodeQL fixes in PR #15. `v0.2.0` (M1 Market Pulse) is
+published from tag `v0.2.0` on `ebf0301`; `v0.1.0` (M0) remains published from
+tag `v0.1.0` on `aa5d9fc`. See the live activation record below and
+[`docs/releases/v0.2.0.md`](../releases/v0.2.0.md) /
 [`docs/releases/v0.1.0.md`](../releases/v0.1.0.md). Re-run the verifier after
 any repository settings change. The checklist below remains the procedure for
 new deployments or re-verification.
@@ -349,3 +351,6 @@ tag policy `v*`.
 - [x] PR #13 merged to `main` at `29212dc` (commit `de04cb4` on `integration`): release workflow pre-pulls `postgres:17-alpine` prior to `--pull never`; read-only manual `.github/workflows/verify-release.yml` added; tests updated.
 - [x] Clean-host verification after the fix: manual read-only workflow run `51784929357` on `main` (`verify-release.yml`) verified the published digest on a fresh GitHub-hosted runner with anonymous pull, release Compose stack (`--pull never`), health, auth, vault, Market Pulse, migrations, worker and caps: **PASS**.
 - [x] GitHub Release `v0.1.0` published by the Operator at https://github.com/Broda24/chartheart/releases/tag/v0.1.0 with release notes, digest link and SBOM asset `chartheart-0.1.0.spdx.json`; future tag releases run the corrected release workflow end-to-end.
+- [x] PR #15 (M1 Market Pulse, tickets 29–33) merged to `main` at `ebf0301` with CI and CodeQL green (including fixes for CodeQL polynomial regex/double-unescape alerts and E2E/compose fixture stability); tag `v0.2.0` created on that commit.
+- [x] Release workflow run `51802854978` (tag `v0.2.0`) passed `validate-release`, `publish-ghcr-image` (digest `sha256:c9b5a377348f51aa3434c66614bd15cfba28185e51afba72f1fcb10450a3576d`, tags `ghcr.io/broda24/chartheart:0.2.0`, `:sha-ebf0301`, `:latest`, SPDX-2.3 SBOM `chartheart-0.2.0.spdx.json` with 287 packages, keyless Cosign signed/verified, anonymous GHCR pull), `verify-release-install` (corrected end-to-end clean-host `--pull never` PASS) and `publish-github-release`; [GitHub Release v0.2.0](https://github.com/Broda24/chartheart/releases/tag/v0.2.0) published with notes, digest link and SBOM asset.
+- [x] Live hardening verifier re-run on 2026-12-25 after v0.2.0: **18 passed, 0 failed, 0 errors** with `--expect-visibility public`.

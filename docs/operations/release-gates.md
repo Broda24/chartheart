@@ -8,14 +8,21 @@ GitHub Release is created.
 
 ## M1 Market Pulse (v0.2.0) exit gates
 
-**M1 status (2026-12-25):** all five gate categories pass with integration CI
-run `51801069392` green across all seven jobs (`typecheck`, `lint`, `test`
-against real Postgres, `build`, `secret-scan`, `compose-smoke`, `e2e` incl.
-design/performance gates). Tag `v0.2.0` publishes the immutable image, SPDX
-SBOM and Cosign signature and runs clean-host verification before creating the
-GitHub Release; final live artifacts and run IDs are recorded in
-[`docs/releases/v0.2.0.md`](../releases/v0.2.0.md). Historical M0 gates and
-evidence remain below unchanged.
+**M1 exit summary (2026-12-25): all five categories are complete and v0.2.0 is
+released.** Integration CI run `51801069392` (final main CI `51802567883` and
+PR #15 checks including CodeQL) passed all seven jobs (`typecheck`, `lint`,
+`test` against real Postgres, `build`, `secret-scan`, `compose-smoke`, `e2e`
+incl. design/performance gates). Tag `v0.2.0` on main commit `ebf0301` (PR #15)
+triggered release workflow run `51802854978`, which passed
+`validate-release`, `publish-ghcr-image`, `verify-release-install` and
+`publish-github-release`: published digest
+`sha256:c9b5a377348f51aa3434c66614bd15cfba28185e51afba72f1fcb10450a3576d`,
+SPDX-2.3 SBOM `chartheart-0.2.0.spdx.json` (287 packages), keyless Cosign
+signed/verified, anonymous GHCR pull and clean-host verification PASS; GitHub
+Release
+[v0.2.0](https://github.com/Broda24/chartheart/releases/tag/v0.2.0) published.
+Details in [`docs/releases/v0.2.0.md`](../releases/v0.2.0.md). Historical M0
+gates and evidence remain below unchanged.
 
 ### Function
 
@@ -138,10 +145,16 @@ evidence remain below unchanged.
   verification checks the authenticated calendar endpoint shape. Existing M0
   release workflow, protected `release` environment, immutable SemVer/digest,
   SPDX SBOM and keyless Cosign pipeline remain unchanged.
-- [ ] Orchestrator follow-up: merge `integration` into `main` via protected
-  PR with CI/CodeQL green, push tag `v0.2.0`, observe release workflow
-  publication/SBOM/Cosign/clean-host verification and record final run IDs and
-  image digest in `docs/releases/v0.2.0.md`.
+- [x] Orchestrator follow-up completed: PR #15 merged `integration` into
+  `main` at `ebf0301` with CI and CodeQL green (including CodeQL polynomial
+  regex and double-unescape fixes); tag `v0.2.0` pushed; release workflow run
+  `51802854978` published immutable image digest
+  `ghcr.io/broda24/chartheart@sha256:c9b5a377348f51aa3434c66614bd15cfba28185e51afba72f1fcb10450a3576d`
+  (tags `0.2.0`, `sha-ebf0301`, `latest`, `linux/amd64`), SPDX-2.3 SBOM
+  `chartheart-0.2.0.spdx.json` (287 packages), keyless Cosign signature and
+  clean-host verification PASS; GitHub Release v0.2.0 published with notes,
+  digest link and SBOM asset; docs/release notes updated with final run
+  IDs/digest. Live hardening verifier remains 18/18 PASS.
 
 ## M0 exit summary (historical)
 
@@ -317,7 +330,7 @@ pnpm verify                    # typecheck, lint, test, build, bundle budget, li
 pnpm test:e2e                  # Playwright E2E + design gate against Compose stack
 node scripts/compose-smoke.mjs # full stack smoke on Docker host (CI compose-smoke)
 node scripts/release-meta.mjs --tag v0.2.0
-node scripts/release-meta.mjs --tag v0.1.0
+node scripts/release-meta.mjs --tag v0.2.0
 node scripts/verify-github-hardening.mjs --repo Broda24/chartheart --expect-visibility public
-gh workflow run verify-release.yml -f image_ref=ghcr.io/broda24/chartheart@sha256:954c325a54034e8bd7a97bfef147f0e1a7ae358fa6181a298f6e1a95c7f7e5a6
+gh workflow run verify-release.yml -f image_ref=ghcr.io/broda24/chartheart@sha256:c9b5a377348f51aa3434c66614bd15cfba28185e51afba72f1fcb10450a3576d
 ```

@@ -6,9 +6,10 @@ auditable AI Quant without order execution. This repository holds the pnpm
 TypeScript monorepo that will deliver the Docker Compose stack milestone by
 milestone.
 
-> **Status:** **v0.2.0 M1 Market Pulse release candidate** prepared on
-> 2026-12-25 (tag publication, immutable GHCR digest and clean-host release
-> verification are finalized by the orchestrator after the `v0.2.0` tag run;
+> **Status:** **v0.2.0 M1 Market Pulse released** on 2026-12-25
+> ([GitHub Release v0.2.0](https://github.com/Broda24/chartheart/releases/tag/v0.2.0),
+> image digest
+> `sha256:c9b5a377348f51aa3434c66614bd15cfba28185e51afba72f1fcb10450a3576d`;
 > see [`docs/releases/v0.2.0.md`](docs/releases/v0.2.0.md)): deterministic
 > Macro-Regime-Score home, BTC-USD live Coinbase quote, validated six-tile
 > cross-asset snapshot, persisted Postgres Watchlist, Top Movers and an
@@ -119,15 +120,23 @@ digest with keyless Cosign, verifies a fresh-runner install from the published
 digest via [`compose.release.yaml`](compose.release.yaml), and creates the
 GitHub Release with notes, digest link and SBOM asset.
 
-**M1 v0.2.0 preparation (2026-12-25, pending orchestrator tag):** root and all
-workspace manifests plus `deploy/Dockerfile` are bumped to `0.2.0`;
-`compose.release.yaml` defaults to `ghcr.io/broda24/chartheart:0.2.0` with no
-build section; `node scripts/release-meta.mjs --tag v0.2.0` validates the
-metadata and `docs/releases/v0.2.0.md`. The tag-only release workflow will
-publish immutable SemVer/digest tags, OCI labels, SPDX SBOM and keyless Cosign
-signature and run clean-host verification; run IDs, SBOM package count and
-digest remain placeholders in the v0.2.0 notes until the orchestrator pushes
-the tag. No live v0.2.0 release or GHCR digest is claimed here.
+**Live v0.2.0 (2026-12-25):** PR #15 merged M1 (`integration`) into `main` at
+`ebf0301` with CI and CodeQL green, and tag `v0.2.0` was created on that
+commit. Release workflow run `51802854978` passed `validate-release`,
+`publish-ghcr-image`, `verify-release-install` and `publish-github-release`:
+it published the
+[GitHub Release v0.2.0](https://github.com/Broda24/chartheart/releases/tag/v0.2.0)
+with image tags `ghcr.io/broda24/chartheart:0.2.0`, `:sha-ebf0301` and
+`:latest`, digest
+`sha256:c9b5a377348f51aa3434c66614bd15cfba28185e51afba72f1fcb10450a3576d`,
+SPDX-2.3 SBOM `chartheart-0.2.0.spdx.json` (287 packages, artifact
+`release-sbom`, attached to the release) and a keyless Cosign signature
+(signed and verified). Clean-host `verify-install` pulled the published digest
+anonymously from public GHCR, ran `compose.release.yaml` with `--pull never`
+and passed health/auth/vault/Market Pulse/news calendar/migrations/worker/caps
+checks (`release-install: PASS`). The v0.2.0 release adds expand/contract
+migrations `0007_expand_macro_cache`, `0008_expand_watchlist` and
+`0009_contract_watchlist`, which apply automatically on startup.
 
 **Live v0.1.0 (2026-12-25):** PR #7 (M0 tickets 24–28 plus the CodeQL fix) was
 merged to `main` at `aa5d9fc` and tag `v0.1.0` was created on that commit. The
@@ -149,8 +158,8 @@ GitHub-hosted runner with an anonymous pull, release Compose stack
 (`--pull never`), health/auth/vault/Market Pulse/migrations/worker/caps: PASS.
 Future tag releases run the corrected release workflow end-to-end.
 
-- [Release notes v0.2.0 (M1)](docs/releases/v0.2.0.md) — release candidate;
-  tag/digest placeholders pending orchestrator
+- [Release notes v0.2.0 (M1)](docs/releases/v0.2.0.md) — published release
+  with run IDs, digest and clean-host verification evidence
 - [Release notes v0.1.0 (M0)](docs/releases/v0.1.0.md) and
   [M0/M1 release gates](docs/operations/release-gates.md)
 - [Clean-host install from GHCR](docs/operations/release-install.md)
@@ -605,8 +614,8 @@ exercises the authenticated quote REST snapshot, validation, stale error and
 recovery path, the authenticated macro regime snapshot/score/gaps and the
 news/release calendar snapshot/placeholders/gaps against the same test fixture
 override. The `build` job additionally runs `pnpm bundle-budget` (shell + Market
-Pulse ≤300 kB gzip; measured 95,897 B gzip in the v0.2.0 worktree; v0.1.0 was
-79,044 B) and `pnpm license-boundary` (core manifests/lockfile exclude
+Pulse ≤300 kB gzip; measured 95,917 B gzip in v0.2.0 CI run `51801069392`;
+v0.1.0 was 79,044 B) and `pnpm license-boundary` (core manifests/lockfile exclude
 `pinets`/`@luxalgo/vela-pinets`).
 
 The secret scan exits non-zero on detected credentials or forbidden tracked
@@ -675,12 +684,16 @@ contexts. Issues and pull requests stay enabled, but creation is restricted to
 collaborators only. Do not disable the Pull requests feature entirely: it
 blocks merges to protected `main` for the Operator too.
 
-**M1 release status:** `v0.2.0` release metadata, notes
-([`docs/releases/v0.2.0.md`](docs/releases/v0.2.0.md)), M1 gate evidence and
-M1 Market Pulse implementation are prepared in the integration worktree. The
-v0.2.0 tag, GHCR publication digest/run IDs, SBOM/signature and GitHub Release
-are finalized by the orchestrator through the tag-only release workflow after
-merge and green CI; no live v0.2.0 publication is claimed yet.
+**Live release status (M1):** `v0.2.0` is published at
+[GitHub Release v0.2.0](https://github.com/Broda24/chartheart/releases/tag/v0.2.0)
+(tag `v0.2.0` on `ebf0301` from PR #15, image digest
+`sha256:c9b5a377348f51aa3434c66614bd15cfba28185e51afba72f1fcb10450a3576d`,
+SPDX-2.3 SBOM asset `chartheart-0.2.0.spdx.json` with 287 packages, keyless
+Cosign signed/verified, anonymous GHCR pull and clean-host verification PASS
+in release run `51802854978`). Release notes and M1 gate evidence are in
+[`docs/releases/v0.2.0.md`](docs/releases/v0.2.0.md) and
+[`docs/operations/release-gates.md`](docs/operations/release-gates.md); all M1
+exit gates are complete. The live hardening verifier remains 18/18 PASS.
 
 **Live release status (M0):** `v0.1.0` is published at
 [GitHub Release v0.1.0](https://github.com/Broda24/chartheart/releases/tag/v0.1.0)

@@ -36,7 +36,8 @@ the previous image tag/digest or a Proxmox snapshot if needed.
   Arcane does not verify Cosign signatures itself; verify the release digest
   with Cosign before accepting an update if you need signature assurance.
 - `compose.release.yaml` pins the image explicitly, for example
-  `CHARTHEART_IMAGE=ghcr.io/broda24/chartheart:0.1.0` or preferably
+  `CHARTHEART_IMAGE=ghcr.io/broda24/chartheart:0.2.0` (or `:0.1.0` for
+  rollback) or preferably
   `CHARTHEART_IMAGE=ghcr.io/broda24/chartheart@sha256:<digest>` in `.env`.
   Arcane tag updates rewrite the Compose image reference or env value; digest
   references are never auto-moved. Do not use `latest` for reproducible hosts.
