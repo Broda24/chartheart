@@ -597,6 +597,12 @@ test("Market snapshot tiles, Watchlist and Top Movers match validated fixtures a
     "/api/market/watchlist",
   );
   expect(initialWatchlist.items).toEqual([]);
+  const baselineWatchlistAdded = Number(
+    psql("SELECT count(*) FROM audit_events WHERE action = 'watchlist.symbol.added'"),
+  );
+  const baselineWatchlistRemoved = Number(
+    psql("SELECT count(*) FROM audit_events WHERE action = 'watchlist.symbol.removed'"),
+  );
 
   await page.getByTestId("watchlist-add-symbol").selectOption("BTC-USD");
   const addBtcResponse = page.waitForResponse(
@@ -758,12 +764,12 @@ test("Market snapshot tiles, Watchlist and Top Movers match validated fixtures a
     Number(
       psql("SELECT count(*) FROM audit_events WHERE action = 'watchlist.symbol.added'"),
     ),
-  ).toBe(2);
+  ).toBe(baselineWatchlistAdded + 2);
   expect(
     Number(
       psql("SELECT count(*) FROM audit_events WHERE action = 'watchlist.symbol.removed'"),
     ),
-  ).toBe(1);
+  ).toBe(baselineWatchlistRemoved + 1);
 
   await page.getByTestId("watchlist-link-BTC-USD").click();
   await expect(page).toHaveURL(/\/charts\?symbol=BTC-USD$/);
