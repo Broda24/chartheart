@@ -233,6 +233,9 @@ async function verifySettingsSurface(page: Page): Promise<void> {
       ).toBeVisible();
       await expect(page.locator('[data-provider="coinbase"]')).toBeVisible();
       await expect(page.locator('[data-provider="alpaca"]')).toBeVisible();
+      await expect(page.locator('[data-provider="treasury"]')).toBeVisible();
+      await expect(page.locator('[data-provider="bls"]')).toBeVisible();
+      await expect(page.locator('[data-provider="deribit"]')).toBeVisible();
       await expect(
         page.locator('[data-provider="openai_compatible"]'),
       ).toBeVisible();
@@ -241,6 +244,9 @@ async function verifySettingsSurface(page: Page): Promise<void> {
       ).toBeVisible();
       await expect(
         page.getByLabel("Alpaca API secret", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByLabel("BLS API key (optional)", { exact: true }),
       ).toBeVisible();
       await expect(
         page.getByLabel("OpenAI-compatible Base URL", { exact: true }),

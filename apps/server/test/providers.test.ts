@@ -95,6 +95,18 @@ describe("provider connection contracts", () => {
         secrets: {},
         baseUrl: null,
       }),
+    ).toMatchObject({
+      request: {
+        url: "https://api.coinbase.com/v2/prices/BTC-USD/spot",
+        method: "GET",
+      },
+    });
+    expect(
+      buildProviderConnectionTestRequest({
+        provider: "ollama",
+        secrets: {},
+        baseUrl: null,
+      }),
     ).toMatchObject({ failure: { outcome: "failed", reason: "missing_credentials" } });
   });
 
@@ -163,8 +175,13 @@ describe("provider connection contracts", () => {
       expect(result.outcome).toBe(scenario.outcome);
       expect(result.reason).toBe(scenario.reason);
       expect(result.message).not.toContain(alpacaKey);
+      if (scenario.reason === "rate_limited") {
+        expect(result.retryable).toBe(true);
+        expect(result.retryGuidance).toContain("rate-limited");
+      }
       if (scenario.response instanceof Error) {
         expect(result.message).not.toContain("synthetic");
+        expect(result.retryGuidance).toContain("network connection");
       }
     }
   });
@@ -227,5 +244,31 @@ describe("provider connection contracts", () => {
         headers: {},
       }),
     ).resolves.toEqual({ status: 200, body: null });
+  });
+
+  it("returns text bodies and Retry-After headers without dropping response metadata", async () => {
+    const fakeFetch: typeof fetch = (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      expect(url).toBe("https://www.federalreserve.gov/feeds/press_all.xml");
+      expect(init?.method).toBe("GET");
+      return Promise.resolve({
+        status: 429,
+        headers: { get: (name: string) => (name.toLowerCase() === "retry-after" ? "9" : null) },
+        text: () => Promise.resolve("<rss><channel><item>fixture</item></channel></rss>"),
+      } as unknown as Response);
+    };
+    const transport = createFetchProviderTransport({ fetchImpl: fakeFetch });
+    await expect(
+      transport.request({
+        url: "https://www.federalreserve.gov/feeds/press_all.xml",
+        method: "GET",
+        headers: {},
+        responseFormat: "text",
+      }),
+    ).resolves.toEqual({
+      status: 429,
+      body: "<rss><channel><item>fixture</item></channel></rss>",
+      headers: { "retry-after": "9" },
+    });
   });
 });

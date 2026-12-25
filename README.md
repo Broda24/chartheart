@@ -211,13 +211,33 @@ run and to `/login` otherwise; `/health` stays public.
   settings show a clear Admin message, provider mutations return HTTP 423
   `vault_locked`, no provider call is made and existing ciphertext is untouched.
 - **Settings UI/API**: `/settings` (protected by the Admin session and same
-  Origin/`Sec-Fetch-Site`/CSRF protections) lists Coinbase (keyless public),
-  Alpaca (API key + secret), and placeholder DeepSeek, OpenAI-compatible and
-  Ollama providers with explicit capability gaps. Responses/UI show only status,
-  metadata (stored field names, key versions, timestamps) and validation
-  results. Use **Save/Replace credentials**, **Test connection** (deterministic
-  provider-contract fixtures in CI; no live external network) and **Delete
-  credentials**.
+  Origin/`Sec-Fetch-Site`/CSRF protections) lists the M1 provider registry:
+  keyless public Coinbase, US Treasury FiscalData, Fed H.10, official Federal
+  Reserve RSS, Alternative.me Fear & Greed and Deribit (DVOL/funding); BYOK
+  Alpaca; optional-key BLS and BEA (keyless access still works with lower
+  public limits); and placeholder DeepSeek, OpenAI-compatible and Ollama AI
+  providers with explicit capability gaps. Every card shows its state/auth
+  mode/category, capability metadata (asset classes, live/delayed/EOD delay
+  tier, history depth), test-connection action and visible key-missing or
+  capability gaps. Responses/UI show only status, metadata (stored field names,
+  key versions, timestamps) and validation results — never stored secret
+  values. Use **Save/Replace credentials**, **Test connection** (deterministic
+  provider-contract fixtures in tests; no live external network) and **Delete
+  credentials**. Connection tests normalize `invalid_credentials`,
+  `rate_limited`, `provider_unavailable`, `invalid_response`, `network_error`
+  and `timeout` failures and return retry guidance (`Retry-After` seconds for
+  rate limits); the UI displays the guidance separately from provider gaps.
+- **Provider adapters and offline fixture contracts**: server adapters under
+  `apps/server/src/provider/` build requests against the real official
+  endpoints (Coinbase public spot, Alpaca data API, Treasury FiscalData, Fed
+  H.10 Data Download Program, BLS public API v1/v2, BEA data API, Federal
+  Reserve RSS feed, Alternative.me Fear & Greed and Deribit public ticker/DVOL
+  APIs), validate payloads strictly and normalize errors without echoing
+  payloads or secrets. Offline fixture contracts live only in
+  `apps/server/test/support/provider-fixtures.ts` and are exercised by
+  `apps/server/test/provider-adapters.test.ts`; BLS/BEA optional keys and
+  E2E Settings state/capability-gap assertions are covered by server and
+  Playwright tests.
 - **Rotation CLI**: rotate all vault rows to the active keyring version in one
   transaction after adding a new active version to the keyring file while
   keeping old versions:
@@ -357,7 +377,9 @@ logout/logout-all, expired session rejection and login throttling; the minimal
 Market Pulse quote live updates, stale/error states, invalid payload rejection
 and accessible loading/empty/error states against the deterministic Coinbase
 fixture service; provider settings save/store/test/replace/delete with
-offline fixture, locked-vault UI/API denial, secret-absence checks in
+offline fixture, rate-limit retry guidance, optional-key BLS state/gap updates,
+Settings state/capability gaps matching the server API fixture data for the
+full M1 provider registry, locked-vault UI/API denial, secret-absence checks in
 API/DOM/logs and append-only audit rows; and the compact design gate in
 `e2e/design-gate.spec.ts` checking login, Settings and Market Pulse at
 1366×768 and 1920×1080 in dark/light themes for overflow, accessible controls/

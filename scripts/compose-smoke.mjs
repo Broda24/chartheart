@@ -663,9 +663,38 @@ async function main(providerFixture) {
   if (
     coinbase?.authMode !== "public" ||
     coinbase?.state !== "available" ||
-    coinbase?.credentialFields?.length !== 0
+    coinbase?.credentialFields?.length !== 0 ||
+    coinbase?.testable !== true
   ) {
     fail("Coinbase was not exposed as a keyless public provider");
+  }
+  for (const providerId of [
+    "alpaca",
+    "treasury",
+    "fed_h10",
+    "bls",
+    "bea",
+    "rss",
+    "fear_greed",
+    "deribit",
+  ]) {
+    const provider = initialSettings.providers.find((entry) => entry.id === providerId);
+    if (provider === undefined || !Array.isArray(provider.capabilities)) {
+      fail(`provider registry is missing ${providerId} with capabilities`);
+    }
+  }
+  const keylessTreasury = initialSettings.providers.find((entry) => entry.id === "treasury");
+  const optionalBls = initialSettings.providers.find((entry) => entry.id === "bls");
+  if (
+    keylessTreasury?.state !== "available" ||
+    keylessTreasury?.capabilities?.[0]?.assetClasses?.length === 0 ||
+    optionalBls?.authMode !== "optional_key" ||
+    optionalBls?.state !== "available" ||
+    !optionalBls?.gaps?.some((gap) =>
+      String(gap).includes("optional API key is not configured"),
+    )
+  ) {
+    fail("keyless and optional-key provider capability gaps are not exposed explicitly");
   }
 
   await saveProviderKey(providerKeyOne, "created");

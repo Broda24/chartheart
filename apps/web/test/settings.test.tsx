@@ -49,12 +49,18 @@ function readySettings(): ProviderSettingsResponse {
             label: "Crypto spot market data",
             state: "available",
             note: "Public BTC-USD spot quote feeds Market Pulse; additional symbols arrive in M2.",
+            assetClasses: ["crypto"],
+            delayTier: "real-time",
+            historyDepth: "Spot quote (BTC-USD); additional symbols in M2",
           },
           {
             id: "crypto_candle_history",
             label: "Crypto candle history",
             state: "gap",
             note: "Coinbase candle history adapter arrives in M2.",
+            assetClasses: ["crypto"],
+            delayTier: "real-time",
+            historyDepth: "Paginated historical candles arrive in M2",
           },
         ],
         gaps: ["Coinbase candle history adapter arrives in M2."],
@@ -65,8 +71,8 @@ function readySettings(): ProviderSettingsResponse {
         category: "market_data",
         description: "US equities and ETFs market data with your Alpaca API key and secret.",
         credentialFields: [
-          { name: "api_key", label: "API key ID", description: "Alpaca API key ID." },
-          { name: "api_secret", label: "API secret", description: "Alpaca API secret." },
+          { name: "api_key", label: "API key ID", description: "Alpaca API key ID.", required: true },
+          { name: "api_secret", label: "API secret", description: "Alpaca API secret.", required: true },
         ],
         testable: true,
         state: "missing_credentials",
@@ -77,6 +83,9 @@ function readySettings(): ProviderSettingsResponse {
             label: "US equities and ETFs market data",
             state: "gap",
             note: "Add Alpaca API key ID and secret.",
+            assetClasses: ["us_equities", "etfs"],
+            delayTier: "real-time",
+            historyDepth: "US equity and ETF bars via Alpaca data API (plan-dependent)",
           },
         ],
         gaps: ["Alpaca API key ID and API secret are not configured."],
@@ -87,7 +96,7 @@ function readySettings(): ProviderSettingsResponse {
         category: "ai",
         description: "Placeholder OpenAI-compatible endpoint; AI features arrive in Ticket 40.",
         credentialFields: [
-          { name: "api_key", label: "API key", description: "API key sent as a Bearer token." },
+          { name: "api_key", label: "API key", description: "API key sent as a Bearer token.", required: true },
         ],
         configFields: [
           {
@@ -107,6 +116,9 @@ function readySettings(): ProviderSettingsResponse {
             label: "OpenAI-compatible AI endpoint",
             state: "gap",
             note: "AI chat and Daily Brief arrive in Ticket 40.",
+            assetClasses: [],
+            delayTier: null,
+            historyDepth: null,
           },
         ],
         gaps: ["OpenAI-compatible API key is not configured."],
@@ -192,6 +204,9 @@ describe("Provider settings view", () => {
                     outcome: "failed",
                     reason: "invalid_credentials",
                     testedAt: "2026-12-25T10:05:00.000Z",
+                    retryable: false,
+                    retryGuidance:
+                      "Review the saved credentials in Settings and replace them if needed.",
                   },
                   gaps: [
                     "Last connection test failed: The provider rejected the credentials.",
@@ -218,9 +233,121 @@ describe("Provider settings view", () => {
     expect(html).toContain("Last connection test failed");
     expect(html).toContain("the provider rejected the credentials");
     expect(html).toContain("Last connection test failed: The provider rejected the credentials.");
+    expect(html).toContain(
+      "Review the saved credentials in Settings and replace them if needed.",
+    );
+    expect(html).toContain(
+      "Asset classes: us_equities, etfs · Delay: Real-time · History: US equity and ETF bars via Alpaca data API (plan-dependent)",
+    );
+    expect(html).toContain('data-provider="alpaca"');
+    expect(html).toContain('data-provider-state="configured"');
+    expect(html).toContain('data-capability="us_equities_market_data"');
     expect(html).toContain("Replace credentials");
     expect(html).toContain("Delete credentials");
     expect(html).not.toContain('value="synthetic');
+  });
+
+  it("renders optional-key providers, key-missing gaps and rate-limit retry guidance", () => {
+    const settings = readySettings();
+    const blsStatus = providerStatus({
+      id: "bls",
+      name: "BLS",
+      category: "macro",
+      authMode: "optional_key",
+      description:
+        "US Bureau of Labor Statistics macro series; an API key is optional and raises rate limits.",
+      credentialFields: [
+        {
+          name: "api_key",
+          label: "API key (optional)",
+          description: "Optional BLS registration key for API v2.",
+          required: false,
+        },
+      ],
+      testable: true,
+      state: "available",
+      configured: true,
+      capabilities: [
+        {
+          id: "us_macro_labor",
+          label: "US labor and inflation series",
+          state: "available",
+          note: "US Bureau of Labor Statistics public API; add an optional key for higher v2 limits.",
+          assetClasses: ["us_macro"],
+          delayTier: "eod",
+          historyDepth: "BLS public API v1/v2; up to 10 years per request with an optional key",
+        },
+      ],
+      gaps: [
+        "BLS optional API key is not configured; keyless requests use the public rate limit.",
+      ],
+    });
+    const html = renderToStaticMarkup(
+      <SettingsPanel
+        settings={{
+          ...settings,
+          providers: [
+            ...settings.providers,
+            blsStatus,
+            providerStatus({
+              id: "deribit",
+              name: "Deribit",
+              category: "sentiment",
+              authMode: "public",
+              state: "available",
+              configured: true,
+              testable: true,
+              lastTest: {
+                outcome: "failed",
+                reason: "rate_limited",
+                testedAt: "2026-12-25T10:15:00.000Z",
+                retryable: true,
+                retryGuidance: "Wait 7 seconds before retrying.",
+              },
+              capabilities: [
+                {
+                  id: "crypto_dvol",
+                  label: "Deribit DVOL volatility index",
+                  state: "available",
+                  note: "Keyless Deribit public API DVOL data.",
+                  assetClasses: ["crypto", "crypto_options"],
+                  delayTier: "real-time",
+                  historyDepth: "Hourly DVOL history",
+                },
+              ],
+              gaps: [
+                "Last connection test failed: The provider is rate limiting requests. Try again later.",
+              ],
+            }),
+          ],
+        }}
+        drafts={{ bls: { api_key: "" } }}
+        pending={null}
+        notice={null}
+        error={null}
+        onDraftChange={noop}
+        onSave={noop}
+        onDelete={noop}
+        onTest={noop}
+      />,
+    );
+    expect(html).toContain('data-provider="bls"');
+    expect(html).toContain('data-auth-mode="optional_key"');
+    expect(html).toContain("Optional key");
+    expect(html).toContain("Macro");
+    expect(html).toContain("BLS API key (optional)");
+    expect(html).toContain("Enter optional key");
+    const blsInputTag =
+      /<input[^>]*id="bls-api_key"[^>]*>/.exec(html)?.[0] ?? "";
+    expect(blsInputTag).toContain('type="password"');
+    expect(blsInputTag).not.toContain("required");
+    expect(html).toContain(
+      "BLS optional API key is not configured; keyless requests use the public rate limit.",
+    );
+    expect(html).toContain("Sentiment");
+    expect(html).toContain("Wait 7 seconds before retrying.");
+    expect(html).toContain("last-test-guidance");
+    expect(html).toContain("Asset classes: crypto, crypto_options · Delay: Real-time · History: Hourly DVOL history");
   });
 
   it("renders a clear locked-vault alert and disables save, test and delete actions", () => {

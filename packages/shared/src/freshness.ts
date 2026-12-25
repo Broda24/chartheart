@@ -23,6 +23,10 @@ export const PROVIDER_FRESHNESS_POLICIES: Readonly<
     quoteStaleAfterMs: 86_400_000,
     barGraceMs: 86_400_000,
   }),
+  fed_h10: Object.freeze({
+    quoteStaleAfterMs: 86_400_000,
+    barGraceMs: 86_400_000,
+  }),
   bls: Object.freeze({
     quoteStaleAfterMs: 86_400_000,
     barGraceMs: 86_400_000,
@@ -38,6 +42,10 @@ export const PROVIDER_FRESHNESS_POLICIES: Readonly<
   deribit: Object.freeze({
     quoteStaleAfterMs: 60_000,
     barGraceMs: 60_000,
+  }),
+  rss: Object.freeze({
+    quoteStaleAfterMs: 86_400_000,
+    barGraceMs: 86_400_000,
   }),
 });
 

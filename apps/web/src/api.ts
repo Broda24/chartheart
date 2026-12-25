@@ -35,6 +35,7 @@ export interface ProviderCredentialField {
   readonly name: string;
   readonly label: string;
   readonly description: string;
+  readonly required: boolean;
 }
 
 export interface ProviderConfigField {
@@ -49,19 +50,24 @@ export interface ProviderCapability {
   readonly label: string;
   readonly state: "available" | "gap";
   readonly note: string | null;
+  readonly assetClasses: readonly string[];
+  readonly delayTier: "real-time" | "delayed" | "eod" | null;
+  readonly historyDepth: string | null;
 }
 
 export interface ProviderLastTest {
   readonly outcome: "success" | "failed";
   readonly reason: string | null;
   readonly testedAt: string;
+  readonly retryable: boolean;
+  readonly retryGuidance: string | null;
 }
 
 export interface ProviderStatus {
   readonly id: string;
   readonly name: string;
-  readonly category: "market_data" | "ai";
-  readonly authMode: "public" | "byok";
+  readonly category: "market_data" | "macro" | "sentiment" | "news" | "ai";
+  readonly authMode: "public" | "byok" | "optional_key";
   readonly description: string;
   readonly credentialFields: readonly ProviderCredentialField[];
   readonly configFields: readonly ProviderConfigField[];
@@ -116,6 +122,9 @@ export interface ProviderTestResponse {
     readonly outcome: "success" | "failed";
     readonly reason: string | null;
     readonly message: string;
+    readonly retryable: boolean;
+    readonly retryAfterSeconds: number | null;
+    readonly retryGuidance: string | null;
     readonly testedAt: string;
   };
 }
@@ -354,12 +363,18 @@ function parseProviderStatus(value: unknown): ProviderStatus | null {
           !isRecord(field) ||
           typeof field.name !== "string" ||
           typeof field.label !== "string" ||
-          typeof field.description !== "string"
+          typeof field.description !== "string" ||
+          typeof field.required !== "boolean"
         ) {
           return [];
         }
         return [
-          { name: field.name, label: field.label, description: field.description },
+          {
+            name: field.name,
+            label: field.label,
+            description: field.description,
+            required: field.required,
+          },
         ];
       })
     : null;
@@ -391,7 +406,14 @@ function parseProviderStatus(value: unknown): ProviderStatus | null {
           typeof capability.id !== "string" ||
           typeof capability.label !== "string" ||
           (capability.state !== "available" && capability.state !== "gap") ||
-          (capability.note !== null && typeof capability.note !== "string")
+          (capability.note !== null && typeof capability.note !== "string") ||
+          parseStringArray(capability.assetClasses) === null ||
+          (capability.delayTier !== null &&
+            capability.delayTier !== "real-time" &&
+            capability.delayTier !== "delayed" &&
+            capability.delayTier !== "eod") ||
+          (capability.historyDepth !== null &&
+            typeof capability.historyDepth !== "string")
         ) {
           return [];
         }
@@ -401,6 +423,9 @@ function parseProviderStatus(value: unknown): ProviderStatus | null {
             label: capability.label,
             state: capability.state,
             note: capability.note,
+            assetClasses: parseStringArray(capability.assetClasses) ?? [],
+            delayTier: capability.delayTier,
+            historyDepth: capability.historyDepth,
           },
         ];
       })
@@ -409,8 +434,12 @@ function parseProviderStatus(value: unknown): ProviderStatus | null {
   if (
     typeof value.id !== "string" ||
     typeof value.name !== "string" ||
-    (value.category !== "market_data" && value.category !== "ai") ||
-    (value.authMode !== "public" && value.authMode !== "byok") ||
+    !["market_data", "macro", "sentiment", "news", "ai"].includes(
+      typeof value.category === "string" ? value.category : "",
+    ) ||
+    (value.authMode !== "public" &&
+      value.authMode !== "byok" &&
+      value.authMode !== "optional_key") ||
     typeof value.description !== "string" ||
     credentialFields === null ||
     credentialFields.length !== (Array.isArray(value.credentialFields) ? value.credentialFields.length : -1) ||
@@ -431,7 +460,10 @@ function parseProviderStatus(value: unknown): ProviderStatus | null {
       (!isRecord(value.lastTest) ||
         (value.lastTest.outcome !== "success" && value.lastTest.outcome !== "failed") ||
         (value.lastTest.reason !== null && typeof value.lastTest.reason !== "string") ||
-        typeof value.lastTest.testedAt !== "string")) ||
+        typeof value.lastTest.testedAt !== "string" ||
+        typeof value.lastTest.retryable !== "boolean" ||
+        (value.lastTest.retryGuidance !== null &&
+          typeof value.lastTest.retryGuidance !== "string"))) ||
     capabilities === null ||
     capabilities.length !== (Array.isArray(value.capabilities) ? value.capabilities.length : -1) ||
     gaps === null
@@ -444,7 +476,7 @@ function parseProviderStatus(value: unknown): ProviderStatus | null {
   return {
     id: value.id,
     name: value.name,
-    category: value.category,
+    category: value.category as ProviderStatus["category"],
     authMode: value.authMode,
     description: value.description,
     credentialFields,
@@ -465,6 +497,8 @@ function parseProviderStatus(value: unknown): ProviderStatus | null {
             outcome: lastTest.outcome as "success" | "failed",
             reason: lastTest.reason as string | null,
             testedAt: lastTest.testedAt as string,
+            retryable: lastTest.retryable as boolean,
+            retryGuidance: lastTest.retryGuidance as string | null,
           },
     capabilities,
     gaps,
@@ -584,11 +618,19 @@ export async function testProviderConnection(
   const outcome = parsed.result.outcome;
   const reason = parsed.result.reason;
   const message = parsed.result.message;
+  const retryable = parsed.result.retryable;
+  const retryAfterSeconds = parsed.result.retryAfterSeconds;
+  const retryGuidance = parsed.result.retryGuidance;
   const testedAt = parsed.result.testedAt;
   if (
     (outcome !== "success" && outcome !== "failed") ||
     (reason !== null && typeof reason !== "string") ||
     typeof message !== "string" ||
+    typeof retryable !== "boolean" ||
+    (retryAfterSeconds !== null &&
+      (typeof retryAfterSeconds !== "number" ||
+        !Number.isInteger(retryAfterSeconds))) ||
+    (retryGuidance !== null && typeof retryGuidance !== "string") ||
     typeof testedAt !== "string"
   ) {
     throw invalidSettingsResponse();
@@ -596,7 +638,15 @@ export async function testProviderConnection(
   return {
     vault: parsed.vault,
     provider: parsed.provider,
-    result: { outcome, reason, message, testedAt },
+    result: {
+      outcome,
+      reason,
+      message,
+      retryable,
+      retryAfterSeconds,
+      retryGuidance,
+      testedAt,
+    },
   };
 }
 
