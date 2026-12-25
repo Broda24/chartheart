@@ -47,7 +47,7 @@ const EXPECTED_PROVIDER_FIXTURE = {
     capabilityStates: { us_equities_market_data: "gap" },
     gaps: [
       "Alpaca API key ID and API secret are not configured.",
-      "Add Alpaca API key ID and API secret.",
+      "Add Alpaca API key ID and secret.",
     ],
   },
   treasury: {

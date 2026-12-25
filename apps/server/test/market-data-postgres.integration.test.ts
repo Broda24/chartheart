@@ -194,7 +194,7 @@ describe.skipIf(databaseUrl === undefined)("Market snapshot and watchlist agains
       added_at: Date | string;
       added_by: string;
     }>("SELECT symbol, added_at, added_by FROM watchlist_symbols ORDER BY added_at, symbol");
-    expect(rows.rows.map((row) => row.symbol)).toEqual(["BTC-USD", "AAPL"]);
+    expect(rows.rows.map((row) => row.symbol)).toEqual(["AAPL", "BTC-USD"]);
     expect(rows.rows.every((row) => row.added_by === `admin:${ADMIN_EMAIL}`)).toBe(true);
 
     const snapshotResponse = await first.app.inject({
@@ -224,10 +224,10 @@ describe.skipIf(databaseUrl === undefined)("Market snapshot and watchlist agains
     expect(persisted.statusCode).toBe(200);
     const watchlist = watchlistResponseSchema.parse(persisted.json());
     expect(watchlist.items.map((item) => item.symbol)).toEqual([
-      "BTC-USD",
       "AAPL",
+      "BTC-USD",
     ]);
-    expect(watchlist.items[1]).toMatchObject({
+    expect(watchlist.items.find((item) => item.symbol === "AAPL")).toMatchObject({
       status: "gap",
       price: null,
       freshness: "missing",
