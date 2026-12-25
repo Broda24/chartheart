@@ -18,6 +18,8 @@ import {
 import { registerAuth } from "./auth.js";
 import type { MarketQuoteFeed } from "./market/feed.js";
 import { registerMarketRoutes } from "./market/routes.js";
+import { registerMacroRoutes } from "./macro/routes.js";
+import type { MacroRegimeService } from "./macro/service.js";
 import type { ProviderTransport } from "./providers.js";
 import { ProviderSettingsService, registerSettingsRoutes } from "./settings.js";
 
@@ -35,6 +37,18 @@ export { MarketQuoteFeed } from "./market/feed.js";
 export type { MarketQuoteFeedOptions } from "./market/feed.js";
 export { MARKET_STREAM_PATH } from "./market/routes.js";
 export { providerAdapterFor } from "./provider/index.js";
+export { assembleMacroRegimeSnapshot } from "./macro/assemble.js";
+export {
+  DEFAULT_MACRO_ENDPOINTS,
+  parseMacroConfig,
+  type MacroConfig,
+  type MacroEndpoints,
+} from "./macro/config.js";
+export { MacroRegimeService } from "./macro/service.js";
+export type { MacroRegimeServiceOptions } from "./macro/service.js";
+export { createVaultMacroSecretLoader } from "./macro/secrets.js";
+export type { MacroSourceId } from "./macro/types.js";
+export { fetchMacroSource } from "./macro/sources.js";
 export type {
   ProviderAdapter,
   ProviderAdapterConnectionInput,
@@ -59,6 +73,7 @@ export interface BuildServerOptions {
   readonly providerTransport?: ProviderTransport;
   readonly marketFeed?: MarketQuoteFeed;
   readonly marketHeartbeatIntervalMs?: number;
+  readonly macroRegimeService?: MacroRegimeService;
 }
 
 function errorCodeOf(error: unknown): string {
@@ -147,6 +162,10 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
         ? {}
         : { heartbeatIntervalMs: options.marketHeartbeatIntervalMs }),
     });
+  }
+
+  if (options.macroRegimeService !== undefined) {
+    registerMacroRoutes(app, { service: options.macroRegimeService });
   }
 
   if (webDistDir !== undefined) {

@@ -71,6 +71,7 @@ const composeEnv = {
   CHARTHEART_SETUP_TOKEN: smokeSetupToken,
   CHARTHEART_PUBLIC_ORIGIN: `http://127.0.0.1:${hostPort}`,
   CHARTHEART_FIXTURE_PORT: fixturePort,
+  CHARTHEART_MACRO_FIXTURE_PORT: process.env.CHARTHEART_SMOKE_MACRO_FIXTURE_PORT ?? "18081",
 };
 
 function fail(message) {
@@ -1166,6 +1167,49 @@ async function main(providerFixture) {
     );
   }
 
+  step("checking authenticated macro regime snapshot against the fixture");
+  const macroResponse = await fetchText(`${baseUrl}/api/macro/regime`, {
+    headers: { cookie: activeCookie },
+  });
+  if (macroResponse.status !== 200) {
+    fail(`macro regime snapshot failed with status ${macroResponse.status}`);
+  }
+  const macro = parseJson(macroResponse.body, "macro regime snapshot");
+  const macroInput = (id) => macro.inputs?.find((entry) => entry.id === id);
+  if (
+    macro.status !== "partial" ||
+    macro.score !== 60 ||
+    macro.label !== "Risk-on" ||
+    macro.ruleSet?.version !== "1.0.0" ||
+    macroInput("yield_curve_2s10s")?.rawValue !== "0.42" ||
+    macroInput("yield_curve_2s10s")?.perInputScore !== 57 ||
+    macroInput("broad_dollar")?.rawValue !== "-0.31" ||
+    macroInput("broad_dollar")?.perInputScore !== 66 ||
+    macroInput("crypto_sentiment")?.rawValue !== "57" ||
+    macroInput("realized_volatility")?.status !== "gap" ||
+    macroInput("market_breadth")?.status !== "gap"
+  ) {
+    fail("macro regime snapshot did not match the validated fixture values or gaps");
+  }
+  if (
+    !Array.isArray(macro.releases) ||
+    macro.releases[0]?.title !==
+      "Federal Reserve issues FOMC statement & projections" ||
+    !Array.isArray(macro.readings) ||
+    !macro.gaps?.some((gap) =>
+      String(gap.message).includes("BEA API UserID is not configured"),
+    ) ||
+    !macro.gaps?.some((gap) =>
+      String(gap.message).includes("BLS optional API key is not configured"),
+    )
+  ) {
+    fail("macro regime snapshot is missing explicit optional-key or release gaps");
+  }
+  const macroUnauth = await fetchText(`${baseUrl}/api/macro/regime`);
+  if (macroUnauth.status !== 401) {
+    fail("macro regime endpoint was accessible without a session");
+  }
+
   step("checking structured logs contain no secrets");
   const authToken = `Bearer smoke-${randomUUID()}`;
   const cookieValue = `session=smoke-${randomUUID()}`;
@@ -1280,7 +1324,7 @@ async function main(providerFixture) {
   compose(["down", "--timeout", "15"]);
 
   process.stdout.write(
-    "compose-smoke: PASS (health, SPA, DB, migrations, vault/providers/audit, Coinbase quote feed/validation/stale/recovery, queue/worker, caps, logs, shutdown, volume)\n",
+    "compose-smoke: PASS (health, SPA, DB, migrations, vault/providers/audit, Coinbase quote feed/validation/stale/recovery, macro regime fixture/score/gaps, queue/worker, caps, logs, shutdown, volume)\n",
   );
 }
 

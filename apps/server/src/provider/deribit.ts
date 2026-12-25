@@ -6,9 +6,16 @@ import {
   type ProviderAdapterParseResult,
 } from "./types.js";
 
+export const DERIBIT_BASE_URL = "https://www.deribit.com";
 export const DERIBIT_FUNDING_CONNECTION_TEST_URL =
   "https://www.deribit.com/api/v2/public/ticker?instrument_name=BTC-PERPETUAL";
 export const DERIBIT_DVOL_PATH = "/api/v2/public/get_volatility_index_data";
+
+export function buildDeribitFundingUrl(
+  baseUrl: string = DERIBIT_BASE_URL,
+): string {
+  return `${baseUrl.replace(/\/+$/, "")}/api/v2/public/ticker?instrument_name=BTC-PERPETUAL`;
+}
 
 function parseFiniteNumber(value: unknown): number | null {
   if (typeof value === "number") {
@@ -39,6 +46,45 @@ export interface DeribitDvolSample {
   readonly close: string;
 }
 
+export function parseDeribitFundingResponse(
+  body: unknown,
+): DeribitFundingProbeData | null {
+  if (
+    !isRecord(body) ||
+    body.jsonrpc !== "2.0" ||
+    !isRecord(body.result)
+  ) {
+    return null;
+  }
+  const result = body.result;
+  if (result.instrument_name !== "BTC-PERPETUAL") {
+    return null;
+  }
+  const funding = parseFiniteNumber(result.funding_8h);
+  if (funding === null) {
+    return null;
+  }
+  const indexPriceRaw = result.index_price;
+  const indexPrice =
+    indexPriceRaw === undefined ? null : parseFiniteNumber(indexPriceRaw);
+  if (indexPriceRaw !== undefined && indexPrice === null) {
+    return null;
+  }
+  const timestampRaw = result.timestamp;
+  const timestampMs =
+    timestampRaw === undefined ? null : parseFiniteNumber(timestampRaw);
+  if (timestampRaw !== undefined && timestampMs === null) {
+    return null;
+  }
+  return {
+    source: "deribit",
+    instrumentName: "BTC-PERPETUAL",
+    funding8h: String(funding),
+    indexPrice: indexPrice === null ? null : String(indexPrice),
+    timestampMs,
+  };
+}
+
 export const deribitAdapter: ProviderAdapter<DeribitFundingProbeData> = {
   provider: "deribit",
   buildConnectionTestRequest() {
@@ -57,43 +103,11 @@ export const deribitAdapter: ProviderAdapter<DeribitFundingProbeData> = {
     if (httpFailure !== null) {
       return { ok: false, result: httpFailure };
     }
-    if (
-      !isRecord(response.body) ||
-      response.body.jsonrpc !== "2.0" ||
-      !isRecord(response.body.result)
-    ) {
+    const data = parseDeribitFundingResponse(response.body);
+    if (data === null) {
       return { ok: false, result: invalidResponseResult() };
     }
-    const result = response.body.result;
-    if (result.instrument_name !== "BTC-PERPETUAL") {
-      return { ok: false, result: invalidResponseResult() };
-    }
-    const funding = parseFiniteNumber(result.funding_8h);
-    if (funding === null) {
-      return { ok: false, result: invalidResponseResult() };
-    }
-    const indexPriceRaw = result.index_price;
-    const indexPrice =
-      indexPriceRaw === undefined ? null : parseFiniteNumber(indexPriceRaw);
-    if (indexPriceRaw !== undefined && indexPrice === null) {
-      return { ok: false, result: invalidResponseResult() };
-    }
-    const timestampRaw = result.timestamp;
-    const timestampMs =
-      timestampRaw === undefined ? null : parseFiniteNumber(timestampRaw);
-    if (timestampRaw !== undefined && timestampMs === null) {
-      return { ok: false, result: invalidResponseResult() };
-    }
-    return {
-      ok: true,
-      data: {
-        source: "deribit",
-        instrumentName: "BTC-PERPETUAL",
-        funding8h: String(funding),
-        indexPrice: indexPrice === null ? null : String(indexPrice),
-        timestampMs,
-      },
-    };
+    return { ok: true, data };
   },
 };
 
@@ -101,6 +115,7 @@ export function buildDeribitDvolRequest(input: {
   readonly startTimestampMs: number;
   readonly endTimestampMs: number;
   readonly currency?: "BTC" | "ETH";
+  readonly baseUrl?: string;
 }): string {
   const params = new URLSearchParams({
     currency: input.currency ?? "BTC",
@@ -108,7 +123,8 @@ export function buildDeribitDvolRequest(input: {
     end_timestamp: String(input.endTimestampMs),
     resolution: "3600",
   });
-  return `https://www.deribit.com${DERIBIT_DVOL_PATH}?${params.toString()}`;
+  const base = (input.baseUrl ?? DERIBIT_BASE_URL).replace(/\/+$/, "");
+  return `${base}${DERIBIT_DVOL_PATH}?${params.toString()}`;
 }
 
 export function parseDeribitDvolResponse(

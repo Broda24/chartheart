@@ -67,6 +67,17 @@ describe("expand/contract migration plan", () => {
     expect(contract?.sql).toMatch(/BEFORE UPDATE OR DELETE ON audit_events/);
   });
 
+  it("describes the versioned 0007 expand macro cache migration", () => {
+    const expand = MIGRATIONS.find(
+      (migration) => migration.id === "0007_expand_macro_cache",
+    );
+    expect(expand?.phase).toBe("expand");
+    expect(expand?.sql).toMatch(/CREATE TABLE IF NOT EXISTS macro_cache/);
+    expect(expand?.sql).toMatch(/payload jsonb NOT NULL/);
+    expect(expand?.sql).toMatch(/fetched_at timestamptz NOT NULL/);
+    expect(expand?.sql).toMatch(/CREATE INDEX IF NOT EXISTS macro_cache_fetched_at_idx/);
+  });
+
   it("plans only migrations that are not yet recorded", () => {
     const allIds = MIGRATIONS.map((migration) => migration.id);
     expect(planMigrations(new Set()).map((migration) => migration.id)).toEqual(allIds);

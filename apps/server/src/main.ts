@@ -3,6 +3,7 @@ import {
   createDatabasePool,
   createPostgresAuditStore,
   createPostgresAuthStore,
+  createPostgresMacroCacheStore,
   createPostgresSecretVaultStore,
   runMigrations,
   waitForDatabase,
@@ -10,9 +11,12 @@ import {
 import { createLogger, parseServerConfig } from "@chartheart/shared";
 import type { Logger } from "@chartheart/shared";
 import { logAuthConfigState } from "./auth.js";
-import { buildServer } from "./index.js";
+import { buildServer, MacroRegimeService } from "./index.js";
 import { createCoinbaseQuoteAdapter } from "./market/coinbase.js";
 import { MarketQuoteFeed } from "./market/feed.js";
+import { parseMacroConfig } from "./macro/config.js";
+import { createVaultMacroSecretLoader } from "./macro/secrets.js";
+import { createFetchProviderTransport } from "./providers.js";
 
 function formatConfigError(error: unknown): string {
   if (
@@ -41,8 +45,10 @@ function errorCodeOf(error: unknown): string {
 
 async function main(): Promise<void> {
   let config;
+  let macroConfig;
   try {
     config = parseServerConfig(process.env);
+    macroConfig = parseMacroConfig(process.env);
   } catch (error) {
     process.stderr.write(`Invalid app configuration: ${formatConfigError(error)}\n`);
     process.exitCode = 1;
@@ -80,10 +86,27 @@ async function main(): Promise<void> {
     staleAfterMs: config.coinbase.staleAfterMs,
     logger,
   });
+  const vaultStore = createPostgresSecretVaultStore(pool);
+  const macroService = new MacroRegimeService({
+    endpoints: macroConfig.endpoints,
+    clock,
+    logger,
+    cacheStore: createPostgresMacroCacheStore(pool),
+    refreshMs: macroConfig.refreshMs,
+    transport: createFetchProviderTransport({
+      timeoutMs: macroConfig.timeoutMs,
+    }),
+    loadSecrets: createVaultMacroSecretLoader({
+      vaultStore,
+      ...(config.vaultKeyFile === undefined
+        ? {}
+        : { vaultKeyFile: config.vaultKeyFile }),
+    }),
+  });
   const app = buildServer({
     authStore: createPostgresAuthStore(pool),
     authConfig: config.auth,
-    vaultStore: createPostgresSecretVaultStore(pool),
+    vaultStore,
     auditStore: createPostgresAuditStore(pool),
     ...(config.vaultKeyFile === undefined
       ? {}
@@ -95,6 +118,7 @@ async function main(): Promise<void> {
     logger,
     clock,
     marketFeed: quoteFeed,
+    macroRegimeService: macroService,
     ...(config.webDistDir === undefined ? {} : { webDistDir: config.webDistDir }),
   });
 
@@ -107,6 +131,7 @@ async function main(): Promise<void> {
     shuttingDown = true;
     logger.info({ service: "app", signal }, "shutting down app service");
     quoteFeed.stop();
+    macroService.stop();
     const forceExit = setTimeout(() => {
       logger.error({ service: "app" }, "graceful shutdown timed out");
       process.exit(1);
@@ -137,6 +162,7 @@ async function main(): Promise<void> {
     await runMigrations(pool);
     await app.listen({ host: config.host, port: config.port });
     quoteFeed.start();
+    macroService.start();
     logger.info(
       {
         service: "app",
@@ -145,11 +171,13 @@ async function main(): Promise<void> {
         marketSource: "coinbase",
         marketPollIntervalMs: config.coinbase.pollIntervalMs,
         marketStaleAfterMs: config.coinbase.staleAfterMs,
+        macroRefreshMs: macroConfig.refreshMs,
       },
       "app service listening",
     );
   } catch (error) {
     quoteFeed.stop();
+    macroService.stop();
     logger.error(
       {
         service: "app",

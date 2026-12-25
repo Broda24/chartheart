@@ -71,3 +71,9 @@ export {
   type StoredVaultSecret,
   type VaultSecretMetadata,
 } from "./vault.js";
+
+export {
+  createPostgresMacroCacheStore,
+  type MacroCacheEntry,
+  type MacroCacheStore,
+} from "./macro-cache.js";

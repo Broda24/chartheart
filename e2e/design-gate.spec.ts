@@ -194,6 +194,11 @@ async function verifyMarketPulseSurface(page: Page): Promise<void> {
   ).toBeVisible();
   const card = page.getByTestId("market-pulse-card");
   await expect(card).toHaveAttribute("data-status", "live", { timeout: 15_000 });
+  await expect(page.getByTestId("regime-card")).toHaveAttribute(
+    "data-status",
+    "partial",
+    { timeout: 15_000 },
+  );
 
   for (const viewport of VIEWPORTS) {
     await page.setViewportSize(viewport);
@@ -201,6 +206,8 @@ async function verifyMarketPulseSurface(page: Page): Promise<void> {
       await setTheme(page, theme);
       await expectNoHorizontalOverflow(page);
       await expect(card).toBeVisible();
+      await expect(page.getByTestId("regime-card")).toBeVisible();
+      await expect(page.getByTestId("regime-score")).toBeVisible();
       await expect(page.getByTestId("market-pulse-price")).toBeVisible();
       await expect(page.getByTestId("market-pulse-source-detail")).toBeVisible();
       await expect(page.getByTestId("market-pulse-as-of")).toBeVisible();

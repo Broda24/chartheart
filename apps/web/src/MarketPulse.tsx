@@ -18,6 +18,7 @@ import {
   parseMarketServerMessage,
   type MarketQuoteSnapshot,
 } from "./market";
+import { RegimeCard } from "./RegimeCard";
 
 export type MarketPulsePanelState =
   | { readonly kind: "loading" }
@@ -582,6 +583,7 @@ export function MarketPulse({
           </p>
         </div>
       </div>
+      <RegimeCard onRefreshSession={onRefreshSession} />
       <MarketPulsePanel state={state} onRetry={retry} />
     </div>
   );
