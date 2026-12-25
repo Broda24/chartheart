@@ -21,6 +21,120 @@ const fixtureTokens: string[] = [];
 let fixtureServer: Server | undefined;
 let providerFixtureBaseUrl = "";
 
+const STATE_LABELS = {
+  available: "Available",
+  configured: "Configured",
+  missing_credentials: "Missing credentials",
+  missing_configuration: "Missing configuration",
+  locked: "Vault locked",
+} as const;
+
+const EXPECTED_PROVIDER_FIXTURE = {
+  coinbase: {
+    authMode: "public",
+    category: "market_data",
+    state: "available",
+    capabilityStates: {
+      crypto_spot_market_data: "available",
+      crypto_candle_history: "gap",
+    },
+    gaps: ["Coinbase candle history adapter arrives in M2."],
+  },
+  alpaca: {
+    authMode: "byok",
+    category: "market_data",
+    state: "missing_credentials",
+    capabilityStates: { us_equities_market_data: "gap" },
+    gaps: [
+      "Alpaca API key ID and API secret are not configured.",
+      "Add Alpaca API key ID and API secret.",
+    ],
+  },
+  treasury: {
+    authMode: "public",
+    category: "macro",
+    state: "available",
+    capabilityStates: { us_treasury_rates: "available" },
+    gaps: [],
+  },
+  fed_h10: {
+    authMode: "public",
+    category: "macro",
+    state: "available",
+    capabilityStates: { usd_fx_rates: "available" },
+    gaps: [],
+  },
+  bls: {
+    authMode: "optional_key",
+    category: "macro",
+    state: "available",
+    capabilityStates: { us_macro_labor: "available" },
+    gaps: [
+      "BLS optional API key is not configured; keyless requests use the public rate limit.",
+    ],
+  },
+  bea: {
+    authMode: "optional_key",
+    category: "macro",
+    state: "available",
+    capabilityStates: { us_macro_output: "available" },
+    gaps: [
+      "BEA optional API key is not configured; keyless requests use the public rate limit.",
+    ],
+  },
+  rss: {
+    authMode: "public",
+    category: "news",
+    state: "available",
+    capabilityStates: { official_news_feed: "available" },
+    gaps: [],
+  },
+  fear_greed: {
+    authMode: "public",
+    category: "sentiment",
+    state: "available",
+    capabilityStates: { crypto_fear_greed: "available" },
+    gaps: [],
+  },
+  deribit: {
+    authMode: "public",
+    category: "sentiment",
+    state: "available",
+    capabilityStates: {
+      crypto_dvol: "available",
+      crypto_perp_funding: "available",
+    },
+    gaps: [],
+  },
+  deepseek: {
+    authMode: "byok",
+    category: "ai",
+    state: "missing_credentials",
+    capabilityStates: { ai_model_provider: "gap" },
+    gaps: [
+      "DeepSeek API key is not configured.",
+      "AI chat and Daily Brief arrive in Ticket 40.",
+    ],
+  },
+  openai_compatible: {
+    authMode: "byok",
+    category: "ai",
+    state: "missing_credentials",
+    capabilityStates: { openai_compatible_ai: "gap" },
+    gaps: [
+      "OpenAI-compatible API key is not configured.",
+      "AI chat and Daily Brief arrive in Ticket 40.",
+    ],
+  },
+  ollama: {
+    authMode: "public",
+    category: "ai",
+    state: "available",
+    capabilityStates: { local_ai: "gap" },
+    gaps: ["Local-only AI mode and the Ollama adapter arrive in Ticket 40."],
+  },
+} as const;
+
 function composeArgs(args: readonly string[]): string[] {
   return ["compose", "-f", "compose.yaml", "-p", composeProject, ...args];
 }
@@ -164,6 +278,14 @@ test.beforeAll(async () => {
       response.end(JSON.stringify({ error: { message: "invalid api key" } }));
       return;
     }
+    if (token.startsWith("ratelimit-")) {
+      response.writeHead(429, {
+        "content-type": "application/json",
+        "retry-after": "7",
+      });
+      response.end(JSON.stringify({ error: { message: "fixture rate limit" } }));
+      return;
+    }
     response.writeHead(200, { "content-type": "application/json" });
     response.end(
       JSON.stringify({
@@ -226,7 +348,8 @@ test("Admin saves, stores, tests, replaces and deletes provider credentials with
   const secretOne = ["e2e", "provider", "key", randomUUID()].join("-");
   const secretTwo = ["e2e", "provider", "key", randomUUID()].join("-");
   const invalidSecret = ["invalid", randomUUID()].join("-");
-  const allSecrets = [secretOne, secretTwo, invalidSecret];
+  const rateLimitedSecret = ["ratelimit", randomUUID()].join("-");
+  const allSecrets = [secretOne, secretTwo, invalidSecret, rateLimitedSecret];
 
   await loginThroughUi(page);
   await openSettings(page);
@@ -456,6 +579,45 @@ test("Admin saves, stores, tests, replaces and deletes provider credentials with
 
   await card
     .getByLabel("OpenAI-compatible API key", { exact: true })
+    .fill(rateLimitedSecret);
+  const rateLimitReplacePromise = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/settings/providers/openai_compatible/credentials") &&
+      response.request().method() === "PUT",
+  );
+  await card
+    .getByRole("button", { name: "Replace credentials", exact: true })
+    .click();
+  expect((await rateLimitReplacePromise).status()).toBe(200);
+  const rateLimitTestPromise = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/settings/providers/openai_compatible/test") &&
+      response.request().method() === "POST",
+  );
+  await card
+    .getByRole("button", { name: "Test connection", exact: true })
+    .click();
+  const rateLimitTestResponse = await rateLimitTestPromise;
+  expect(rateLimitTestResponse.status()).toBe(200);
+  const rateLimitTestText = await rateLimitTestResponse.text();
+  expect(rateLimitTestText).toContain('"outcome":"failed"');
+  expect(rateLimitTestText).toContain('"reason":"rate_limited"');
+  expect(rateLimitTestText).toContain('"retryAfterSeconds":7');
+  expect(rateLimitTestText).toContain("Wait 7 seconds before retrying.");
+  expect(rateLimitTestText.includes(rateLimitedSecret)).toBe(false);
+  await expect(
+    page
+      .getByRole("alert")
+      .filter({ hasText: "Wait 7 seconds before retrying." }),
+  ).toBeVisible();
+  await expect(
+    card.getByText("Wait before retrying; the provider rate-limited the request.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+
+  await card
+    .getByLabel("OpenAI-compatible API key", { exact: true })
     .fill(secretTwo);
   const restoreResponsePromise = page.waitForResponse(
     (response) =>
@@ -547,6 +709,187 @@ test("Admin saves, stores, tests, replaces and deletes provider credentials with
     expect(secret.length > 0).toBe(true);
     expect(logs.includes(secret)).toBe(false);
   }
+});
+
+test("settings state and capability gaps match server fixture data and optional keys update safely", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await loginThroughUi(page);
+  await openSettings(page);
+
+  const settingsResponse = await page.request.get(
+    `${baseURL}/api/settings/providers`,
+  );
+  expect(settingsResponse.status()).toBe(200);
+  const settings = (await settingsResponse.json()) as {
+    providers: Array<{
+      id: keyof typeof EXPECTED_PROVIDER_FIXTURE;
+      name: string;
+      authMode: string;
+      category: string;
+      state: keyof typeof STATE_LABELS;
+      gaps: string[];
+      capabilities: Array<{
+        id: string;
+        label: string;
+        state: "available" | "gap";
+        note: string | null;
+        assetClasses: string[];
+        delayTier: string | null;
+        historyDepth: string | null;
+      }>;
+    }>;
+  };
+
+  const byId = new Map(settings.providers.map((provider) => [provider.id, provider]));
+  for (const [id, expected] of Object.entries(EXPECTED_PROVIDER_FIXTURE)) {
+    const provider = byId.get(id as keyof typeof EXPECTED_PROVIDER_FIXTURE);
+    expect(provider, id).toBeDefined();
+    expect(provider?.authMode).toBe(expected.authMode);
+    expect(provider?.category).toBe(expected.category);
+    expect(provider?.state).toBe(expected.state);
+    expect(provider?.gaps).toEqual([...expected.gaps]);
+    const capabilityStates = Object.fromEntries(
+      (provider?.capabilities ?? []).map((capability) => [
+        capability.id,
+        capability.state,
+      ]),
+    );
+    expect(capabilityStates).toEqual(expected.capabilityStates);
+  }
+
+  for (const provider of settings.providers) {
+    const card = page.locator(`[data-provider="${provider.id}"]`);
+    await expect(card).toBeVisible();
+    await expect(card).toHaveAttribute("data-provider-state", provider.state);
+    await expect(card).toHaveAttribute("data-auth-mode", provider.authMode);
+    await expect(card).toHaveAttribute("data-category", provider.category);
+    await expect(card.locator(".provider-state-badge")).toHaveText(
+      STATE_LABELS[provider.state],
+    );
+    for (const capability of provider.capabilities) {
+      const item = card.locator(`[data-capability="${capability.id}"]`);
+      await expect(item).toHaveAttribute(
+        "data-capability-state",
+        capability.state,
+      );
+      await expect(
+        item.getByText(capability.label, { exact: true }),
+      ).toBeVisible();
+      await expect(
+        item.getByText(
+          capability.state === "available" ? "Available" : "Gap",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      if (capability.note !== null) {
+        await expect(item.getByText(capability.note, { exact: true })).toBeVisible();
+      }
+      if (capability.assetClasses.length > 0) {
+        await expect(item).toContainText(
+          `Asset classes: ${capability.assetClasses.join(", ")}`,
+        );
+      }
+      if (capability.historyDepth !== null) {
+        await expect(item).toContainText(`History: ${capability.historyDepth}`);
+      }
+    }
+    for (const gap of provider.gaps) {
+      await expect(card.getByText(gap, { exact: true }).first()).toBeVisible();
+    }
+  }
+
+  for (const id of [
+    "coinbase",
+    "treasury",
+    "fed_h10",
+    "bls",
+    "bea",
+    "rss",
+    "fear_greed",
+    "deribit",
+  ] as const) {
+    const card = page.locator(`[data-provider="${id}"]`);
+    await expect(
+      card.getByRole("button", { name: "Test connection", exact: true }),
+    ).toBeVisible();
+    await expect(
+      card.getByRole("button", { name: "Test connection", exact: true }),
+    ).toBeEnabled();
+  }
+
+  const blsCard = page.locator('[data-provider="bls"]');
+  const blsMissingGap =
+    "BLS optional API key is not configured; keyless requests use the public rate limit.";
+  await expect(
+    blsCard.getByText(blsMissingGap, { exact: true }).first(),
+  ).toBeVisible();
+  await expect(
+    blsCard.getByText("Optional key", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    blsCard.getByText("Macro", { exact: true }),
+  ).toBeVisible();
+  const blsSecret = ["e2e", "bls", "optional", randomUUID()].join("-");
+  await blsCard
+    .getByLabel("BLS API key (optional)", { exact: true })
+    .fill(blsSecret);
+  const savePromise = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/settings/providers/bls/credentials") &&
+      response.request().method() === "PUT",
+  );
+  await blsCard
+    .getByRole("button", { name: "Save credentials", exact: true })
+    .click();
+  const saveResponse = await savePromise;
+  expect(saveResponse.status()).toBe(200);
+  const saveBody = await saveResponse.text();
+  expect(saveBody).toContain('"state":"configured"');
+  expect(saveBody).not.toContain(blsSecret);
+  await expect(blsCard.getByText("Configured", { exact: true })).toBeVisible();
+  await expect(blsCard.getByText(blsMissingGap, { exact: true })).toHaveCount(0);
+  await expect(
+    blsCard.getByLabel("BLS API key (optional)", { exact: true }),
+  ).toHaveValue("");
+  expect((await page.content()).includes(blsSecret)).toBe(false);
+
+  const configuredResponse = await page.request.get(
+    `${baseURL}/api/settings/providers`,
+  );
+  expect(configuredResponse.status()).toBe(200);
+  expect(await configuredResponse.text()).not.toContain(blsSecret);
+  const configured = (await configuredResponse.json()) as {
+    providers: Array<{ id: string; state: string; gaps: string[] }>;
+  };
+  expect(
+    configured.providers.find((provider) => provider.id === "bls"),
+  ).toMatchObject({ state: "configured", gaps: [] });
+
+  const deletePromise = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/settings/providers/bls/credentials") &&
+      response.request().method() === "DELETE",
+  );
+  await blsCard
+    .getByRole("button", { name: "Delete credentials", exact: true })
+    .click();
+  const deleteResponse = await deletePromise;
+  expect(deleteResponse.status()).toBe(200);
+  expect(await deleteResponse.text()).not.toContain(blsSecret);
+  await expect(blsCard.locator(".provider-state-badge")).toHaveText(
+    "Available",
+  );
+  await expect(
+    blsCard.getByText(blsMissingGap, { exact: true }).first(),
+  ).toBeVisible();
+  expect(
+    Number(
+      psql("SELECT count(*) FROM vault_secrets WHERE provider = 'bls'"),
+    ),
+  ).toBe(0);
+  expect(containerLogs().includes(blsSecret)).toBe(false);
 });
 
 test("locked vault shows a clear Admin message and blocks provider operations", async ({

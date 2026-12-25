@@ -34,6 +34,14 @@ export type {
 export { MarketQuoteFeed } from "./market/feed.js";
 export type { MarketQuoteFeedOptions } from "./market/feed.js";
 export { MARKET_STREAM_PATH } from "./market/routes.js";
+export { providerAdapterFor } from "./provider/index.js";
+export type {
+  ProviderAdapter,
+  ProviderAdapterConnectionInput,
+  ProviderAdapterParseResult,
+  ProviderAdapterRequest,
+  ProviderConnectionTestResult,
+} from "./provider/index.js";
 
 export type DatabaseHealthCheck = () => Promise<boolean>;
 

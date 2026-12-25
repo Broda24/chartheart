@@ -8,11 +8,13 @@ import type {
 import {
   PROVIDER_DEFINITIONS,
   VaultLockedError,
+  isRetryableProviderTestReason,
   loadVaultKeyring,
   openSecret,
   providerDefinition,
   providerDeleteResponseSchema,
   providerIdSchema,
+  providerRetryGuidance,
   providerSaveRequestSchema,
   providerSaveResponseSchema,
   providerSettingsResponseSchema,
@@ -23,13 +25,13 @@ import {
   trimTrailingSlashes,
   vaultLockedMessage,
   type AuditStore,
+  type ProviderCapabilityDefinition,
   type ProviderDefinition,
   type ProviderId,
   type ProviderSecretField,
   type ProviderSettingsResponse,
   type ProviderState,
   type ProviderStatus,
-  type ProviderTestReason,
   type VaultKeyring,
   type VaultLockReason,
   type VaultStatus,
@@ -38,8 +40,10 @@ import { getRequestAdminEmail } from "./auth.js";
 import {
   createFetchProviderTransport,
   runProviderConnectionTest,
+  type ProviderConnectionTestResult,
   type ProviderTransport,
 } from "./providers.js";
+import { failureResult } from "./provider/types.js";
 
 export class SettingsHttpError extends Error {
   readonly statusCode: number;
@@ -146,6 +150,68 @@ function normalizeBaseUrl(raw: string): string | null {
   return `${url.origin}${pathname}`;
 }
 
+function resolveProviderCapabilities(
+  definition: ProviderDefinition,
+  usable: boolean,
+  lastTest: ProviderStatus["lastTest"],
+): ProviderStatus["capabilities"] {
+  return definition.capabilities.map(
+    (capability: ProviderCapabilityDefinition) => {
+      let state: "available" | "gap";
+      let note: string | null;
+      if (capability.availability === "planned") {
+        state = "gap";
+        note = capability.gapNote ?? capability.note;
+      } else if (capability.availability === "requires_credentials") {
+        if (usable) {
+          state = "available";
+          note = capability.note;
+        } else {
+          state = "gap";
+          note =
+            lastTest?.outcome === "failed"
+              ? providerTestReasonMessage(
+                  lastTest.reason ?? "provider_unavailable",
+                )
+              : (capability.gapNote ?? capability.note);
+        }
+      } else {
+        state = "available";
+        note = capability.note;
+      }
+
+      if (
+        definition.id === "alpaca" &&
+        capability.id === "us_equities_market_data"
+      ) {
+        if (usable) {
+          note =
+            lastTest?.outcome === "success"
+              ? "Connection test succeeded; quote adapter wiring follows in a later ticket."
+              : "Credentials stored; run Test connection to validate them.";
+        } else {
+          note =
+            lastTest?.outcome === "failed"
+              ? providerTestReasonMessage(
+                  lastTest.reason ?? "provider_unavailable",
+                )
+              : "Add Alpaca API key ID and secret.";
+        }
+      }
+
+      return {
+        id: capability.id,
+        label: capability.label,
+        state,
+        note,
+        assetClasses: [...capability.assetClasses],
+        delayTier: capability.delayTier,
+        historyDepth: capability.historyDepth,
+      };
+    },
+  );
+}
+
 function buildProviderStatus(
   definition: ProviderDefinition,
   vaultStatus: VaultStatus,
@@ -175,10 +241,26 @@ function buildProviderStatus(
           reason:
             config.lastTestOutcome === "success" ? null : config.lastTestReason,
           testedAt: config.lastTestedAt,
+          retryable:
+            config.lastTestOutcome === "failed" &&
+            isRetryableProviderTestReason(config.lastTestReason),
+          retryGuidance:
+            config.lastTestOutcome === "failed"
+              ? providerRetryGuidance(config.lastTestReason)
+              : null,
         }
       : null;
 
-  const missingFields = definition.credentialFields.filter(
+  const requiredFields = definition.credentialFields.filter(
+    (field) => field.required,
+  );
+  const optionalFields = definition.credentialFields.filter(
+    (field) => !field.required,
+  );
+  const missingRequired = requiredFields.filter(
+    (field) => !storedTypes.has(field.name),
+  );
+  const missingOptional = optionalFields.filter(
     (field) => !storedTypes.has(field.name),
   );
   const missingConfig =
@@ -213,15 +295,35 @@ function buildProviderStatus(
   } else if (definition.authMode === "public") {
     state = "available";
     configured = true;
-  } else if (missingFields.length > 0) {
+  } else if (definition.authMode === "optional_key") {
+    if (missingConfig) {
+      state = "missing_configuration";
+      configured = false;
+      uniquePush(gaps, seenGaps, `${definition.name} Base URL is not configured.`);
+    } else if (missingOptional.length > 0) {
+      state = "available";
+      configured = true;
+      const labels = missingOptional
+        .map((field) => field.label.replace(/\s*\(optional\)$/i, ""))
+        .join(" and ");
+      uniquePush(
+        gaps,
+        seenGaps,
+        `${definition.name} optional ${labels} is not configured; keyless requests use the public rate limit.`,
+      );
+    } else {
+      state = "configured";
+      configured = true;
+    }
+  } else if (missingRequired.length > 0) {
     state = "missing_credentials";
     configured = false;
     uniquePush(
       gaps,
       seenGaps,
-      `${definition.name} ${missingFields
+      `${definition.name} ${missingRequired
         .map((field) => field.label)
-        .join(" and ")} ${missingFields.length > 1 ? "are" : "is"} not configured.`,
+        .join(" and ")} ${missingRequired.length > 1 ? "are" : "is"} not configured.`,
     );
   } else if (missingConfig) {
     state = "missing_configuration";
@@ -230,79 +332,27 @@ function buildProviderStatus(
   } else {
     state = "configured";
     configured = true;
-    if (lastTest?.outcome === "failed") {
-      uniquePush(
-        gaps,
-        seenGaps,
-        `Last connection test failed: ${providerTestReasonMessage(
-          lastTest.reason ?? "provider_unavailable",
-        )}`,
-      );
-    }
   }
 
-  const credentialUsable =
-    configured &&
-    state === "configured" &&
-    lastTest?.outcome !== "failed";
-
-  const capabilities: ProviderStatus["capabilities"] = [];
-  switch (definition.id) {
-    case "coinbase":
-      capabilities.push(
-        {
-          id: "crypto_spot_market_data",
-          label: "Crypto spot market data",
-          state: "available",
-          note: "Public BTC-USD spot quote feeds Market Pulse; additional symbols arrive in M2.",
-        },
-        {
-          id: "crypto_candle_history",
-          label: "Crypto candle history",
-          state: "gap",
-          note: "Coinbase candle history adapter arrives in M2.",
-        },
-      );
-      break;
-    case "alpaca":
-      capabilities.push({
-        id: "us_equities_market_data",
-        label: "US equities and ETFs market data",
-        state: credentialUsable ? "available" : "gap",
-        note: credentialUsable
-          ? lastTest?.outcome === "success"
-            ? "Connection test succeeded; quote adapter wiring follows in a later ticket."
-            : "Credentials stored; run Test connection to validate them."
-          : lastTest?.outcome === "failed"
-            ? providerTestReasonMessage(lastTest.reason ?? "provider_unavailable")
-            : "Add Alpaca API key ID and secret.",
-      });
-      break;
-    case "deepseek":
-      capabilities.push({
-        id: "ai_model_provider",
-        label: "DeepSeek AI provider",
-        state: "gap",
-        note: "AI chat and Daily Brief arrive in Ticket 40.",
-      });
-      break;
-    case "openai_compatible":
-      capabilities.push({
-        id: "openai_compatible_ai",
-        label: "OpenAI-compatible AI endpoint",
-        state: "gap",
-        note: "AI chat and Daily Brief arrive in Ticket 40.",
-      });
-      break;
-    case "ollama":
-      capabilities.push({
-        id: "local_ai",
-        label: "Local-only AI mode with Ollama",
-        state: "gap",
-        note: "Local-only AI mode and the Ollama adapter arrive in Ticket 40.",
-      });
-      break;
+  if (
+    state !== "locked" &&
+    lastTest?.outcome === "failed"
+  ) {
+    uniquePush(
+      gaps,
+      seenGaps,
+      `Last connection test failed: ${providerTestReasonMessage(
+        lastTest.reason ?? "provider_unavailable",
+      )}`,
+    );
   }
+
+  const usable = configured && lastTest?.outcome !== "failed";
+  const capabilities = resolveProviderCapabilities(
+    definition,
+    usable,
+    lastTest,
+  );
   for (const capability of capabilities) {
     if (capability.state === "gap" && capability.note !== null) {
       uniquePush(gaps, seenGaps, capability.note);
@@ -310,7 +360,24 @@ function buildProviderStatus(
   }
 
   return providerStatusSchema.parse({
-    ...definition,
+    id: definition.id,
+    name: definition.name,
+    category: definition.category,
+    authMode: definition.authMode,
+    description: definition.description,
+    credentialFields: definition.credentialFields.map((field) => ({
+      name: field.name,
+      label: field.label,
+      description: field.description,
+      required: field.required,
+    })),
+    configFields: definition.configFields.map((field) => ({
+      name: field.name,
+      label: field.label,
+      required: field.required,
+      placeholder: field.placeholder,
+    })),
+    testable: definition.testable,
     state,
     configured,
     stored: {
@@ -443,6 +510,16 @@ export class ProviderSettingsService {
     }> = [];
     for (const field of definition.credentialFields) {
       const value = parsed.data.credentials[field.name];
+      if (value === undefined) {
+        if (field.required) {
+          throw new SettingsHttpError(
+            400,
+            "validation_error",
+            `Enter a valid ${field.label}`,
+          );
+        }
+        continue;
+      }
       if (typeof value !== "string" || !PRINTABLE_SECRET_PATTERN.test(value)) {
         throw new SettingsHttpError(
           400,
@@ -451,6 +528,13 @@ export class ProviderSettingsService {
         );
       }
       values.push({ field: field.name, label: field.label, value });
+    }
+    if (values.length === 0) {
+      throw new SettingsHttpError(
+        400,
+        "validation_error",
+        "Enter at least one credential value",
+      );
     }
 
     if (definition.configFields.length === 0) {
@@ -680,9 +764,10 @@ export class ProviderSettingsService {
     const baseUrl = config?.baseUrl ?? null;
 
     const finish = async (
-      reason: ProviderTestReason | null,
+      result: ProviderConnectionTestResult,
     ): Promise<ReturnType<typeof providerTestResponseSchema.parse>> => {
-      const outcome = reason === null ? "success" : "failed";
+      const outcome = result.outcome;
+      const reason = result.reason;
       const testedAt = now;
       await this.#vaultStore.recordProviderTest({
         provider: definition.id,
@@ -711,27 +796,37 @@ export class ProviderSettingsService {
         result: {
           outcome,
           reason,
-          message: providerTestReasonMessage(reason),
+          message: result.message,
+          retryable: result.retryable,
+          retryAfterSeconds: result.retryAfterSeconds,
+          retryGuidance: result.retryGuidance,
           testedAt,
         },
       });
     };
 
-    if (definition.credentialFields.some((field) => !rowsByType.has(field.name))) {
-      return finish("missing_credentials");
+    if (
+      definition.credentialFields.some(
+        (field) => field.required && !rowsByType.has(field.name),
+      )
+    ) {
+      return finish(failureResult("missing_credentials"));
     }
     if (
       definition.configFields.some((field) => field.required) &&
       (baseUrl === null || baseUrl.length === 0)
     ) {
-      return finish("missing_configuration");
+      return finish(failureResult("missing_configuration"));
     }
 
     const secrets: Partial<Record<"api_key" | "api_secret", string>> = {};
     for (const field of definition.credentialFields) {
       const row = rowsByType.get(field.name);
       if (row === undefined) {
-        return finish("missing_credentials");
+        if (field.required) {
+          return finish(failureResult("missing_credentials"));
+        }
+        continue;
       }
       try {
         secrets[field.name] = openSecret({
@@ -759,11 +854,7 @@ export class ProviderSettingsService {
       },
       this.#transport,
     );
-    return finish(
-      result.outcome === "success"
-        ? null
-        : (result.reason ?? "provider_unavailable"),
-    );
+    return finish(result);
   }
 }
 

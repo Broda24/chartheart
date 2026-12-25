@@ -6,9 +6,12 @@ import {
   SERVICE_IDS,
   VaultLockedError,
   auditEventInputSchema,
+  isRetryableProviderTestReason,
   isServiceId,
+  providerRetryGuidance,
   providerSettingsResponseSchema,
   providerStatusSchema,
+  providerTestReasonMessage,
   vaultLockedMessage,
   vaultStatusSchema,
 } from "@chartheart/shared";
@@ -26,10 +29,17 @@ describe("shared service contracts", () => {
 });
 
 describe("provider registry and boundary schemas", () => {
-  it("defines public Coinbase and Ollama plus BYOK market and placeholder AI providers", () => {
+  it("defines public, BYOK and optional-key market, macro, sentiment, news and AI providers", () => {
     expect(PROVIDER_IDS).toEqual([
       "coinbase",
       "alpaca",
+      "treasury",
+      "fed_h10",
+      "bls",
+      "bea",
+      "rss",
+      "fear_greed",
+      "deribit",
       "deepseek",
       "openai_compatible",
       "ollama",
@@ -37,20 +47,98 @@ describe("provider registry and boundary schemas", () => {
     const byId = Object.fromEntries(
       PROVIDER_DEFINITIONS.map((definition) => [definition.id, definition]),
     );
-    expect(byId.coinbase).toMatchObject({ authMode: "public", testable: false });
+    expect(byId.coinbase).toMatchObject({
+      authMode: "public",
+      category: "market_data",
+      testable: true,
+    });
     expect(byId.coinbase?.credentialFields).toEqual([]);
-    expect(byId.ollama).toMatchObject({ authMode: "public", testable: false });
+    expect(byId.ollama).toMatchObject({
+      authMode: "public",
+      category: "ai",
+      testable: false,
+    });
     expect(byId.alpaca?.credentialFields.map((field) => field.name)).toEqual([
       "api_key",
       "api_secret",
     ]);
+    expect(byId.alpaca?.credentialFields.every((field) => field.required)).toBe(
+      true,
+    );
     expect(byId.deepseek?.credentialFields.map((field) => field.name)).toEqual(["api_key"]);
     expect(byId.openai_compatible?.configFields.map((field) => field.name)).toEqual([
       "base_url",
     ]);
+    for (const id of [
+      "treasury",
+      "fed_h10",
+      "rss",
+      "fear_greed",
+      "deribit",
+    ] as const) {
+      expect(byId[id]).toMatchObject({ authMode: "public", testable: true });
+      expect(byId[id]?.credentialFields).toEqual([]);
+    }
+    for (const id of ["bls", "bea"] as const) {
+      expect(byId[id]).toMatchObject({
+        authMode: "optional_key",
+        testable: true,
+      });
+      expect(byId[id]?.credentialFields).toMatchObject([
+        { name: "api_key", required: false },
+      ]);
+    }
+    expect(byId.treasury?.category).toBe("macro");
+    expect(byId.fear_greed?.category).toBe("sentiment");
+    expect(byId.deribit?.category).toBe("sentiment");
+    expect(byId.rss?.category).toBe("news");
     for (const definition of PROVIDER_DEFINITIONS) {
       expect(definition.description.length).toBeGreaterThan(0);
+      expect(definition.capabilities.length).toBeGreaterThan(0);
+      for (const capability of definition.capabilities) {
+        expect(capability.id.length).toBeGreaterThan(0);
+        expect(capability.label.length).toBeGreaterThan(0);
+        expect(capability.assetClasses).toBeDefined();
+        expect(capability.historyDepth).toBeDefined();
+        expect(capability.delayTier).toBeDefined();
+      }
     }
+    const coinbase = byId.coinbase?.capabilities[0];
+    expect(coinbase).toMatchObject({
+      id: "crypto_spot_market_data",
+      assetClasses: ["crypto"],
+      delayTier: "real-time",
+      availability: "available",
+    });
+    expect(coinbase?.historyDepth).toContain("Spot quote");
+    const fedH10 = byId.fed_h10?.capabilities[0];
+    expect(fedH10).toMatchObject({
+      assetClasses: ["usd_fx"],
+      delayTier: "eod",
+    });
+    expect(fedH10?.historyDepth).toContain("H.10");
+  });
+
+  it("normalizes provider failure retry guidance and retryability", () => {
+    expect(providerTestReasonMessage("rate_limited")).toBe(
+      "The provider is rate limiting requests. Try again later.",
+    );
+    expect(providerRetryGuidance(null)).toBeNull();
+    expect(providerRetryGuidance("rate_limited", 7)).toBe(
+      "Wait 7 seconds before retrying.",
+    );
+    expect(providerRetryGuidance("rate_limited")).toBe(
+      "Wait before retrying; the provider rate-limited the request.",
+    );
+    expect(providerRetryGuidance("network_error")).toContain("network connection");
+    expect(providerRetryGuidance("timeout")).toContain("timeout");
+    expect(providerRetryGuidance("invalid_credentials")).toContain("Review");
+    expect(isRetryableProviderTestReason("rate_limited")).toBe(true);
+    expect(isRetryableProviderTestReason("network_error")).toBe(true);
+    expect(isRetryableProviderTestReason("timeout")).toBe(true);
+    expect(isRetryableProviderTestReason("provider_unavailable")).toBe(true);
+    expect(isRetryableProviderTestReason("invalid_credentials")).toBe(false);
+    expect(isRetryableProviderTestReason(null)).toBe(false);
   });
 
   it("validates vault status, provider status and audit metadata without secret fields", () => {
@@ -74,8 +162,18 @@ describe("provider registry and boundary schemas", () => {
       authMode: "byok",
       description: "US equities and ETFs market data with your Alpaca API key and secret.",
       credentialFields: [
-        { name: "api_key", label: "API key ID", description: "Alpaca API key ID." },
-        { name: "api_secret", label: "API secret", description: "Alpaca API secret." },
+        {
+          name: "api_key",
+          label: "API key ID",
+          description: "Alpaca API key ID.",
+          required: true,
+        },
+        {
+          name: "api_secret",
+          label: "API secret",
+          description: "Alpaca API secret.",
+          required: true,
+        },
       ],
       configFields: [],
       testable: true,
@@ -85,7 +183,15 @@ describe("provider registry and boundary schemas", () => {
       config: { baseUrl: null },
       lastTest: null,
       capabilities: [
-        { id: "us_equities", label: "US equities and ETFs", state: "gap", note: "Configure credentials." },
+        {
+          id: "us_equities",
+          label: "US equities and ETFs",
+          state: "gap",
+          note: "Configure credentials.",
+          assetClasses: ["us_equities", "etfs"],
+          delayTier: "real-time",
+          historyDepth: "Daily bars",
+        },
       ],
       gaps: ["Alpaca API key and secret are not configured."],
     };

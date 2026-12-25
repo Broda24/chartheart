@@ -30,6 +30,16 @@ import type {
   ProviderHttpResponse,
   ProviderTransport,
 } from "../src/providers.js";
+import {
+  BEA_PROBE_FIXTURE,
+  BLS_PROBE_FIXTURE,
+  COINBASE_PROBE_FIXTURE,
+  DERIBIT_TICKER_FIXTURE,
+  FEAR_GREED_PROBE_FIXTURE,
+  FED_H10_CSV_FIXTURE,
+  RSS_FEED_FIXTURE,
+  TREASURY_PROBE_FIXTURE,
+} from "./support/provider-fixtures.js";
 
 const ADMIN_EMAIL = "operator@example.test";
 const ADMIN_PASSWORD = "correct-horse-battery";
@@ -225,7 +235,7 @@ describe("provider settings API and vault boundaries", () => {
     expect(harness.auditStore.snapshotEvents()).toEqual([]);
   });
 
-  it("exposes Coinbase as keyless public and placeholder AI providers with explicit gaps", async () => {
+  it("exposes the M1 provider registry with keyless, BYOK and optional-key capabilities and gaps", async () => {
     const harness = await createHarness();
     const response = await harness.app.inject({
       method: "GET",
@@ -244,8 +254,26 @@ describe("provider settings API and vault boundaries", () => {
     const byId = Object.fromEntries(
       settings.providers.map((provider) => [provider.id, provider]),
     );
+    expect(Object.keys(byId).sort()).toEqual(
+      [
+        "alpaca",
+        "bea",
+        "bls",
+        "coinbase",
+        "deepseek",
+        "deribit",
+        "fear_greed",
+        "fed_h10",
+        "ollama",
+        "openai_compatible",
+        "rss",
+        "treasury",
+      ].sort(),
+    );
     expect(byId.coinbase).toMatchObject({
       authMode: "public",
+      category: "market_data",
+      testable: true,
       state: "available",
       configured: true,
       credentialFields: [],
@@ -255,27 +283,76 @@ describe("provider settings API and vault boundaries", () => {
       expect.objectContaining({
         id: "crypto_spot_market_data",
         state: "available",
+        assetClasses: ["crypto"],
+        delayTier: "real-time",
       }),
       expect.objectContaining({
         id: "crypto_candle_history",
         state: "gap",
+        assetClasses: ["crypto"],
+        delayTier: "real-time",
       }),
     ]);
+    expect(byId.coinbase?.capabilities[0]?.historyDepth).toContain("Spot quote");
     expect(byId.coinbase?.gaps.join(" ")).toContain("M2");
+    for (const id of [
+      "treasury",
+      "fed_h10",
+      "rss",
+      "fear_greed",
+      "deribit",
+    ] as const) {
+      expect(byId[id]).toMatchObject({
+        authMode: "public",
+        state: "available",
+        configured: true,
+        credentialFields: [],
+        testable: true,
+      });
+      expect(
+        byId[id]?.capabilities.every((capability) => capability.state === "available"),
+      ).toBe(true);
+      expect(byId[id]?.capabilities[0]?.assetClasses.length ?? 0).toBeGreaterThan(0);
+      expect(byId[id]?.capabilities[0]?.delayTier).not.toBeNull();
+    }
+    expect(byId.treasury?.capabilities[0]?.delayTier).toBe("eod");
+    expect(byId.deribit?.capabilities.map((capability) => capability.id)).toEqual([
+      "crypto_dvol",
+      "crypto_perp_funding",
+    ]);
+    for (const id of ["bls", "bea"] as const) {
+      expect(byId[id]).toMatchObject({
+        authMode: "optional_key",
+        state: "available",
+        configured: true,
+        testable: true,
+      });
+      expect(byId[id]?.credentialFields[0]).toMatchObject({
+        name: "api_key",
+        required: false,
+      });
+      expect(byId[id]?.gaps.join(" ")).toContain("optional API key is not configured");
+      expect(byId[id]?.capabilities.every((capability) => capability.state === "available")).toBe(
+        true,
+      );
+    }
     expect(byId.ollama).toMatchObject({ authMode: "public", state: "available" });
     expect(byId.deepseek).toMatchObject({
       state: "missing_credentials",
       configured: false,
-      credentialFields: [{ name: "api_key", label: "API key" }],
+      credentialFields: [{ name: "api_key", label: "API key", required: true }],
     });
     expect(byId.alpaca?.state).toBe("missing_credentials");
     expect(byId.alpaca?.gaps.join(" ")).toContain("not configured");
     expect(byId.openai_compatible?.state).toBe("missing_credentials");
     expect(byId.openai_compatible?.configFields[0]?.name).toBe("base_url");
     for (const provider of settings.providers) {
-      expect(provider.capabilities.some((capability) => capability.state === "gap")).toBe(
-        true,
-      );
+      expect(provider.capabilities.length).toBeGreaterThan(0);
+      for (const capability of provider.capabilities) {
+        expect(capability.assetClasses).toBeDefined();
+        expect(capability.delayTier).toBeDefined();
+        expect(capability.historyDepth).toBeDefined();
+      }
       expect(JSON.stringify(provider)).not.toContain("apiKey");
       expect(JSON.stringify(provider)).not.toContain("masked");
     }
@@ -596,11 +673,14 @@ describe("provider settings API and vault boundaries", () => {
     });
     const untestable = await harness.app.inject({
       method: "POST",
-      url: "/api/settings/providers/coinbase/test",
+      url: "/api/settings/providers/ollama/test",
       headers: authHeaders(harness),
       payload: {},
     });
     expect(untestable.statusCode).toBe(400);
+    expect(untestable.json()).toMatchObject({
+      error: { code: "provider_not_testable" },
+    });
     const unknown = await harness.app.inject({
       method: "GET",
       url: "/api/settings/providers",
@@ -880,5 +960,321 @@ describe("provider settings API and vault boundaries", () => {
       .filter((event) => event.action === "vault.locked_denied")
       .at(-1);
     expect(lastDenied?.metadata.reason).toBe("decryption_failed");
+  });
+
+  it("tests keyless sources through the settings API and normalizes rate limits and network failures", async () => {
+    const requests: ProviderHttpRequest[] = [];
+    let nextResponse: ProviderHttpResponse | Error = {
+      status: 200,
+      body: COINBASE_PROBE_FIXTURE,
+    };
+    const transport: ProviderTransport = {
+      async request(input): Promise<ProviderHttpResponse> {
+        requests.push(input);
+        if (nextResponse instanceof Error) {
+          throw nextResponse;
+        }
+        return nextResponse;
+      },
+    };
+    const harness = await createHarness({ transport });
+
+    const coinbaseTest = await harness.app.inject({
+      method: "POST",
+      url: "/api/settings/providers/coinbase/test",
+      headers: authHeaders(harness),
+      payload: {},
+    });
+    expect(coinbaseTest.statusCode).toBe(200);
+    const coinbase = providerTestResponseSchema.parse(coinbaseTest.json());
+    expect(coinbase.result).toMatchObject({
+      outcome: "success",
+      reason: null,
+      retryable: false,
+      retryAfterSeconds: null,
+      retryGuidance: null,
+    });
+    expect(requests.at(-1)).toEqual({
+      url: "https://api.coinbase.com/v2/prices/BTC-USD/spot",
+      method: "GET",
+      headers: { accept: "application/json" },
+    });
+
+    const providerFixtures: ReadonlyArray<{
+      readonly provider: string;
+      readonly response: ProviderHttpResponse;
+      readonly expectedUrlPart: string;
+    }> = [
+      {
+        provider: "treasury",
+        response: { status: 200, body: TREASURY_PROBE_FIXTURE },
+        expectedUrlPart: "api.fiscaldata.treasury.gov",
+      },
+      {
+        provider: "fed_h10",
+        response: { status: 200, body: FED_H10_CSV_FIXTURE },
+        expectedUrlPart: "federalreserve.gov/datadownload/Output.aspx?rel=H10",
+      },
+      {
+        provider: "rss",
+        response: { status: 200, body: RSS_FEED_FIXTURE },
+        expectedUrlPart: "federalreserve.gov/feeds/press_all.xml",
+      },
+      {
+        provider: "fear_greed",
+        response: { status: 200, body: FEAR_GREED_PROBE_FIXTURE },
+        expectedUrlPart: "api.alternative.me/fng/",
+      },
+      {
+        provider: "deribit",
+        response: { status: 200, body: DERIBIT_TICKER_FIXTURE },
+        expectedUrlPart: "deribit.com/api/v2/public/ticker",
+      },
+    ];
+    for (const fixture of providerFixtures) {
+      nextResponse = fixture.response;
+      const response = await harness.app.inject({
+        method: "POST",
+        url: `/api/settings/providers/${fixture.provider}/test`,
+        headers: authHeaders(harness),
+        payload: {},
+      });
+      expect(response.statusCode).toBe(200);
+      expect(providerTestResponseSchema.parse(response.json()).result.outcome).toBe(
+        "success",
+      );
+      expect(requests.at(-1)?.url).toContain(fixture.expectedUrlPart);
+    }
+
+    nextResponse = { status: 200, body: BEA_PROBE_FIXTURE };
+    const beaKey = syntheticSecret("bea-optional-key");
+    const beaSave = await harness.app.inject({
+      method: "PUT",
+      url: "/api/settings/providers/bea/credentials",
+      headers: authHeaders(harness),
+      payload: { credentials: { api_key: beaKey } },
+    });
+    expect(beaSave.statusCode).toBe(200);
+    expect(beaSave.body).not.toContain(beaKey);
+    const beaSaved = providerSaveResponseSchema.parse(beaSave.json());
+    expect(beaSaved.provider).toMatchObject({
+      id: "bea",
+      authMode: "optional_key",
+      state: "configured",
+      configured: true,
+      stored: { fields: ["api_key"] },
+    });
+    expect(beaSaved.provider.gaps.join(" ")).not.toContain("optional API key is not configured");
+    const beaTest = await harness.app.inject({
+      method: "POST",
+      url: "/api/settings/providers/bea/test",
+      headers: authHeaders(harness),
+      payload: {},
+    });
+    expect(beaTest.statusCode).toBe(200);
+    expect(providerTestResponseSchema.parse(beaTest.json()).result.outcome).toBe(
+      "success",
+    );
+    expect(requests.at(-1)?.url).toContain(`UserID=${beaKey}`);
+    expect(beaTest.body).not.toContain(beaKey);
+
+    nextResponse = {
+      status: 429,
+      body: { error: "slow down" },
+      headers: { "retry-after": "12" },
+    };
+    const limitedTest = await harness.app.inject({
+      method: "POST",
+      url: "/api/settings/providers/bea/test",
+      headers: authHeaders(harness),
+      payload: {},
+    });
+    expect(limitedTest.statusCode).toBe(200);
+    const limited = providerTestResponseSchema.parse(limitedTest.json());
+    expect(limited.result).toMatchObject({
+      outcome: "failed",
+      reason: "rate_limited",
+      retryable: true,
+      retryAfterSeconds: 12,
+      retryGuidance: "Wait 12 seconds before retrying.",
+    });
+    expect(limited.provider.lastTest).toMatchObject({
+      outcome: "failed",
+      reason: "rate_limited",
+      retryable: true,
+      retryGuidance: "Wait before retrying; the provider rate-limited the request.",
+    });
+    expect(limited.provider.gaps.join(" ")).toContain(
+      "Last connection test failed: The provider is rate limiting requests. Try again later.",
+    );
+    expect(limitedTest.body).not.toContain(beaKey);
+
+    nextResponse = new Error("synthetic network failure");
+    const networkTest = await harness.app.inject({
+      method: "POST",
+      url: "/api/settings/providers/bea/test",
+      headers: authHeaders(harness),
+      payload: {},
+    });
+    expect(networkTest.statusCode).toBe(200);
+    const network = providerTestResponseSchema.parse(networkTest.json());
+    expect(network.result).toMatchObject({
+      outcome: "failed",
+      reason: "network_error",
+      retryable: true,
+      retryAfterSeconds: null,
+      retryGuidance: "Check the app container network connection and retry.",
+    });
+    expect(networkTest.body).not.toContain(beaKey);
+
+    const removeBea = await harness.app.inject({
+      method: "DELETE",
+      url: "/api/settings/providers/bea/credentials",
+      headers: authHeaders(harness),
+    });
+    expect(removeBea.statusCode).toBe(200);
+    const beaDeleted = providerDeleteResponseSchema.parse(removeBea.json());
+    expect(beaDeleted.provider).toMatchObject({
+      id: "bea",
+      state: "available",
+      configured: true,
+      stored: { fields: [] },
+    });
+    expect(beaDeleted.provider.gaps.join(" ")).toContain(
+      "BEA optional API key is not configured",
+    );
+
+    const emptyOptionalSave = await harness.app.inject({
+      method: "PUT",
+      url: "/api/settings/providers/bea/credentials",
+      headers: authHeaders(harness),
+      payload: { credentials: { api_key: "" } },
+    });
+    expect(emptyOptionalSave.statusCode).toBe(400);
+    expect(emptyOptionalSave.json()).toMatchObject({
+      error: { code: "validation_error" },
+    });
+    const auditText = JSON.stringify(harness.auditStore.snapshotEvents());
+    expect(auditText).not.toContain(beaKey);
+    expect(harness.logs.join("\n")).not.toContain(beaKey);
+    expect(JSON.stringify(harness.vaultStore.snapshotSecrets())).not.toContain(beaKey);
+  });
+
+  it("saves, tests and deletes optional BLS keys and reports key-missing state before and after", async () => {
+    const requests: ProviderHttpRequest[] = [];
+    let nextResponse: ProviderHttpResponse = {
+      status: 200,
+      body: BLS_PROBE_FIXTURE,
+    };
+    const transport: ProviderTransport = {
+      async request(input): Promise<ProviderHttpResponse> {
+        requests.push(input);
+        return nextResponse;
+      },
+    };
+    const harness = await createHarness({ transport });
+    const blsKey = syntheticSecret("bls-optional-key");
+
+    const initial = await harness.app.inject({
+      method: "GET",
+      url: "/api/settings/providers",
+      headers: { cookie: harness.cookie },
+    });
+    const initialBls = providerSettingsResponseSchema
+      .parse(initial.json())
+      .providers.find((provider) => provider.id === "bls");
+    expect(initialBls).toMatchObject({
+      authMode: "optional_key",
+      state: "available",
+      configured: true,
+    });
+    expect(initialBls?.gaps.join(" ")).toContain(
+      "BLS optional API key is not configured; keyless requests use the public rate limit.",
+    );
+
+    const keylessTest = await harness.app.inject({
+      method: "POST",
+      url: "/api/settings/providers/bls/test",
+      headers: authHeaders(harness),
+      payload: {},
+    });
+    expect(keylessTest.statusCode).toBe(200);
+    expect(providerTestResponseSchema.parse(keylessTest.json()).result.outcome).toBe(
+      "success",
+    );
+    expect(requests.at(-1)).toMatchObject({
+      url: "https://api.bls.gov/publicAPI/v1/timeseries/data/",
+      method: "POST",
+    });
+    expect(requests.at(-1)?.body ?? "").not.toContain("registrationkey");
+
+    const save = await harness.app.inject({
+      method: "PUT",
+      url: "/api/settings/providers/bls/credentials",
+      headers: authHeaders(harness),
+      payload: { credentials: { api_key: blsKey } },
+    });
+    expect(save.statusCode).toBe(200);
+    expect(save.body).not.toContain(blsKey);
+    expect(providerSaveResponseSchema.parse(save.json()).provider).toMatchObject({
+      state: "configured",
+      configured: true,
+      stored: { fields: ["api_key"] },
+    });
+
+    const keyedTest = await harness.app.inject({
+      method: "POST",
+      url: "/api/settings/providers/bls/test",
+      headers: authHeaders(harness),
+      payload: {},
+    });
+    expect(keyedTest.statusCode).toBe(200);
+    expect(providerTestResponseSchema.parse(keyedTest.json()).result.outcome).toBe(
+      "success",
+    );
+    expect(requests.at(-1)?.url).toBe(
+      "https://api.bls.gov/publicAPI/v2/timeseries/data/",
+    );
+    expect(requests.at(-1)?.body ?? "").toContain(blsKey);
+    expect(keyedTest.body).not.toContain(blsKey);
+
+    nextResponse = {
+      status: 200,
+      body: {
+        status: "REQUEST_NOT_PROCESSED",
+        message: [`Invalid registrationkey ${blsKey}`],
+      },
+    };
+    const invalidKeyTest = await harness.app.inject({
+      method: "POST",
+      url: "/api/settings/providers/bls/test",
+      headers: authHeaders(harness),
+      payload: {},
+    });
+    expect(invalidKeyTest.statusCode).toBe(200);
+    const invalidKey = providerTestResponseSchema.parse(invalidKeyTest.json());
+    expect(invalidKey.result).toMatchObject({
+      outcome: "failed",
+      reason: "invalid_credentials",
+    });
+    expect(invalidKeyTest.body).not.toContain(blsKey);
+
+    const remove = await harness.app.inject({
+      method: "DELETE",
+      url: "/api/settings/providers/bls/credentials",
+      headers: authHeaders(harness),
+    });
+    expect(remove.statusCode).toBe(200);
+    const removed = providerDeleteResponseSchema.parse(remove.json());
+    expect(removed.provider).toMatchObject({
+      state: "available",
+      configured: true,
+      stored: { fields: [] },
+    });
+    expect(removed.provider.gaps.join(" ")).toContain(
+      "BLS optional API key is not configured",
+    );
+    expect(JSON.stringify(harness.auditStore.snapshotEvents())).not.toContain(blsKey);
+    expect(harness.logs.join("\n")).not.toContain(blsKey);
   });
 });

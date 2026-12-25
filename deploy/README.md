@@ -160,15 +160,21 @@ auth mutations):
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/api/settings/providers` | Vault status and provider status/capability gaps/metadata only |
-| `PUT` | `/api/settings/providers/:provider/credentials` | Save or replace encrypted credentials (plus Base URL for OpenAI-compatible) |
+| `GET` | `/api/settings/providers` | Vault status and provider status, capability metadata/gaps, last-test retry guidance (never secrets) |
+| `PUT` | `/api/settings/providers/:provider/credentials` | Save or replace encrypted credentials (plus Base URL for OpenAI-compatible); BLS/BEA accept an optional API key |
 | `DELETE` | `/api/settings/providers/:provider/credentials` | Delete stored credentials |
 | `POST` | `/api/settings/providers/:provider/test` | Decrypt server-side and test the provider contract via an outgoing call (offline fixtures in CI) |
 
-Coinbase is exposed as keyless public; Alpaca needs API key + secret; DeepSeek,
-OpenAI-compatible and Ollama are placeholder AI providers with explicit gaps
-until Ticket 40 (no AI chat is implemented). Provider keys are never displayed,
-not even masked suffixes.
+The M1 registry exposes keyless public Coinbase, US Treasury, Fed H.10,
+official RSS, Alternative.me Fear & Greed and Deribit (DVOL/funding); BYOK
+Alpaca; optional-key BLS and BEA (keyless access remains available with an
+explicit key-missing gap and lower public rate limits); and placeholder
+DeepSeek, OpenAI-compatible and Ollama AI providers with explicit gaps until
+Ticket 40 (no AI chat is implemented). Capability entries include asset
+classes, live/delayed/EOD delay tier and history depth. Connection failures are
+normalized (including rate limits with `Retry-After` guidance and network
+errors) and shown with retry guidance. Provider keys are never displayed, not
+even masked suffixes.
 
 The append-only `audit_events` table records provider credential changes,
 connection test outcomes, vault rotation and locked-vault denials with metadata

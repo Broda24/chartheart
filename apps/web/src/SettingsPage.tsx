@@ -24,6 +24,26 @@ const STATE_LABELS: Record<ProviderStatus["state"], string> = {
   locked: "Vault locked",
 };
 
+const CATEGORY_LABELS: Record<ProviderStatus["category"], string> = {
+  market_data: "Market data",
+  macro: "Macro",
+  sentiment: "Sentiment",
+  news: "News",
+  ai: "AI",
+};
+
+const AUTH_MODE_LABELS: Record<ProviderStatus["authMode"], string> = {
+  public: "Keyless public",
+  byok: "BYOK encrypted",
+  optional_key: "Optional key",
+};
+
+const DELAY_TIER_LABELS: Record<"real-time" | "delayed" | "eod", string> = {
+  "real-time": "Real-time",
+  delayed: "Delayed",
+  eod: "End of day",
+};
+
 const TEST_REASON_LABELS: Record<string, string> = {
   missing_credentials: "required credentials are missing",
   missing_configuration: "the provider Base URL is missing",
@@ -32,6 +52,7 @@ const TEST_REASON_LABELS: Record<string, string> = {
   provider_unavailable: "the provider returned an error",
   invalid_response: "the provider returned an invalid response",
   network_error: "the provider could not be reached",
+  timeout: "the provider did not respond before the timeout",
   missing_key_file: "the vault keyring file is not configured",
   key_file_unreadable: "the vault keyring file could not be read",
   keyring_invalid: "the vault keyring file is invalid",
@@ -154,9 +175,9 @@ function ProviderCard({
     pending !== null && pending.providerId === provider.id ? pending.action : null;
   const storedFields = new Set(provider.stored.fields);
   const hasStoredCredentials = provider.stored.fields.length > 0;
-  const requiredCredentialsPresent = provider.credentialFields.every((field) =>
-    storedFields.has(field.name),
-  );
+  const requiredCredentialsPresent = provider.credentialFields
+    .filter((field) => field.required)
+    .every((field) => storedFields.has(field.name));
   const requiredConfigPresent = provider.configFields
     .filter((field) => field.required)
     .every(() => (provider.config.baseUrl ?? "").length > 0);
@@ -183,6 +204,9 @@ function ProviderCard({
       className={`card provider-card provider-state-${provider.state}`}
       aria-labelledby={`provider-${provider.id}-title`}
       data-provider={provider.id}
+      data-provider-state={provider.state}
+      data-auth-mode={provider.authMode}
+      data-category={provider.category}
     >
       <header className="provider-head">
         <div>
@@ -191,10 +215,10 @@ function ProviderCard({
               {provider.name}
             </h2>
             <span className="badge">
-              {provider.category === "market_data" ? "Market data" : "AI"}
+              {CATEGORY_LABELS[provider.category]}
             </span>
             <span className="badge">
-              {provider.authMode === "public" ? "Keyless public" : "BYOK encrypted"}
+              {AUTH_MODE_LABELS[provider.authMode]}
             </span>
           </div>
           <p className="provider-description muted">{provider.description}</p>
@@ -236,39 +260,73 @@ function ProviderCard({
               <p className="small mono">Base URL: {provider.config.baseUrl}</p>
             )}
             {provider.lastTest === null ? null : (
-              <p
-                className={`small last-test last-test-${provider.lastTest.outcome}`}
-              >
-                Last connection test{" "}
-                {provider.lastTest.outcome === "success" ? "succeeded" : "failed"}
-                {provider.lastTest.reason === null
-                  ? ""
-                  : `: ${testReasonLabel(provider.lastTest.reason) ?? provider.lastTest.reason}`}{" "}
-                · {formatTimestamp(provider.lastTest.testedAt)}
-              </p>
+              <>
+                <p
+                  className={`small last-test last-test-${provider.lastTest.outcome}`}
+                >
+                  Last connection test{" "}
+                  {provider.lastTest.outcome === "success" ? "succeeded" : "failed"}
+                  {provider.lastTest.reason === null
+                    ? ""
+                    : `: ${testReasonLabel(provider.lastTest.reason) ?? provider.lastTest.reason}`}{" "}
+                  · {formatTimestamp(provider.lastTest.testedAt)}
+                </p>
+                {provider.lastTest.retryGuidance === null ? null : (
+                  <p className="hint last-test-guidance">
+                    {provider.lastTest.retryGuidance}
+                  </p>
+                )}
+              </>
             )}
           </section>
 
           <section aria-label={`${provider.name} capabilities`}>
             <h3>Capabilities</h3>
             <ul className="capability-list">
-              {provider.capabilities.map((capability) => (
-                <li key={capability.id}>
-                  <div className="capability-row">
-                    <span>{capability.label}</span>
-                    <span
-                      className={`badge ${
-                        capability.state === "available" ? "badge-up" : "badge-warn"
-                      }`}
-                    >
-                      {capability.state === "available" ? "Available" : "Gap"}
-                    </span>
-                  </div>
-                  {capability.note === null ? null : (
-                    <p className="hint">{capability.note}</p>
-                  )}
-                </li>
-              ))}
+              {provider.capabilities.map((capability) => {
+                const metaParts: string[] = [];
+                if (capability.assetClasses.length > 0) {
+                  metaParts.push(
+                    `Asset classes: ${capability.assetClasses.join(", ")}`,
+                  );
+                }
+                if (capability.delayTier !== null) {
+                  metaParts.push(
+                    `Delay: ${DELAY_TIER_LABELS[capability.delayTier]}`,
+                  );
+                }
+                if (capability.historyDepth !== null) {
+                  metaParts.push(`History: ${capability.historyDepth}`);
+                }
+                return (
+                  <li
+                    key={capability.id}
+                    data-capability={capability.id}
+                    data-capability-state={capability.state}
+                  >
+                    <div className="capability-row">
+                      <span>{capability.label}</span>
+                      <span
+                        className={`badge ${
+                          capability.state === "available"
+                            ? "badge-up"
+                            : "badge-warn"
+                        }`}
+                      >
+                        {capability.state === "available" ? "Available" : "Gap"}
+                      </span>
+                    </div>
+                    {metaParts.length === 0 ? null : (
+                      <p className="hint capability-meta">
+                        {metaParts.join(" · ")}
+                      </p>
+                    )}
+                    {capability.note === null ? null : (
+                      <p className="hint">{capability.note}</p>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           </section>
         </div>
@@ -311,8 +369,12 @@ function ProviderCard({
                     disabled={lockedDisabled}
                     aria-label={`${provider.name} ${field.label}`}
                     aria-describedby={hintId}
-                    placeholder="Enter a new value"
-                    required
+                    placeholder={
+                      field.required
+                        ? "Enter a new value"
+                        : "Enter optional key"
+                    }
+                    required={field.required}
                   />
                   <p id={hintId} className="hint">
                     {field.description} Stored encrypted; existing values are never
@@ -600,6 +662,9 @@ export function SettingsPage({
       for (const field of provider.credentialFields) {
         const value = providerDraft[field.name] ?? "";
         if (value.trim().length === 0) {
+          if (!field.required) {
+            continue;
+          }
           setError({
             providerId: provider.id,
             message: `Enter ${field.label} before saving ${provider.name} credentials.`,
@@ -612,6 +677,21 @@ export function SettingsPage({
           return;
         }
         credentials[field.name] = value;
+      }
+      if (
+        provider.credentialFields.length > 0 &&
+        Object.keys(credentials).length === 0
+      ) {
+        setError({
+          providerId: provider.id,
+          message: `Enter ${provider.credentialFields[0]?.label ?? "a credential"} before saving ${provider.name} credentials.`,
+        });
+        if (typeof document !== "undefined" && provider.credentialFields[0] !== undefined) {
+          document
+            .getElementById(`${provider.id}-${provider.credentialFields[0].name}`)
+            ?.focus();
+        }
+        return;
       }
       let config: Record<string, string> | undefined;
       if (provider.configFields.length > 0) {
@@ -739,7 +819,11 @@ export function SettingsPage({
         } else {
           setError({
             providerId: provider.id,
-            message: `${provider.name} connection test failed: ${response.result.message}`,
+            message: `${provider.name} connection test failed: ${response.result.message}${
+              response.result.retryGuidance === null
+                ? ""
+                : ` ${response.result.retryGuidance}`
+            }`,
           });
         }
       } catch (testError) {
