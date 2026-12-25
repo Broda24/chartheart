@@ -2,16 +2,28 @@ import {
   useCallback,
   useEffect,
   useState,
+  type MouseEvent,
   type ReactElement,
 } from "react";
+import {
+  formatDelayTierLabel,
+  formatFreshnessLabel,
+  formatQuotePrice,
+  formatStaleThreshold,
+  formatUtcTimestamp,
+  tabularNumberClassName,
+} from "@chartheart/shared/display";
 import { ApiError, fetchMarketQuote } from "./api";
 import {
   BTC_USD_SYMBOL,
-  formatQuotePrice,
-  formatUtcTimestamp,
   parseMarketServerMessage,
   type MarketQuoteSnapshot,
 } from "./market";
+import { RegimeCard } from "./RegimeCard";
+import { SnapshotTiles } from "./SnapshotTiles";
+import { TopMovers } from "./TopMovers";
+import { WatchlistPanel } from "./WatchlistPanel";
+import { NewsCalendar } from "./NewsCalendar";
 
 export type MarketPulsePanelState =
   | { readonly kind: "loading" }
@@ -22,25 +34,6 @@ export type MarketPulsePanelState =
       readonly streamDisconnected: boolean;
       readonly streamProtocolError: string | null;
     };
-
-function delayTierLabel(delayTier: "real-time" | "delayed" | "eod"): string {
-  switch (delayTier) {
-    case "real-time":
-      return "Real-time";
-    case "delayed":
-      return "Delayed";
-    case "eod":
-      return "End of day";
-  }
-}
-
-function formatStaleThreshold(staleAfterMs: number): string {
-  if (staleAfterMs >= 1_000 && staleAfterMs % 1_000 === 0) {
-    const seconds = staleAfterMs / 1_000;
-    return `${seconds} s`;
-  }
-  return `${staleAfterMs} ms`;
-}
 
 function PanelHeader({
   sourceLabel,
@@ -53,7 +46,9 @@ function PanelHeader({
 }): ReactElement {
   return (
     <div className="card-head">
-      <div className="card-title">BTC-USD · Bitcoin spot</div>
+      <h2 id="market-quote-title" className="card-title">
+        BTC-USD · Bitcoin spot
+      </h2>
       <div className="market-badges">
         {sourceLabel === null ? (
           <span className="badge" data-testid="market-pulse-source">
@@ -73,7 +68,7 @@ function PanelHeader({
             data-freshness={freshness}
           >
             <span className="dot" aria-hidden="true" />
-            {freshness === "live" ? "Live" : "Stale"}
+            {formatFreshnessLabel(freshness)}
           </span>
         )}
         {delayTier === null ? null : (
@@ -82,7 +77,7 @@ function PanelHeader({
             data-testid="market-pulse-delay"
             data-delay-tier={delayTier}
           >
-            {delayTierLabel(delayTier as "real-time" | "delayed" | "eod")}
+            {formatDelayTierLabel(delayTier as "real-time" | "delayed" | "eod")}
           </span>
         )}
       </div>
@@ -124,7 +119,7 @@ export function MarketPulsePanel({
     return (
       <section
         className="card market-pulse-card"
-        aria-label="BTC-USD quote"
+        aria-labelledby="market-quote-title"
         data-testid="market-pulse-card"
         data-status="loading"
       >
@@ -151,7 +146,7 @@ export function MarketPulsePanel({
     return (
       <section
         className="card market-pulse-card"
-        aria-label="BTC-USD quote"
+        aria-labelledby="market-quote-title"
         data-testid="market-pulse-card"
         data-status="error"
       >
@@ -176,7 +171,7 @@ export function MarketPulsePanel({
     return (
       <section
         className="card market-pulse-card"
-        aria-label="BTC-USD quote"
+        aria-labelledby="market-quote-title"
         data-testid="market-pulse-card"
         data-status="empty"
       >
@@ -208,7 +203,7 @@ export function MarketPulsePanel({
     return (
       <section
         className="card market-pulse-card"
-        aria-label="BTC-USD quote"
+        aria-labelledby="market-quote-title"
         data-testid="market-pulse-card"
         data-status="error"
         data-error-code={error?.code}
@@ -245,13 +240,13 @@ export function MarketPulsePanel({
   const isStale = snapshot.status === "stale" || streamOnlyStale;
   const effectiveStatus = isStale ? "stale" : "live";
   const effectiveFreshness = isStale ? "stale" : "live";
-  const freshnessLabel = isStale ? "Stale" : "Live";
-  const delayLabel = delayTierLabel(quote.delayTier);
+  const freshnessLabel = formatFreshnessLabel(effectiveFreshness);
+  const delayLabel = formatDelayTierLabel(quote.delayTier);
 
   return (
     <section
       className={`card market-pulse-card market-pulse-${effectiveStatus}`}
-      aria-label="BTC-USD quote"
+      aria-labelledby="market-quote-title"
       data-testid="market-pulse-card"
       data-status={effectiveStatus}
       data-freshness={effectiveFreshness}
@@ -271,7 +266,7 @@ export function MarketPulsePanel({
       <div className="market-pulse-body">
         <div className="market-price-row">
           <span
-            className="market-price mono"
+            className={tabularNumberClassName("market-price mono")}
             data-testid="market-pulse-price"
             data-raw-price={quote.price}
           >
@@ -393,8 +388,12 @@ export function MarketPulsePanel({
 
 export function MarketPulse({
   onRefreshSession,
+  csrfToken,
+  onNavigate,
 }: {
   readonly onRefreshSession: () => Promise<void>;
+  readonly csrfToken?: string;
+  readonly onNavigate?: (to: string) => void;
 }): ReactElement {
   const [state, setState] = useState<MarketPulsePanelState>({ kind: "loading" });
   const [reloadToken, setReloadToken] = useState(0);
@@ -583,19 +582,71 @@ export function MarketPulse({
     setReloadToken((token) => token + 1);
   }, []);
 
+  const handleNavigation =
+    (to: string) =>
+    (event: MouseEvent<HTMLAnchorElement>): void => {
+      if (onNavigate === undefined) {
+        return;
+      }
+      event.preventDefault();
+      onNavigate(to);
+    };
+
   return (
-    <div className="market-page">
-      <div className="market-head">
+    <div
+      className="market-page"
+      aria-labelledby="market-pulse-title"
+      data-testid="market-pulse-page"
+    >
+      <header className="market-head market-head-row">
         <div>
-          <span className="eyebrow">Market Pulse · BTC-USD</span>
+          <span className="eyebrow">Deterministic market home · works without an LLM</span>
           <h1 id="market-pulse-title">Market Pulse</h1>
           <p className="muted">
-            Validated Bitcoin spot quote from Coinbase public market data,
-            updated live through the Chartheart server stream.
+            Validated macro-regime score, cross-asset snapshot, Watchlist, Top
+            Movers and official news/release calendar with explicit gaps.
           </p>
         </div>
+        <nav className="market-head-actions" aria-label="Market Pulse actions">
+          <a
+            className="btn btn-sm"
+            href="/charts"
+            onClick={handleNavigation("/charts")}
+          >
+            Open Charts
+          </a>
+          <a
+            className="btn btn-sm"
+            href="/settings"
+            onClick={handleNavigation("/settings")}
+          >
+            Providers &amp; keys
+          </a>
+        </nav>
+      </header>
+      <div className="mp-layout">
+        <div className="mp-top-grid">
+          <div className="mp-top-regime">
+            <RegimeCard onRefreshSession={onRefreshSession} />
+          </div>
+          <div className="mp-top-quote">
+            <MarketPulsePanel state={state} onRetry={retry} />
+          </div>
+        </div>
+        <SnapshotTiles onRefreshSession={onRefreshSession} />
+        <div className="mp-activity-grid">
+          <WatchlistPanel
+            {...(csrfToken === undefined ? {} : { csrfToken })}
+            onRefreshSession={onRefreshSession}
+            {...(onNavigate === undefined ? {} : { onNavigate })}
+          />
+          <TopMovers
+            onRefreshSession={onRefreshSession}
+            {...(onNavigate === undefined ? {} : { onNavigate })}
+          />
+        </div>
+        <NewsCalendar onRefreshSession={onRefreshSession} />
       </div>
-      <MarketPulsePanel state={state} onRetry={retry} />
     </div>
   );
 }

@@ -6,6 +6,14 @@ which has no `build:` section and runs the isolated `app`, `worker` and
 `postgres` services with the same caps, ports, secrets, healthchecks and
 environments as the local development stack in `compose.yaml`.
 
+The v0.2.0 M1 release candidate defaults `CHARTHEART_IMAGE` to
+`ghcr.io/broda24/chartheart:0.2.0`; the published digest, SBOM and signature
+are finalized by the orchestrator's tag workflow (see
+[`docs/releases/v0.2.0.md`](../releases/v0.2.0.md)). The v0.1.0 material below
+is preserved as published history; for v0.2.0 pin the digest from the GitHub
+Release once published and verify the new `/api/news/calendar` endpoint after
+login.
+
 ## Release artifact conventions
 
 - Registry: `ghcr.io/broda24/chartheart` (owner lowercase; the release workflow

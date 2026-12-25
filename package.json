@@ -1,6 +1,6 @@
 {
   "name": "chartheart",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Chartheart — self-hosted, AI-native market workstation monorepo",
@@ -26,6 +26,7 @@
     "@playwright/test": "^1.66.1",
     "@types/node": "^26.6.12",
     "eslint": "^10.17.0",
+    "fast-check": "^5.0.1",
     "globals": "^17.15.1",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.77.0",

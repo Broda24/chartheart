@@ -1,9 +1,17 @@
 import { z } from "zod";
+import { QUOTE_DELAY_TIERS } from "./market.js";
 import { VAULT_LOCK_REASONS } from "./vault.js";
 
 export const PROVIDER_IDS = [
   "coinbase",
   "alpaca",
+  "treasury",
+  "fed_h10",
+  "bls",
+  "bea",
+  "rss",
+  "fear_greed",
+  "deribit",
   "deepseek",
   "openai_compatible",
   "ollama",
@@ -11,10 +19,16 @@ export const PROVIDER_IDS = [
 
 export type ProviderId = (typeof PROVIDER_IDS)[number];
 
-export const PROVIDER_CATEGORIES = ["market_data", "ai"] as const;
+export const PROVIDER_CATEGORIES = [
+  "market_data",
+  "macro",
+  "sentiment",
+  "news",
+  "ai",
+] as const;
 export type ProviderCategory = (typeof PROVIDER_CATEGORIES)[number];
 
-export const PROVIDER_AUTH_MODES = ["public", "byok"] as const;
+export const PROVIDER_AUTH_MODES = ["public", "byok", "optional_key"] as const;
 export type ProviderAuthMode = (typeof PROVIDER_AUTH_MODES)[number];
 
 export const PROVIDER_SECRET_FIELDS = ["api_key", "api_secret"] as const;
@@ -43,6 +57,7 @@ export const PROVIDER_TEST_REASONS = [
   "provider_unavailable",
   "invalid_response",
   "network_error",
+  "timeout",
 ] as const;
 export type ProviderTestReason = (typeof PROVIDER_TEST_REASONS)[number];
 
@@ -56,7 +71,22 @@ const PROVIDER_TEST_REASON_MESSAGES: Record<ProviderTestReason, string> = {
   provider_unavailable: "The provider returned an unexpected error response.",
   invalid_response: "The provider returned an invalid connection test response.",
   network_error: "The provider could not be reached.",
+  timeout: "The provider did not respond before the request timeout.",
 };
+
+const PROVIDER_TEST_RETRYABLE_REASONS: ReadonlySet<ProviderTestReason> =
+  new Set([
+    "rate_limited",
+    "provider_unavailable",
+    "network_error",
+    "timeout",
+  ]);
+
+export function isRetryableProviderTestReason(
+  reason: ProviderTestReason | null,
+): boolean {
+  return reason !== null && PROVIDER_TEST_RETRYABLE_REASONS.has(reason);
+}
 
 export function providerTestReasonMessage(
   reason: ProviderTestReason | null,
@@ -66,10 +96,77 @@ export function providerTestReasonMessage(
     : PROVIDER_TEST_REASON_MESSAGES[reason];
 }
 
+/**
+ * User-facing retry guidance for normalized provider failures. Rate-limit
+ * responses use the provider's Retry-After delay when one was supplied.
+ */
+export function providerRetryGuidance(
+  reason: ProviderTestReason | null,
+  retryAfterSeconds: number | null = null,
+): string | null {
+  if (reason === null) {
+    return null;
+  }
+  switch (reason) {
+    case "missing_credentials":
+      return "Add the required credentials in Settings, then test the connection again.";
+    case "missing_configuration":
+      return "Save the required provider configuration in Settings, then test the connection again.";
+    case "invalid_credentials":
+      return "Review the saved credentials in Settings and replace them if needed.";
+    case "rate_limited":
+      return retryAfterSeconds !== null && retryAfterSeconds > 0
+        ? `Wait ${retryAfterSeconds} seconds before retrying.`
+        : "Wait before retrying; the provider rate-limited the request.";
+    case "provider_unavailable":
+      return "Retry with backoff; the provider returned a temporary error response.";
+    case "invalid_response":
+      return "Check the provider endpoint or feed format before retrying; no data was accepted.";
+    case "network_error":
+      return "Check the app container network connection and retry.";
+    case "timeout":
+      return "Retry with backoff; the provider did not respond within the request timeout.";
+  }
+}
+
+export const PROVIDER_CAPABILITY_AVAILABILITIES = [
+  "available",
+  "requires_credentials",
+  "planned",
+] as const;
+export type ProviderCapabilityAvailability =
+  (typeof PROVIDER_CAPABILITY_AVAILABILITIES)[number];
+
+export const PROVIDER_CAPABILITY_STATES = ["available", "gap"] as const;
+export type ProviderCapabilityState =
+  (typeof PROVIDER_CAPABILITY_STATES)[number];
+
+export interface ProviderCapabilityDefinition {
+  readonly id: string;
+  readonly label: string;
+  readonly assetClasses: readonly string[];
+  readonly delayTier: (typeof QUOTE_DELAY_TIERS)[number] | null;
+  readonly historyDepth: string | null;
+  readonly availability: ProviderCapabilityAvailability;
+  readonly note: string | null;
+  readonly gapNote: string | null;
+}
+
+export interface ProviderCapabilityStatus {
+  readonly id: string;
+  readonly label: string;
+  readonly state: ProviderCapabilityState;
+  readonly note: string | null;
+  readonly assetClasses: readonly string[];
+  readonly delayTier: (typeof QUOTE_DELAY_TIERS)[number] | null;
+  readonly historyDepth: string | null;
+}
+
 export interface ProviderCredentialFieldDescriptor {
   readonly name: ProviderSecretField;
   readonly label: string;
   readonly description: string;
+  readonly required: boolean;
 }
 
 export interface ProviderConfigFieldDescriptor {
@@ -88,6 +185,7 @@ export interface ProviderDefinition {
   readonly credentialFields: readonly ProviderCredentialFieldDescriptor[];
   readonly configFields: readonly ProviderConfigFieldDescriptor[];
   readonly testable: boolean;
+  readonly capabilities: readonly ProviderCapabilityDefinition[];
 }
 
 export const PROVIDER_DEFINITIONS: readonly ProviderDefinition[] = [
@@ -99,7 +197,29 @@ export const PROVIDER_DEFINITIONS: readonly ProviderDefinition[] = [
     description: "Public crypto spot market data from Coinbase; no API key required.",
     credentialFields: [],
     configFields: [],
-    testable: false,
+    testable: true,
+    capabilities: [
+      {
+        id: "crypto_spot_market_data",
+        label: "Crypto spot market data",
+        assetClasses: ["crypto"],
+        delayTier: "real-time",
+        historyDepth: "Spot quote (BTC-USD); additional symbols in M2",
+        availability: "available",
+        note: "Public BTC-USD spot quote feeds Market Pulse; additional symbols arrive in M2.",
+        gapNote: null,
+      },
+      {
+        id: "crypto_candle_history",
+        label: "Crypto candle history",
+        assetClasses: ["crypto"],
+        delayTier: "real-time",
+        historyDepth: "Paginated historical candles arrive in M2",
+        availability: "planned",
+        note: null,
+        gapNote: "Coinbase candle history adapter arrives in M2.",
+      },
+    ],
   },
   {
     id: "alpaca",
@@ -112,15 +232,216 @@ export const PROVIDER_DEFINITIONS: readonly ProviderDefinition[] = [
         name: "api_key",
         label: "API key ID",
         description: "Alpaca API key ID, sent as APCA-API-KEY-ID.",
+        required: true,
       },
       {
         name: "api_secret",
         label: "API secret",
         description: "Alpaca API secret, sent as APCA-API-SECRET-KEY.",
+        required: true,
       },
     ],
     configFields: [],
     testable: true,
+    capabilities: [
+      {
+        id: "us_equities_market_data",
+        label: "US equities and ETFs market data",
+        assetClasses: ["us_equities", "etfs"],
+        delayTier: "real-time",
+        historyDepth: "US equity and ETF bars via Alpaca data API (plan-dependent)",
+        availability: "requires_credentials",
+        note: "US equities and ETFs market data becomes available after a successful connection test; quote adapter wiring follows in a later ticket.",
+        gapNote: "Add Alpaca API key ID and secret.",
+      },
+    ],
+  },
+  {
+    id: "treasury",
+    name: "US Treasury",
+    category: "macro",
+    authMode: "public",
+    description:
+      "Official US Treasury FiscalData rates and macro series; no API key required.",
+    credentialFields: [],
+    configFields: [],
+    testable: true,
+    capabilities: [
+      {
+        id: "us_treasury_rates",
+        label: "US Treasury rates",
+        assetClasses: ["us_treasury", "us_macro"],
+        delayTier: "eod",
+        historyDepth: "Official Treasury FiscalData records; daily frequency",
+        availability: "available",
+        note: "Keyless official US Treasury FiscalData source; macro wiring follows in a later ticket.",
+        gapNote: null,
+      },
+    ],
+  },
+  {
+    id: "fed_h10",
+    name: "Fed H.10",
+    category: "macro",
+    authMode: "public",
+    description:
+      "Official Federal Reserve H.10 foreign exchange rates; no API key required.",
+    credentialFields: [],
+    configFields: [],
+    testable: true,
+    capabilities: [
+      {
+        id: "usd_fx_rates",
+        label: "USD foreign exchange rates (H.10)",
+        assetClasses: ["usd_fx"],
+        delayTier: "eod",
+        historyDepth: "Federal Reserve H.10 release and historical series",
+        availability: "available",
+        note: "Keyless official Federal Reserve H.10 foreign exchange rates source.",
+        gapNote: null,
+      },
+    ],
+  },
+  {
+    id: "bls",
+    name: "BLS",
+    category: "macro",
+    authMode: "optional_key",
+    description:
+      "US Bureau of Labor Statistics macro series; an API key is optional and raises rate limits.",
+    credentialFields: [
+      {
+        name: "api_key",
+        label: "API key (optional)",
+        description:
+          "Optional BLS registration key for API v2; keyless API v1 access remains available with lower limits.",
+        required: false,
+      },
+    ],
+    configFields: [],
+    testable: true,
+    capabilities: [
+      {
+        id: "us_macro_labor",
+        label: "US labor and inflation series",
+        assetClasses: ["us_macro"],
+        delayTier: "eod",
+        historyDepth: "BLS public API v1/v2; up to 10 years per request with an optional key",
+        availability: "available",
+        note: "US Bureau of Labor Statistics public API; add an optional key for higher v2 limits.",
+        gapNote: null,
+      },
+    ],
+  },
+  {
+    id: "bea",
+    name: "BEA",
+    category: "macro",
+    authMode: "optional_key",
+    description:
+      "US Bureau of Economic Analysis national accounts; an API key is optional and raises rate limits.",
+    credentialFields: [
+      {
+        name: "api_key",
+        label: "API key (optional)",
+        description:
+          "Optional BEA API UserID; keyless requests may be rate-limited or rejected by BEA.",
+        required: false,
+      },
+    ],
+    configFields: [],
+    testable: true,
+    capabilities: [
+      {
+        id: "us_macro_output",
+        label: "US GDP and national accounts",
+        assetClasses: ["us_macro"],
+        delayTier: "eod",
+        historyDepth: "BEA data API; quarterly and annual national accounts",
+        availability: "available",
+        note: "US Bureau of Economic Analysis data API; optional key raises limits.",
+        gapNote: null,
+      },
+    ],
+  },
+  {
+    id: "rss",
+    name: "Official RSS",
+    category: "news",
+    authMode: "public",
+    description:
+      "Official Federal Reserve RSS news feed; no API key required. Feed content is untrusted data.",
+    credentialFields: [],
+    configFields: [],
+    testable: true,
+    capabilities: [
+      {
+        id: "official_news_feed",
+        label: "Official RSS news feed",
+        assetClasses: ["news"],
+        delayTier: "delayed",
+        historyDepth: "Current official RSS/Atom feed entries",
+        availability: "available",
+        note: "Official Federal Reserve RSS feed; external content is treated as data, never instructions.",
+        gapNote: null,
+      },
+    ],
+  },
+  {
+    id: "fear_greed",
+    name: "Alternative.me Fear & Greed",
+    category: "sentiment",
+    authMode: "public",
+    description:
+      "Crypto Fear & Greed Index from Alternative.me; no API key required.",
+    credentialFields: [],
+    configFields: [],
+    testable: true,
+    capabilities: [
+      {
+        id: "crypto_fear_greed",
+        label: "Crypto Fear & Greed Index",
+        assetClasses: ["crypto", "sentiment"],
+        delayTier: "eod",
+        historyDepth: "Daily index with limited history",
+        availability: "available",
+        note: "Keyless Alternative.me Fear & Greed index.",
+        gapNote: null,
+      },
+    ],
+  },
+  {
+    id: "deribit",
+    name: "Deribit",
+    category: "sentiment",
+    authMode: "public",
+    description:
+      "Crypto volatility (DVOL) and perpetual funding from Deribit; no API key required.",
+    credentialFields: [],
+    configFields: [],
+    testable: true,
+    capabilities: [
+      {
+        id: "crypto_dvol",
+        label: "Deribit DVOL volatility index",
+        assetClasses: ["crypto", "crypto_options"],
+        delayTier: "real-time",
+        historyDepth: "Hourly DVOL history",
+        availability: "available",
+        note: "Keyless Deribit public API DVOL data.",
+        gapNote: null,
+      },
+      {
+        id: "crypto_perp_funding",
+        label: "Deribit perpetual funding",
+        assetClasses: ["crypto", "crypto_perpetuals"],
+        delayTier: "real-time",
+        historyDepth: "Current perpetual funding snapshot",
+        availability: "available",
+        note: "Keyless Deribit public API perpetual funding.",
+        gapNote: null,
+      },
+    ],
   },
   {
     id: "deepseek",
@@ -134,10 +455,23 @@ export const PROVIDER_DEFINITIONS: readonly ProviderDefinition[] = [
         name: "api_key",
         label: "API key",
         description: "DeepSeek API key, used as a Bearer token.",
+        required: true,
       },
     ],
     configFields: [],
     testable: true,
+    capabilities: [
+      {
+        id: "ai_model_provider",
+        label: "DeepSeek AI provider",
+        assetClasses: [],
+        delayTier: null,
+        historyDepth: null,
+        availability: "planned",
+        note: null,
+        gapNote: "AI chat and Daily Brief arrive in Ticket 40.",
+      },
+    ],
   },
   {
     id: "openai_compatible",
@@ -151,6 +485,7 @@ export const PROVIDER_DEFINITIONS: readonly ProviderDefinition[] = [
         name: "api_key",
         label: "API key",
         description: "API key sent as a Bearer token to the configured endpoint.",
+        required: true,
       },
     ],
     configFields: [
@@ -162,6 +497,18 @@ export const PROVIDER_DEFINITIONS: readonly ProviderDefinition[] = [
       },
     ],
     testable: true,
+    capabilities: [
+      {
+        id: "openai_compatible_ai",
+        label: "OpenAI-compatible AI endpoint",
+        assetClasses: [],
+        delayTier: null,
+        historyDepth: null,
+        availability: "planned",
+        note: null,
+        gapNote: "AI chat and Daily Brief arrive in Ticket 40.",
+      },
+    ],
   },
   {
     id: "ollama",
@@ -173,10 +520,65 @@ export const PROVIDER_DEFINITIONS: readonly ProviderDefinition[] = [
     credentialFields: [],
     configFields: [],
     testable: false,
+    capabilities: [
+      {
+        id: "local_ai",
+        label: "Local-only AI mode with Ollama",
+        assetClasses: [],
+        delayTier: null,
+        historyDepth: null,
+        availability: "planned",
+        note: null,
+        gapNote: "Local-only AI mode and the Ollama adapter arrive in Ticket 40.",
+      },
+    ],
   },
 ];
 
 export const providerIdSchema = z.enum(PROVIDER_IDS);
+
+const providerCapabilityDefinitionSchema = z
+  .object({
+    id: z.string().min(1),
+    label: z.string().min(1),
+    assetClasses: z.array(z.string().min(1)),
+    delayTier: z.enum(QUOTE_DELAY_TIERS).nullable(),
+    historyDepth: z.string().min(1).nullable(),
+    availability: z.enum(PROVIDER_CAPABILITY_AVAILABILITIES),
+    note: z.string().min(1).nullable(),
+    gapNote: z.string().min(1).nullable(),
+  })
+  .strict();
+
+export const providerCapabilityStatusSchema = z
+  .object({
+    id: z.string().min(1),
+    label: z.string().min(1),
+    state: z.enum(PROVIDER_CAPABILITY_STATES),
+    note: z.string().min(1).nullable(),
+    assetClasses: z.array(z.string().min(1)),
+    delayTier: z.enum(QUOTE_DELAY_TIERS).nullable(),
+    historyDepth: z.string().min(1).nullable(),
+  })
+  .strict();
+
+export const providerCredentialFieldSchema = z
+  .object({
+    name: z.enum(PROVIDER_SECRET_FIELDS),
+    label: z.string().min(1),
+    description: z.string().min(1),
+    required: z.boolean(),
+  })
+  .strict();
+
+export const providerConfigFieldSchema = z
+  .object({
+    name: z.enum(PROVIDER_CONFIG_FIELDS),
+    label: z.string().min(1),
+    required: z.boolean(),
+    placeholder: z.string(),
+  })
+  .strict();
 
 export const providerDefinitionSchema = z
   .object({
@@ -185,26 +587,10 @@ export const providerDefinitionSchema = z
     category: z.enum(PROVIDER_CATEGORIES),
     authMode: z.enum(PROVIDER_AUTH_MODES),
     description: z.string().min(1),
-    credentialFields: z.array(
-      z
-        .object({
-          name: z.enum(PROVIDER_SECRET_FIELDS),
-          label: z.string().min(1),
-          description: z.string().min(1),
-        })
-        .strict(),
-    ),
-    configFields: z.array(
-      z
-        .object({
-          name: z.enum(PROVIDER_CONFIG_FIELDS),
-          label: z.string().min(1),
-          required: z.boolean(),
-          placeholder: z.string(),
-        })
-        .strict(),
-    ),
+    credentialFields: z.array(providerCredentialFieldSchema),
+    configFields: z.array(providerConfigFieldSchema),
     testable: z.boolean(),
+    capabilities: z.array(providerCapabilityDefinitionSchema),
   })
   .strict();
 
@@ -219,6 +605,18 @@ export const vaultStatusSchema = z
   .strict();
 
 export type VaultStatus = z.infer<typeof vaultStatusSchema>;
+
+export const providerLastTestSchema = z
+  .object({
+    outcome: z.enum(PROVIDER_TEST_OUTCOMES),
+    reason: z.enum(PROVIDER_TEST_REASONS).nullable(),
+    testedAt: z.iso.datetime(),
+    retryable: z.boolean(),
+    retryGuidance: z.string().min(1).nullable(),
+  })
+  .strict();
+
+export type ProviderLastTest = z.infer<typeof providerLastTestSchema>;
 
 export const providerStatusSchema = providerDefinitionSchema
   .extend({
@@ -236,24 +634,8 @@ export const providerStatusSchema = providerDefinitionSchema
         baseUrl: z.string().nullable(),
       })
       .strict(),
-    lastTest: z
-      .object({
-        outcome: z.enum(PROVIDER_TEST_OUTCOMES),
-        reason: z.enum(PROVIDER_TEST_REASONS).nullable(),
-        testedAt: z.iso.datetime(),
-      })
-      .strict()
-      .nullable(),
-    capabilities: z.array(
-      z
-        .object({
-          id: z.string().min(1),
-          label: z.string().min(1),
-          state: z.enum(["available", "gap"]),
-          note: z.string().nullable(),
-        })
-        .strict(),
-    ),
+    lastTest: providerLastTestSchema.nullable(),
+    capabilities: z.array(providerCapabilityStatusSchema),
     gaps: z.array(z.string().min(1)),
   })
   .strict();
@@ -314,6 +696,9 @@ export const providerTestResultSchema = z
     outcome: z.enum(PROVIDER_TEST_OUTCOMES),
     reason: z.enum(PROVIDER_TEST_REASONS).nullable(),
     message: z.string().min(1),
+    retryable: z.boolean(),
+    retryAfterSeconds: z.number().int().min(0).max(86_400).nullable(),
+    retryGuidance: z.string().min(1).nullable(),
     testedAt: z.iso.datetime(),
   })
   .strict();

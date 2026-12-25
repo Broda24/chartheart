@@ -12,6 +12,8 @@ export const AUDIT_ACTIONS = [
   "provider.connection.tested",
   "vault.rotated",
   "vault.locked_denied",
+  "watchlist.symbol.added",
+  "watchlist.symbol.removed",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
@@ -48,6 +50,12 @@ export const auditMetadataSchema = z
       .max(64)
       .optional(),
     rowsReencrypted: z.number().int().nonnegative().max(1_000_000).optional(),
+    symbol: z
+      .string()
+      .min(1)
+      .max(32)
+      .regex(/^[A-Z0-9][A-Z0-9._/-]*$/)
+      .optional(),
   })
   .strict();
 

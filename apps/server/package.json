@@ -1,9 +1,9 @@
 {
   "name": "@chartheart/server",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Chartheart API server placeholder",
+  "description": "Chartheart Fastify API server: auth, vault, settings, market data, macro and news calendar",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -21,7 +21,8 @@
     "@fastify/rate-limit": "^11.3.1",
     "@fastify/static": "^11.0.0",
     "fastify": "^5.12.10",
-    "ws": "^8.23.4"
+    "ws": "^8.23.4",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/ws": "^8.18.2"

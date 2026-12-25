@@ -41,6 +41,225 @@ function normalizeColor(value: string): string {
   return color;
 }
 
+function colorLuminance(hex: string): number {
+  const normalized = normalizeColor(hex);
+  const match = /^#([0-9a-f]{6})$/.exec(normalized);
+  if (match === null) {
+    throw new Error(`Unsupported color value: ${hex}`);
+  }
+  const digits = match[1] ?? "";
+  const channels = [0, 2, 4].map((offset) => {
+    const channel = Number.parseInt(digits.slice(offset, offset + 2), 16) / 255;
+    return channel <= 0.03928
+      ? channel / 12.92
+      : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return (
+    0.2126 * (channels[0] ?? 0) +
+    0.7152 * (channels[1] ?? 0) +
+    0.0722 * (channels[2] ?? 0)
+  );
+}
+
+function contrastRatio(foreground: string, background: string): number {
+  const first = colorLuminance(foreground);
+  const second = colorLuminance(background);
+  const lighter = Math.max(first, second);
+  const darker = Math.min(first, second);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+async function verifyThemeContrast(page: Page): Promise<void> {
+  const tokens = await page.evaluate(() => {
+    const scope = globalThis as unknown as {
+      document: { documentElement: unknown };
+      getComputedStyle: (element: unknown) => {
+        getPropertyValue: (name: string) => string;
+      };
+    };
+    const style = scope.getComputedStyle(scope.document.documentElement);
+    const names = [
+      "--bg",
+      "--panel",
+      "--bg-2",
+      "--text",
+      "--text-strong",
+      "--muted",
+      "--link",
+      "--up",
+      "--down",
+      "--warn",
+      "--accent",
+    ];
+    const result: Record<string, string> = {};
+    for (const name of names) {
+      result[name] = style.getPropertyValue(name).trim();
+    }
+    return result;
+  });
+  const textPairs: readonly (readonly [string, string])[] = [
+    ["--text", "--bg"],
+    ["--text", "--panel"],
+    ["--text", "--bg-2"],
+    ["--text-strong", "--panel"],
+    ["--text-strong", "--bg-2"],
+    ["--muted", "--bg"],
+    ["--muted", "--panel"],
+    ["--muted", "--bg-2"],
+    ["--link", "--bg"],
+    ["--link", "--panel"],
+    ["--link", "--bg-2"],
+    ["--up", "--panel"],
+    ["--down", "--panel"],
+    ["--warn", "--panel"],
+    ["--up", "--bg-2"],
+    ["--down", "--bg-2"],
+    ["--warn", "--bg-2"],
+  ];
+  for (const [foreground, background] of textPairs) {
+    const fg = tokens[foreground] ?? "";
+    const bg = tokens[background] ?? "";
+    expect(
+      contrastRatio(fg, bg),
+      `${foreground} (${fg}) on ${background} (${bg})`,
+    ).toBeGreaterThanOrEqual(4.5);
+  }
+  expect(
+    contrastRatio("#ffffff", tokens["--accent"] ?? ""),
+    "primary button white on --accent",
+  ).toBeGreaterThanOrEqual(4.5);
+  expect(
+    contrastRatio(tokens["--accent"] ?? "", tokens["--bg"] ?? ""),
+    "focus ring --accent on --bg",
+  ).toBeGreaterThanOrEqual(3);
+}
+
+async function verifyKeyboardAndFocus(page: Page): Promise<void> {
+  const unnamed = await page.evaluate(() => {
+    const scope = globalThis as unknown as {
+      document: {
+        querySelector: (selector: string) => unknown;
+        querySelectorAll: (selector: string) => unknown[];
+        getElementById: (id: string) => { textContent?: string | null } | null;
+      };
+      getComputedStyle: (element: unknown) => { visibility: string };
+    };
+    const root = scope.document.querySelector(
+      '[data-testid="market-pulse-page"]',
+    );
+    if (root === null) {
+      return ["market-pulse-page root missing"];
+    }
+    const elements = scope.document.querySelectorAll(
+      '[data-testid="market-pulse-page"] a, [data-testid="market-pulse-page"] button, [data-testid="market-pulse-page"] input, [data-testid="market-pulse-page"] select, [data-testid="market-pulse-page"] textarea',
+    );
+    const missing: string[] = [];
+    for (const raw of elements) {
+      const element = raw as {
+        tagName?: string;
+        id?: string;
+        textContent?: string | null;
+        getAttribute?: (name: string) => string | null;
+        getClientRects?: () => { length: number }[];
+      };
+      if (element.getClientRects === undefined || element.getClientRects().length === 0) {
+        continue;
+      }
+      const ariaLabel = element.getAttribute?.("aria-label")?.trim() ?? "";
+      const ariaLabelledby =
+        element.getAttribute?.("aria-labelledby")?.trim() ?? "";
+      const title = element.getAttribute?.("title")?.trim() ?? "";
+      const text = element.textContent?.trim() ?? "";
+      let labelledByText = "";
+      if (ariaLabelledby.length > 0) {
+        labelledByText = ariaLabelledby
+          .split(/\s+/)
+          .map((id) => scope.document.getElementById(id)?.textContent?.trim() ?? "")
+          .join(" ")
+          .trim();
+      }
+      let labelText = "";
+      if (element.id !== undefined && element.id.length > 0) {
+        const label = scope.document.querySelector(
+          `label[for="${element.id}"]`,
+        ) as { textContent?: string | null } | null;
+        labelText = label?.textContent?.trim() ?? "";
+      }
+      if (
+        ariaLabel.length === 0 &&
+        labelledByText.length === 0 &&
+        title.length === 0 &&
+        text.length === 0 &&
+        labelText.length === 0
+      ) {
+        missing.push(element.tagName ?? "unknown");
+      }
+    }
+    return missing;
+  });
+  expect(unnamed).toEqual([]);
+
+  // Start keyboard navigation from the document and confirm focus moves to
+  // main workspace controls with a visible keyboard focus indicator.
+  await page.keyboard.press("Tab");
+  let reachedMain = false;
+  for (let step = 0; step < 16; step += 1) {
+    const focused = await page.evaluate(() => {
+      const scope = globalThis as unknown as {
+        document: {
+          activeElement: unknown;
+        };
+        getComputedStyle: (element: unknown) => {
+          outlineStyle: string;
+          outlineWidth: string;
+          outlineColor: string;
+          boxShadow: string;
+        };
+      };
+      const element = scope.document.activeElement as {
+        tagName?: string;
+        closest?: (selector: string) => unknown;
+        getAttribute?: (name: string) => string | null;
+      } | null;
+      if (element === null || element === undefined) {
+        return null;
+      }
+      const style = scope.getComputedStyle(element);
+      return {
+        tagName: element.tagName ?? "UNKNOWN",
+        label:
+          element.getAttribute?.("aria-label") ??
+          element.getAttribute?.("data-testid") ??
+          "",
+        inMain: Boolean(element.closest?.("main")),
+        outlineStyle: style.outlineStyle,
+        outlineWidth: style.outlineWidth,
+        outlineColor: style.outlineColor,
+        boxShadow: style.boxShadow,
+      };
+    });
+    expect(focused).not.toBeNull();
+    if (focused !== null) {
+      expect(focused.tagName).not.toBe("BODY");
+      const hasOutline =
+        focused.outlineStyle !== "none" &&
+        Number.parseFloat(focused.outlineWidth) >= 2 &&
+        focused.outlineColor !== "rgba(0, 0, 0, 0)";
+      const hasShadow =
+        focused.boxShadow !== "none" && focused.boxShadow.trim().length > 0;
+      expect(
+        hasOutline || hasShadow,
+        `keyboard focus indicator missing on ${focused.tagName} ${focused.label}`,
+      ).toBe(true);
+      if (focused.inMain) {
+        reachedMain = true;
+      }
+    }
+    await page.keyboard.press("Tab");
+  }
+  expect(reachedMain).toBe(true);
+}
+
 function psql(query: string): string {
   return execFileSync(
     "docker",
@@ -194,23 +413,72 @@ async function verifyMarketPulseSurface(page: Page): Promise<void> {
   ).toBeVisible();
   const card = page.getByTestId("market-pulse-card");
   await expect(card).toHaveAttribute("data-status", "live", { timeout: 15_000 });
+  await expect(page.getByTestId("regime-card")).toHaveAttribute(
+    "data-status",
+    "partial",
+    { timeout: 15_000 },
+  );
+  await expect(page.getByTestId("snapshot-tiles")).toHaveAttribute(
+    "data-state",
+    "ready",
+    { timeout: 15_000 },
+  );
+  await expect(page.getByTestId("watchlist")).toHaveAttribute(
+    "data-state",
+    "ready",
+    { timeout: 15_000 },
+  );
+  await expect(page.getByTestId("top-movers")).toHaveAttribute(
+    "data-state",
+    "ready",
+    { timeout: 15_000 },
+  );
+  await expect(page.getByTestId("news-calendar")).toHaveAttribute(
+    "data-state",
+    "ready",
+    { timeout: 15_000 },
+  );
 
   for (const viewport of VIEWPORTS) {
     await page.setViewportSize(viewport);
     for (const theme of THEMES) {
       await setTheme(page, theme);
       await expectNoHorizontalOverflow(page);
+      await verifyThemeContrast(page);
       await expect(card).toBeVisible();
+      await expect(page.getByTestId("regime-card")).toBeVisible();
+      await expect(page.getByTestId("regime-score")).toBeVisible();
       await expect(page.getByTestId("market-pulse-price")).toBeVisible();
       await expect(page.getByTestId("market-pulse-source-detail")).toBeVisible();
       await expect(page.getByTestId("market-pulse-as-of")).toBeVisible();
       await expect(page.getByTestId("market-pulse-retry")).toBeVisible();
+      await expect(page.getByTestId("snapshot-tile-crypto_majors")).toBeVisible();
+      await expect(page.getByTestId("snapshot-tile-us_10y")).toBeVisible();
+      await expect(page.getByTestId("watchlist")).toBeVisible();
+      await expect(page.getByTestId("top-movers")).toBeVisible();
+      await expect(page.getByTestId("news-calendar")).toBeVisible();
+      await expect(page.getByTestId("news-item-0")).toBeVisible();
+      await expect(page.getByTestId("news-source-bls")).toBeVisible();
+      await expect(page.getByTestId("news-source-bls")).toHaveAttribute(
+        "data-key-state",
+        "optional_key_missing",
+      );
+      await expect(page.getByTestId("release-gap-bea_gdp")).toContainText(
+        "BEA API UserID is not configured",
+      );
+      await expect(page.getByTestId("release-item-treasury_10y")).toBeVisible();
+      await expect(page.getByTestId("news-calendar-ai-badge")).toBeVisible();
+      await expect(page.getByRole("link", { name: "Open Charts" })).toBeVisible();
+      await expect(
+        page.getByRole("link", { name: "Providers & keys" }),
+      ).toBeVisible();
       await expect(page.getByRole("link", { name: "Market Pulse", exact: true })).toBeVisible();
       await expect(page.getByRole("link", { name: "Settings", exact: true })).toBeVisible();
       await expect(page.getByRole("button", { name: "Log out", exact: true })).toBeVisible();
       await expect(
         page.getByRole("button", { name: "Log out all sessions", exact: true }),
       ).toBeVisible();
+      await verifyKeyboardAndFocus(page);
     }
   }
 }
@@ -233,6 +501,9 @@ async function verifySettingsSurface(page: Page): Promise<void> {
       ).toBeVisible();
       await expect(page.locator('[data-provider="coinbase"]')).toBeVisible();
       await expect(page.locator('[data-provider="alpaca"]')).toBeVisible();
+      await expect(page.locator('[data-provider="treasury"]')).toBeVisible();
+      await expect(page.locator('[data-provider="bls"]')).toBeVisible();
+      await expect(page.locator('[data-provider="deribit"]')).toBeVisible();
       await expect(
         page.locator('[data-provider="openai_compatible"]'),
       ).toBeVisible();
@@ -241,6 +512,9 @@ async function verifySettingsSurface(page: Page): Promise<void> {
       ).toBeVisible();
       await expect(
         page.getByLabel("Alpaca API secret", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByLabel("BLS API key (optional)", { exact: true }),
       ).toBeVisible();
       await expect(
         page.getByLabel("OpenAI-compatible Base URL", { exact: true }),

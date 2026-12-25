@@ -83,11 +83,11 @@ afterEach(() => {
 });
 
 describe("release version metadata", () => {
-  it("uses version 0.1.0 across root, workspace manifests and Dockerfile with release notes", () => {
+  it("uses version 0.2.0 across root, workspace manifests and Dockerfile with release notes", () => {
     const rootPackage = JSON.parse(
       readFileSync(join(repoRoot, "package.json"), "utf8"),
     ) as { version?: string };
-    expect(rootPackage.version).toBe("0.1.0");
+    expect(rootPackage.version).toBe("0.2.0");
 
     for (const manifestPath of [
       "apps/server/package.json",
@@ -101,18 +101,19 @@ describe("release version metadata", () => {
       const manifest = JSON.parse(
         readFileSync(join(repoRoot, manifestPath), "utf8"),
       ) as { version?: string };
-      expect(manifest.version, manifestPath).toBe("0.1.0");
+      expect(manifest.version, manifestPath).toBe("0.2.0");
     }
 
     const dockerfile = readFileSync(join(repoRoot, "deploy", "Dockerfile"), "utf8");
-    expect(dockerfile).toMatch(/^ARG VERSION=0\.1\.0$/m);
+    expect(dockerfile).toMatch(/^ARG VERSION=0\.2\.0$/m);
+    expect(existsSync(join(repoRoot, "docs", "releases", "v0.2.0.md"))).toBe(true);
     expect(existsSync(join(repoRoot, "docs", "releases", "v0.1.0.md"))).toBe(true);
 
-    const valid = runNode("release-meta.mjs", ["--tag", "v0.1.0"]);
+    const valid = runNode("release-meta.mjs", ["--tag", "v0.2.0"]);
     expect(valid.status).toBe(0);
-    expect(valid.stdout).toContain("valid release v0.1.0");
+    expect(valid.stdout).toContain("valid release v0.2.0");
 
-    const mismatched = runNode("release-meta.mjs", ["--tag", "v0.1.1"]);
+    const mismatched = runNode("release-meta.mjs", ["--tag", "v0.2.1"]);
     expect(mismatched.status).not.toBe(0);
     expect(mismatched.stderr).toContain("does not match root package.json version");
   });
@@ -254,6 +255,7 @@ describe("release workflow", () => {
       "/api/auth/login",
       "/api/settings/providers",
       "/api/market/quote/BTC-USD",
+      "/api/news/calendar",
       "HostConfig.Memory",
       "worker-health",
     ]) {
@@ -352,7 +354,7 @@ describe("release Compose stack", () => {
     expect(release.name).toBe("chartheart");
     expect(Object.keys(release.services).sort()).toEqual(["app", "postgres", "worker"]);
     expect(releaseText).not.toMatch(/^\s*build:\s*/m);
-    const expectedImage = "${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.1.0}";
+    const expectedImage = "${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.2.0}";
     expect(release.services.app?.image).toBe(expectedImage);
     expect(release.services.worker?.image).toBe(expectedImage);
     expect(release.services.postgres?.image).toBe("postgres:17-alpine");
@@ -599,8 +601,79 @@ describe("M0 gate scripts and documentation", () => {
       "bodyBackgroundColor",
       "Switch to light theme",
       "Switch to dark theme",
+      "verifyThemeContrast",
+      "verifyKeyboardAndFocus",
+      "news-calendar",
     ]) {
       expect(designGate).toContain(expected);
     }
+  });
+
+  it("ships the M1 release notes, gate evidence, news calendar E2E and performance budget", () => {
+    const m1Notes = readFileSync(
+      join(repoRoot, "docs", "releases", "v0.2.0.md"),
+      "utf8",
+    );
+    for (const expected of [
+      "v0.2.0",
+      "M1 Market Pulse",
+      "Market Pulse",
+      "News",
+      "release calendar",
+      "Function",
+      "Design",
+      "Performance",
+      "Security",
+      "Operations",
+      "2.5 s",
+      "orchestrator",
+      "tag",
+      "digest",
+    ]) {
+      expect(m1Notes.toLowerCase()).toContain(expected.toLowerCase());
+    }
+    expect(m1Notes).not.toMatch(/published at .*releases\/tag\/v0\.2\.0/);
+
+    const gates = readFileSync(
+      join(repoRoot, "docs", "operations", "release-gates.md"),
+      "utf8",
+    );
+    for (const expected of [
+      "M1",
+      "M1 Market Pulse",
+      "news-calendar.spec.ts",
+      "performance.spec.ts",
+      "2.5 s",
+      "2,500",
+      "/api/news/calendar",
+      "optional-key",
+      "BLS",
+      "BEA",
+    ]) {
+      expect(gates.toLowerCase()).toContain(expected.toLowerCase());
+    }
+
+    for (const spec of [
+      "news-calendar.spec.ts",
+      "performance.spec.ts",
+      "design-gate.spec.ts",
+    ]) {
+      expect(existsSync(join(repoRoot, "e2e", spec))).toBe(true);
+    }
+    const performanceSpec = readFileSync(
+      join(repoRoot, "e2e", "performance.spec.ts"),
+      "utf8",
+    );
+    expect(performanceSpec).toContain("2500");
+    expect(performanceSpec).toContain("E2E_STARTPAGE_BUDGET_MS");
+    expect(performanceSpec).toContain("news-calendar");
+
+    const smokeScript = readFileSync(
+      join(repoRoot, "scripts", "compose-smoke.mjs"),
+      "utf8",
+    );
+    expect(smokeScript).toContain("/api/news/calendar");
+    expect(smokeScript).toContain("BLS optional API key is not configured");
+    expect(smokeScript).toContain("BEA API UserID is not configured");
   });
 });

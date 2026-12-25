@@ -26,6 +26,10 @@ build step. The shared application image is built from
   [`docs/operations/arcane-updates.md`](../docs/operations/arcane-updates.md).
 - Dependency update policy (Dependabot, grouped Vela/Pine stack, green gates):
   [`docs/operations/dependency-updates.md`](../docs/operations/dependency-updates.md).
+- v0.2.0 M1 release notes (release candidate; live publication pending
+  orchestrator) and M0/M1 gates:
+  [`docs/releases/v0.2.0.md`](../docs/releases/v0.2.0.md),
+  [`docs/operations/release-gates.md`](../docs/operations/release-gates.md).
 - v0.1.0 release notes and M0 gates:
   [`docs/releases/v0.1.0.md`](../docs/releases/v0.1.0.md),
   [`docs/operations/release-gates.md`](../docs/operations/release-gates.md).
@@ -34,7 +38,7 @@ build step. The shared application image is built from
 
 | Service | Build / image | Host port | Memory cap | Healthcheck |
 | --- | --- | --- | --- | --- |
-| `app` | `chartheart-core:local` (local build) / `${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.1.0}` in `compose.release.yaml` (server command) | `${CHARTHEART_PORT:-3000}` → `3000` | 768 MB | HTTP `GET /health` |
+| `app` | `chartheart-core:local` (local build) / `${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.2.0}` in `compose.release.yaml` (server command) | `${CHARTHEART_PORT:-3000}` → `3000` | 768 MB | HTTP `GET /health` |
 | `worker` | same image as `app` (worker command) | none | 512 MB | Postgres worker heartbeat via `worker-health` |
 | `postgres` | `postgres:17-alpine` | none | 768 MB | `pg_isready` |
 
@@ -160,15 +164,21 @@ auth mutations):
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/api/settings/providers` | Vault status and provider status/capability gaps/metadata only |
-| `PUT` | `/api/settings/providers/:provider/credentials` | Save or replace encrypted credentials (plus Base URL for OpenAI-compatible) |
+| `GET` | `/api/settings/providers` | Vault status and provider status, capability metadata/gaps, last-test retry guidance (never secrets) |
+| `PUT` | `/api/settings/providers/:provider/credentials` | Save or replace encrypted credentials (plus Base URL for OpenAI-compatible); BLS/BEA accept an optional API key |
 | `DELETE` | `/api/settings/providers/:provider/credentials` | Delete stored credentials |
 | `POST` | `/api/settings/providers/:provider/test` | Decrypt server-side and test the provider contract via an outgoing call (offline fixtures in CI) |
 
-Coinbase is exposed as keyless public; Alpaca needs API key + secret; DeepSeek,
-OpenAI-compatible and Ollama are placeholder AI providers with explicit gaps
-until Ticket 40 (no AI chat is implemented). Provider keys are never displayed,
-not even masked suffixes.
+The M1 registry exposes keyless public Coinbase, US Treasury, Fed H.10,
+official RSS, Alternative.me Fear & Greed and Deribit (DVOL/funding); BYOK
+Alpaca; optional-key BLS and BEA (keyless access remains available with an
+explicit key-missing gap and lower public rate limits); and placeholder
+DeepSeek, OpenAI-compatible and Ollama AI providers with explicit gaps until
+Ticket 40 (no AI chat is implemented). Capability entries include asset
+classes, live/delayed/EOD delay tier and history depth. Connection failures are
+normalized (including rate limits with `Retry-After` guidance and network
+errors) and shown with retry guidance. Provider keys are never displayed, not
+even masked suffixes.
 
 The append-only `audit_events` table records provider credential changes,
 connection test outcomes, vault rotation and locked-vault denials with metadata
@@ -237,11 +247,63 @@ See `README.md` for the validation and log-redaction contract.
 
 The test-only [`compose.e2e.yaml`](../compose.e2e.yaml) override adds a
 `coinbase-fixture` service on the internal `core` network and points `app` at
-it with short timeouts/intervals. Never include that override in production
-deployments; production `compose.yaml` defaults to the official Coinbase API.
+it with short timeouts/intervals. The fixture service also serves deterministic
+Alpaca snapshot/bar, US Treasury 10Y CSV and Fed H.10 CSV responses and exposes
+`GET /__fixture/market` with its validated dataset summary. Never include that
+override in production deployments; production `compose.yaml` defaults to the
+official Coinbase, Alpaca, US Treasury and Federal Reserve hosts.
 `scripts/coinbase-fixture-server.mjs` is used only by the smoke and Playwright
 tests and exposes a localhost-only control endpoint for deterministic valid,
-failure, invalid-payload and stale test scenarios.
+sparse, failure, invalid-payload and stale test scenarios.
+
+### Market snapshot, Watchlist and Top Movers
+
+All routes below require the Admin session; watchlist mutations also require
+the same `Origin`, `Sec-Fetch-Site: same-origin` and `X-CSRF-Token` checks as
+other mutations.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/market/snapshot` | Six validated snapshot tiles (US indices, crypto majors, US 10Y, DXY proxy, realised volatility, breadth) with source, unit, precision, delay and freshness metadata, or explicit gaps |
+| `GET` | `/api/market/watchlist` | Persisted watchlist symbols with validated price, 1D change, sparkline, day range/position, source and precision, plus available catalog symbols |
+| `POST` | `/api/market/watchlist` | Add a catalog symbol `{ "symbol": "BTC-USD" }`; audited as `watchlist.symbol.added` |
+| `DELETE` | `/api/market/watchlist/:symbol` | Remove a persisted symbol; audited as `watchlist.symbol.removed` |
+| `GET` | `/api/market/movers` | Crypto majors top-3 (Coinbase candles) and US large caps top-3 (Alpaca BYOK), with explicit gaps/partial coverage for missing inputs |
+| `GET` | `/api/macro/regime` | Deterministic Macro-Regime-Score snapshot with inputs, weights, scores, sources, timestamps, readings, releases and gaps |
+| `GET` | `/api/news/calendar` | Official Federal Reserve RSS news and validated Treasury/Fed H.10/BLS/BEA macro-release calendar with official allowlisted links, timestamps, release details and explicit BLS/BEA key-missing placeholders/gaps |
+
+Watchlist symbols persist in Postgres table `watchlist_symbols` (migrations
+`0008_expand_watchlist`, `0009_contract_watchlist`). Snapshot and watchlist
+values derive from the shared validation/freshness/display foundation: crypto
+values are validated hourly Coinbase candles, US equities/ETFs require decrypted
+Alpaca BYOK credentials inside the server, US 10Y comes from the official
+Treasury Daily Treasury Par Yield Curve CSV, and the DXY proxy comes from the
+Federal Reserve H.10 broad dollar index CSV. Missing keys/sources render
+explicit gaps with no fabricated values; provider failures label cached values
+stale, never live. The SPA exposes `/charts?symbol=...` as an explicit M2 Vela
+chart placeholder reached from watchlist/mover symbol links.
+
+The complete Market Pulse home also renders the official news/release calendar
+from `GET /api/news/calendar` (Admin session required, `Cache-Control:
+no-store`). News items come from the official Federal Reserve RSS feed with
+source attribution, published/fetched timestamps and allowlisted HTTPS links;
+macro release entries cover the validated US 10Y, Fed H.10 broad dollar, BLS
+CPI/unemployment and BEA GDP readings with release dates, as-of/fetched
+timestamps, units, frequency, delay tier and details. BLS without its optional
+key is labelled `optional_key_missing` while keyless v1 values remain visible;
+BEA without a UserID is labelled `key_missing` with an explicit gap/placeholder
+and no invented value or date. Malformed/non-official links and payloads are
+rejected server-side and client-side. The responsive dark/light Market Pulse
+grid is checked at 1366×768 and 1920×1080, including keyboard focus, contrast
+tokens, loading/error/empty states, chart/watchlist links and the ≤2.5 s
+warm-cache startpage budget in Playwright E2E.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CHARTHEART_ALPACA_BASE_URL` | `https://data.alpaca.markets` | Optional Alpaca data API base URL override (http/https, no credentials/query/hash); test Compose points this at the fixture service |
+| `CHARTHEART_TREASURY_YIELD_BASE_URL` | `https://home.treasury.gov` | Optional US Treasury base URL override for the official 10Y par yield CSV |
+| `CHARTHEART_FED_H10_BASE_URL` | `https://www.federalreserve.gov` | Optional Federal Reserve base URL override for the official H.10 CSV (macro ingestion and market data default) |
+| `CHARTHEART_MARKETDATA_FED_H10_BASE_URL` | unset | Optional market-data-only Fed H.10 override that takes precedence over `CHARTHEART_FED_H10_BASE_URL` for snapshot/watchlist metrics |
 
 ### Authentication, sessions and reverse proxy / TLS
 
@@ -395,6 +457,8 @@ E2E_SESSION_IDLE_TIMEOUT_SECONDS=8 \
 E2E_COMPOSE_PROJECT=chartheart-e2e \
 E2E_VAULT_KEYRING_PATH=secrets/vault_keyring.json \
 E2E_COINBASE_FIXTURE_URL=http://127.0.0.1:18080 \
+E2E_MACRO_FIXTURE_URL=http://127.0.0.1:18081 \
+E2E_STARTPAGE_BUDGET_MS=2500 \
   pnpm test:e2e
 docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e down --volumes --remove-orphans
 ```
@@ -427,7 +491,11 @@ Compose reads these optional values from `.env` or the caller environment:
 | `CHARTHEART_COINBASE_TIMEOUT_MS` | `5000` | Per-request Coinbase quote timeout |
 | `CHARTHEART_COINBASE_POLL_INTERVAL_MS` | `5000` | Coinbase quote poll interval |
 | `CHARTHEART_COINBASE_STALE_AFTER_MS` | `30000` | Freshness threshold before a quote is marked stale |
-| `CHARTHEART_FIXTURE_PORT` | `18080` | Test-only host port used by `compose.e2e.yaml` for the Coinbase fixture control endpoint |
+| `CHARTHEART_ALPACA_BASE_URL` | `https://data.alpaca.markets` | Optional Alpaca data API base URL override (fixture-only in `compose.e2e.yaml`) |
+| `CHARTHEART_TREASURY_YIELD_BASE_URL` | `https://home.treasury.gov` | Optional US Treasury base URL override for the official 10Y yield CSV |
+| `CHARTHEART_FED_H10_BASE_URL` | `https://www.federalreserve.gov` | Optional Federal Reserve base URL override for the official H.10 CSV (macro ingestion and market data default) |
+| `CHARTHEART_MARKETDATA_FED_H10_BASE_URL` | unset | Optional market-data-only Fed H.10 override that takes precedence over `CHARTHEART_FED_H10_BASE_URL` for snapshot/watchlist metrics |
+| `CHARTHEART_FIXTURE_PORT` | `18080` | Test-only host port used by `compose.e2e.yaml` for the fixture control endpoint |
 | `POSTGRES_USER` | `chartheart` | Postgres role (internal only) |
 | `POSTGRES_PASSWORD` | local placeholder | Postgres password (internal only) |
 | `POSTGRES_DB` | `chartheart` | Postgres database (internal only) |

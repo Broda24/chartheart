@@ -6,27 +6,27 @@ auditable AI Quant without order execution. This repository holds the pnpm
 TypeScript monorepo that will deliver the Docker Compose stack milestone by
 milestone.
 
-> **Status:** **v0.1.0 M0 Walking Skeleton released** on 2026-12-25
-> ([GitHub Release v0.1.0](https://github.com/Broda24/chartheart/releases/tag/v0.1.0)):
-> pnpm workspace, React/Vite SPA shell served by Fastify with first-run
-> setup, login and protected workspace routes, `/health` with Postgres status,
-> expand/contract Postgres migrations, a Postgres-backed job queue and worker
-> heartbeat, the three-container Compose stack (`app`, `worker`, `postgres`)
-> with resource caps, hardened single-Admin sessions with a container
-> password-reset CLI and per-IP auth rate limiting, an AES-256-GCM Secret Vault
-> with keyring file Docker secret, provider settings for
-> Coinbase/Alpaca/placeholder AI providers, rotation CLI and an append-only
-> Postgres Audit Log, plus a keyless public Coinbase BTC-USD quote adapter
-> feeding a minimal authenticated Market Pulse home view over a protected REST
-> snapshot and WebSocket stream. The v0.1.0 release is published with image
-> `ghcr.io/broda24/chartheart:0.1.0` (digest
-> `sha256:954c325a54034e8bd7a97bfef147f0e1a7ae358fa6181a298f6e1a95c7f7e5a6`),
-> OCI labels, SPDX-2.3 SBOM and keyless Cosign signature; fresh-runner
-> clean-host verification passed (run `51784929357`). M0 gate evidence,
-> release notes and update runbooks are documented in
-> [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md). Charts and Quant views
-> arrive in later milestones. Live GitHub repository hardening status is
-> recorded in the GitHub hardening runbook.
+> **Status:** **v0.2.0 M1 Market Pulse release candidate** prepared on
+> 2026-12-25 (tag publication, immutable GHCR digest and clean-host release
+> verification are finalized by the orchestrator after the `v0.2.0` tag run;
+> see [`docs/releases/v0.2.0.md`](docs/releases/v0.2.0.md)): deterministic
+> Macro-Regime-Score home, BTC-USD live Coinbase quote, validated six-tile
+> cross-asset snapshot, persisted Postgres Watchlist, Top Movers and an
+> official news & macro-release calendar (`GET /api/news/calendar`) with
+> official Federal Reserve RSS attribution, validated Treasury/Fed H.10/BLS/BEA
+> release details and explicit BLS/BEA key-missing placeholders. Market Pulse
+> works fully without an LLM and is checked in dark/light themes at 1366×768
+> and 1920×1080, with keyboard/focus/contrast gates and a ≤2.5 s warm-cache
+> startpage budget in Playwright E2E. M0 (v0.1.0, 2026-12-25) remains the
+> published foundation: pnpm workspace, React/Vite SPA shell served by Fastify
+> with first-run setup, login and protected workspace routes, `/health` with
+> Postgres status, expand/contract Postgres migrations, Postgres job queue and
+> worker, three-container Compose stack (`app`, `worker`, `postgres`) with
+> resource caps, Argon2id sessions with reset CLI/rate limiting, AES-256-GCM
+> Secret Vault with keyring Docker secret/rotation CLI, provider settings,
+> append-only Audit Log and keyless Coinbase quote feed. Charts and Quant views
+> arrive in later milestones. M0 live release details, digest and runbooks are
+> preserved in [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md).
 
 ## Repository layout
 
@@ -43,7 +43,7 @@ milestone.
 | `compose.yaml` | Three-container core stack (`app`, `worker`, `postgres`) for local builds |
 | `compose.release.yaml` | Clean-host release stack using the published GHCR image (no build) |
 | `scripts/` | Compose smoke check, release checks (metadata, install, bundle budget, license boundary), secret scan and GitHub hardening verifier |
-| `docs/releases/` | Milestone release notes and gate evidence (`v0.1.0.md`) |
+| `docs/releases/` | Milestone release notes and gate evidence (`v0.1.0.md`, `v0.2.0.md`) |
 | `docs/operations/` | Install, update, dependency, hardening and release gate runbooks |
 | `.github/` | CI/release workflows and Dependabot configuration |
 
@@ -119,6 +119,16 @@ digest with keyless Cosign, verifies a fresh-runner install from the published
 digest via [`compose.release.yaml`](compose.release.yaml), and creates the
 GitHub Release with notes, digest link and SBOM asset.
 
+**M1 v0.2.0 preparation (2026-12-25, pending orchestrator tag):** root and all
+workspace manifests plus `deploy/Dockerfile` are bumped to `0.2.0`;
+`compose.release.yaml` defaults to `ghcr.io/broda24/chartheart:0.2.0` with no
+build section; `node scripts/release-meta.mjs --tag v0.2.0` validates the
+metadata and `docs/releases/v0.2.0.md`. The tag-only release workflow will
+publish immutable SemVer/digest tags, OCI labels, SPDX SBOM and keyless Cosign
+signature and run clean-host verification; run IDs, SBOM package count and
+digest remain placeholders in the v0.2.0 notes until the orchestrator pushes
+the tag. No live v0.2.0 release or GHCR digest is claimed here.
+
 **Live v0.1.0 (2026-12-25):** PR #7 (M0 tickets 24–28 plus the CodeQL fix) was
 merged to `main` at `aa5d9fc` and tag `v0.1.0` was created on that commit. The
 tagged release pipeline published
@@ -139,8 +149,10 @@ GitHub-hosted runner with an anonymous pull, release Compose stack
 (`--pull never`), health/auth/vault/Market Pulse/migrations/worker/caps: PASS.
 Future tag releases run the corrected release workflow end-to-end.
 
+- [Release notes v0.2.0 (M1)](docs/releases/v0.2.0.md) — release candidate;
+  tag/digest placeholders pending orchestrator
 - [Release notes v0.1.0 (M0)](docs/releases/v0.1.0.md) and
-  [M0 release gates](docs/operations/release-gates.md)
+  [M0/M1 release gates](docs/operations/release-gates.md)
 - [Clean-host install from GHCR](docs/operations/release-install.md)
 - [Manual read-only verification of a published digest](docs/operations/release-install.md#manual-verification-of-a-published-digest-read-only-workflow)
   — `gh workflow run verify-release.yml -f image_ref=ghcr.io/broda24/chartheart@sha256:<digest>`
@@ -211,13 +223,33 @@ run and to `/login` otherwise; `/health` stays public.
   settings show a clear Admin message, provider mutations return HTTP 423
   `vault_locked`, no provider call is made and existing ciphertext is untouched.
 - **Settings UI/API**: `/settings` (protected by the Admin session and same
-  Origin/`Sec-Fetch-Site`/CSRF protections) lists Coinbase (keyless public),
-  Alpaca (API key + secret), and placeholder DeepSeek, OpenAI-compatible and
-  Ollama providers with explicit capability gaps. Responses/UI show only status,
-  metadata (stored field names, key versions, timestamps) and validation
-  results. Use **Save/Replace credentials**, **Test connection** (deterministic
-  provider-contract fixtures in CI; no live external network) and **Delete
-  credentials**.
+  Origin/`Sec-Fetch-Site`/CSRF protections) lists the M1 provider registry:
+  keyless public Coinbase, US Treasury FiscalData, Fed H.10, official Federal
+  Reserve RSS, Alternative.me Fear & Greed and Deribit (DVOL/funding); BYOK
+  Alpaca; optional-key BLS and BEA (keyless access still works with lower
+  public limits); and placeholder DeepSeek, OpenAI-compatible and Ollama AI
+  providers with explicit capability gaps. Every card shows its state/auth
+  mode/category, capability metadata (asset classes, live/delayed/EOD delay
+  tier, history depth), test-connection action and visible key-missing or
+  capability gaps. Responses/UI show only status, metadata (stored field names,
+  key versions, timestamps) and validation results — never stored secret
+  values. Use **Save/Replace credentials**, **Test connection** (deterministic
+  provider-contract fixtures in tests; no live external network) and **Delete
+  credentials**. Connection tests normalize `invalid_credentials`,
+  `rate_limited`, `provider_unavailable`, `invalid_response`, `network_error`
+  and `timeout` failures and return retry guidance (`Retry-After` seconds for
+  rate limits); the UI displays the guidance separately from provider gaps.
+- **Provider adapters and offline fixture contracts**: server adapters under
+  `apps/server/src/provider/` build requests against the real official
+  endpoints (Coinbase public spot, Alpaca data API, Treasury FiscalData, Fed
+  H.10 Data Download Program, BLS public API v1/v2, BEA data API, Federal
+  Reserve RSS feed, Alternative.me Fear & Greed and Deribit public ticker/DVOL
+  APIs), validate payloads strictly and normalize errors without echoing
+  payloads or secrets. Offline fixture contracts live only in
+  `apps/server/test/support/provider-fixtures.ts` and are exercised by
+  `apps/server/test/provider-adapters.test.ts`; BLS/BEA optional keys and
+  E2E Settings state/capability-gap assertions are covered by server and
+  Playwright tests.
 - **Rotation CLI**: rotate all vault rows to the active keyring version in one
   transaction after adding a new active version to the keyring file while
   keeping old versions:
@@ -291,6 +323,244 @@ The quote updates live through the server stream without a page reload.
   code, reason, HTTP status, retryability, duration) and redact cookies/tokens/
   credentials; raw provider payloads are never logged or returned in errors.
 
+### Macro ingestion, Macro-Regime-Score and Market Pulse regime card
+
+`GET /api/macro/regime` (Admin session required; `Cache-Control: no-store`)
+returns a validated deterministic **Macro-Regime-Score** snapshot. The Market
+Pulse home view renders it in a `RegimeCard` alongside the BTC-USD quote,
+without any LLM or AI provider configured.
+
+- **Official ingestion** (`apps/server/src/macro/` + provider normalizers):
+  - US Treasury Daily Treasury Par Yield Curve CSV (2Y/10Y yields, EOD, daily)
+    computes the 2s10s spread in percentage points and also exposes the 10Y
+    yield reading.
+  - Federal Reserve H.10 Data Download Program CSV reads the Nominal Broad
+    U.S. Dollar Index (`DTWEXBGS`) and its 1-day percent change (EOD, daily
+    observations with weekly release).
+  - BLS public API fetches CPI-U (`CUUR0000SA0`) and the unemployment rate
+    (`LNS14000000`), monthly; keyless v1 is used when no optional key is
+    configured, and v2 with the decrypted optional key is used when stored in
+    the Secret Vault. Unavailable BLS periods (e.g. `"-"`) are skipped, never
+    interpolated.
+  - BEA Data API fetches real GDP growth (`NIPA:T10101:1`) using the optional
+    UserID decrypted in-process from the Secret Vault. Without a configured
+    UserID no BEA request is made and the reading is an explicit gap.
+  - Official Federal Reserve RSS (`press_all.xml`) provides attributed
+    release items (title, link, published timestamp, source) rendered as
+    untrusted data with external-link `rel="noreferrer noopener"`.
+  - Alternative.me Fear & Greed supplies the crypto sentiment input (daily).
+    Deribit public API supplies BTC DVOL (hourly) and BTC-PERPETUAL 8h funding
+    as supporting readings (intraday). Payload validation rejects malformed or
+    mismatched responses; failures become safe gaps, never invented values.
+- **Versioned pure score** (`packages/shared/src/macro.ts`, rule set
+  `macro-regime-score` v1.0.0): five documented weights — 2s10s yield curve
+  25%, broad dollar 20%, realized volatility 20%, market breadth 20%, crypto
+  sentiment 15% (total 100%). Per-input scores are 0–100 with documented
+  thresholds accessible in the API (`ruleNote`) and UI:
+  - Yield curve spread (10Y − 2Y, pp): ≤ -1.00 = 0; -1.00/0.00/+1.00 pp =
+    0/40/80, ≥ +2.00 pp = 100 (linear segments).
+  - Broad dollar 1-day change (%): inverse; ≤ -1.00% = 100, -1.00/0.00/+1.00%
+    = 100/50/0, ≥ +1.00% = 0 (linear).
+  - Realized volatility (annualised 20D %): ≤ 12% = 100, linear to 0 at 30%,
+    ≥ 30% = 0. This input remains an explicit gap until a validated US
+    equity/ETF price-history provider is wired; no proxy is invented.
+  - Market breadth (% above 200DMA): score equals breadth clamped to 0–100.
+    This input also remains an explicit gap until validated constituent price
+    history is available.
+  - Crypto sentiment: Fear & Greed 0–100 equals the input score, clamped.
+  - Weighted score = half-up rounded weighted average over **available**
+    inputs only; missing inputs are excluded and remaining weights are
+    renormalised deterministically. The snapshot exposes per-input scores,
+    weights, sources, series IDs, units, frequencies, as-of/release dates,
+    freshness (`live`/`stale`/`delayed`/`cached`/`missing`), coverage
+    (`availableWeight`, `availableInputs`, `complete`), top-level gaps and a
+    content-addressed `snapshotId`/`snapshotHash`. With no available score
+    input the status is `unavailable`, `score` is `null` and the UI shows an
+    empty state instead of a placeholder score. The server snapshot schema
+    recomputes and verifies score, labels and per-input scores from the
+    serialized inputs on parse.
+- **Gaps and caching**: snapshot status is `complete` (5/5 inputs), `partial`
+  (some inputs) or `unavailable`. Missing data, unconfigured BLS/BEA keys,
+  unrealized volatility/breadth sources, provider errors and RSS failures
+  appear as explicit structured gaps; missing BLS/BEA keys never fall back to
+  fabricated values. Normalized source payloads are validated and cached in
+  Postgres (`macro_cache`, expand migration `0007_expand_macro_cache`); on a
+  provider failure a validated cached payload may be reused but is labelled
+  `stale` with a `cached_fallback` gap, and invalid cache payloads are ignored.
+  Optional BLS/BEA keys are decrypted only in the server process for the
+  outgoing call and never appear in snapshots, gaps or logs.
+- **Regime card**: gauge + label (`Risk-off`/`Neutral`/`Risk-on`) + integer
+  score, rule-set version, coverage badge, each input row with value, weight,
+  per-input score bar, source, unit, frequency, as-of/freshness and rule
+  thresholds, explicit gap list, official macro/sentiment readings, official
+  release list and snapshot footer. Stable `data-*` attributes and `data-testid`
+  hooks (`regime-card`, `regime-input-<id>`, `regime-reading-<id>`,
+  `regime-gap`, etc.) exist for E2E assertions. Loading, HTTP/API error and
+  unavailable/empty states name the missing dependency and never render a
+  score or gauge.
+- **Official endpoints and offline fixtures**: production defaults use the real
+  official endpoints listed above (overridable with
+  `CHARTHEART_{TREASURY,FED_H10,BLS,BEA,RSS,FEAR_GREED,DERIBIT}_BASE_URL`,
+  plus `CHARTHEART_MACRO_REFRESH_MS` default 300000 and
+  `CHARTHEART_MACRO_TIMEOUT_MS` default 5000; market snapshot metrics can use
+  `CHARTHEART_MARKETDATA_FED_H10_BASE_URL` when their Fed H.10 fixture differs
+  from macro ingestion). The test-only
+  `compose.e2e.yaml` override adds `macro-fixture` running
+  `scripts/macro-fixture-server.mjs` and points the app's macro base URLs at
+  it; CI, Compose smoke and `e2e/macro-regime.spec.ts` compare displayed macro
+  values/score/gaps against the validated API fixture, and browser route
+  interception verifies loading/unavailable/error states.
+
+### Official news, macro-release calendar and complete Market Pulse home
+
+The authenticated `GET /api/news/calendar` endpoint (`Cache-Control: no-store`,
+same Admin session and CSRF/Origin protections as the rest of `/api`) returns a
+strict content-addressed **news/release calendar snapshot** (`snapshotId`
+`sha256:…`, `snapshotHash`) assembled deterministically from the same validated
+official macro source outcomes as the regime snapshot:
+
+- **Official news**: validated Federal Reserve RSS items (`fed_rss`) with
+  title, official `https://www.federalreserve.gov` link, `sourceId`,
+  `sourceLabel`, `publishedAt` (nullable if the feed omits it) and `fetchedAt`.
+- **Macro release calendar**: fixed validated entries for US 10-year Treasury
+  yield (`treasury_10y`), Fed H.10 broad dollar index
+  (`fed_h10_broad_dollar`), BLS CPI (`bls_cpi`), BLS unemployment
+  (`bls_unemployment`) and BEA real GDP (`bea_gdp`). Available entries expose
+  raw validated value, unit, series ID, frequency, delay tier, release date,
+  as-of timestamp, fetched timestamp, details/note and freshness; gap entries
+  expose an explicit gap with no value, date or timestamp.
+- **Explicit key-missing placeholders**: BLS keyless v1 operation is labelled
+  `keyState: "optional_key_missing"` with an explicit optional-key placeholder
+  while still showing validated BLS values; BEA without a UserID is labelled
+  `keyState: "key_missing"` with a source placeholder and a `bea_gdp` gap
+  (`missing_credentials`) — never an invented value/date. Source statuses for
+  `fed_rss`, `treasury`, `fed_h10`, `bls` and `bea` expose available/stale/
+  key-missing/unavailable state plus placeholder/error messages and fetch
+  times. Cached validated payloads after provider failure are labelled stale
+  with a `cached_fallback` gap.
+- **Safe links and validation**: links are restricted by an HTTPS official-host
+  allowlist (`www.federalreserve.gov`, `home.treasury.gov`, `www.bls.gov`,
+  `www.bea.gov`) in shared Zod schemas, server assembly and the browser parser;
+  non-official RSS links are rejected and omitted. RSS content is rendered as
+  plain Untrusted Content with source attribution, `target="_blank"` and
+  `rel="noopener noreferrer"`; no HTML is injected.
+- **Complete Market Pulse home** (`MarketPulse.tsx`): responsive desktop grid
+  assembling the `RegimeCard` (regime gauge/inputs/readings/gaps), live
+  BTC-USD quote panel, six snapshot tiles, persisted Watchlist, Top Movers and
+  `NewsCalendar` section. All sections work with zero LLM configured; every
+  section has accessible headings/landmarks, loading/error/empty states that
+  name the missing dependency, keyboard-visible focus rings and WCAG-contrast
+  tokens in dark and light themes. Symbol rows and header actions link cleanly
+  to `/charts?symbol=...`, `/charts` and `/settings`. Dense layout is checked
+  at 1366×768 and 1920×1080; responsive CSS stacks grids below desktop width.
+- **Offline fixtures & E2E**: the test-only `compose.e2e.yaml` macro fixture
+  covers all calendar sources deterministically. `e2e/news-calendar.spec.ts`
+  compares displayed DOM values, sources, timestamps, release details,
+  allowlist links, BLS/BEA key placeholders and gaps against the validated API
+  response; it also checks loading/empty/error states naming dependencies and
+  complete Market Pulse section/chart navigation without an LLM.
+  `compose-smoke.mjs` and `scripts/verify-release-install.mjs` verify the
+  calendar endpoint and auth boundary.
+- **Performance**: `e2e/performance.spec.ts` measures warm-cache Market Pulse
+  interactive readiness (all sections and values ready) against a **2,500 ms**
+  budget on the fixture Compose stack (median of three warm reloads); CI sets
+  `E2E_STARTPAGE_BUDGET_MS=2500`. `pnpm bundle-budget` keeps shell + Market
+  Pulse JS within **300,000 B gzip** (this worktree build measured **95,897 B
+  gzip** / 347,966 B raw, 32% of budget). `e2e/design-gate.spec.ts` adds
+  contrast-token, keyboard-focus/accessibility checks and both-viewport/
+  both-theme coverage of the complete home.
+
+### Market-data validation, freshness and display foundation
+
+`@chartheart/shared` provides the pure data-quality building blocks used by
+providers, charts, widgets and the UI:
+
+- **Strict boundary validation** (`market-validation.ts`): Zod schemas plus
+  `normalizeProviderBars` / `normalizeProviderQuote` reject malformed payloads,
+  wrong symbols/currencies/timeframes, duplicate or out-of-order timestamps,
+  unaligned bars, impossible OHLC values (`high` below open/close, `low` above
+  open/close, non-positive prices), negative volume and precision overflow.
+  Every rejection throws an explicit `ProviderDataError` with safe
+  code/reason/message metadata. `mergeCanonicalBarSnapshots` deduplicates
+  identical merged bars and rejects conflicting duplicates.
+- **Canonical records and snapshot identity**: normalized bars and quotes
+  preserve source, venue, symbol, timeframe, currency, precision, tick size,
+  UTC-millisecond timestamps, fetch time, delay tier and data origin. Each
+  canonical bar and snapshot carries a deterministic SHA-256 `snapshotId` /
+  `snapshotHash` (`snapshot-hash.ts`, content-addressed, fetch-time
+  independent). `aggregateBarSnapshot` resamples only to higher exact-multiple
+  timeframes with deterministic OHLCV aggregation; `findBarGaps` records
+  missing-bar windows.
+- **Freshness and labelling** (`freshness.ts`): provider-specific stale
+  thresholds (`staleAfterMsForQuote`, `staleAfterMsForBar`) and
+  `evaluateFreshness` label `live`, `stale`, `delayed`/end-of-day, `cached` and
+  `missing` values. A provider error always forces old data to `stale`, never
+  `live`. The Coinbase quote feed uses the shared timestamp-order and freshness
+  helpers.
+- **Pure display helpers** (`@chartheart/shared/display`): exact decimal-string
+  half-up rounding, per-symbol precision/currency formatting
+  (`formatQuotePrice`, `formatInstrumentPrice`), tabular-number classes,
+  UTC/zoned timestamp formatting, percentages, stale thresholds and
+  freshness/delay labels. The Vite web view imports this browser-safe subpath
+  directly; there is no duplicate formatting logic in the SPA.
+- **Fixture and demo policy** (`market-data-policy.ts`): canonical records carry
+  `dataOrigin` (`provider`/`fixture`/`demo`). Production paths reject fixture
+  and demo data by default, and unlabelled fixture/demo data is rejected even
+  with explicit opt-in. Contract fixtures live only in `packages/shared/test`
+  (`support/market-fixture-harness.ts`) and cover valid, corrupt, duplicate,
+  out-of-order, stale and provenance cases; the Coinbase adapter also rejects
+  payloads carrying fixture/demo marker fields through its strict schema.
+
+### Market snapshot, persisted Watchlist and Top Movers
+
+The authenticated Market Pulse route adds validated cross-asset snapshot tiles,
+a Postgres-backed Watchlist and Top Movers; every displayed value carries source,
+units, per-symbol precision, delay tier and freshness metadata from the shared
+validation/display foundation (`packages/shared/src/market-snapshot.ts`,
+`catalog.ts`, `display.ts`).
+
+- **Snapshot tiles** (`GET /api/market/snapshot`): six tiles in fixed order —
+  US indices (SPY/QQQ/DIA), crypto majors (BTC/ETH/SOL/XRP), US 10Y yield,
+  DXY proxy, realised volatility and US large-cap breadth. Crypto values,
+  1D changes, day ranges and sparklines derive from the same validated hourly
+  Coinbase candle series; US indices, realised volatility and breadth use
+  validated Alpaca BYOK data; US 10Y uses the official US Treasury Daily
+  Treasury Par Yield Curve CSV; DXY proxy uses the Federal Reserve H.10 broad
+  dollar index CSV. Missing Alpaca credentials or unavailable sources render
+  explicit visible gaps with no fabricated values; cached values are labelled
+  stale (never live) after provider failures or stale thresholds.
+- **Watchlist** (`GET /api/market/watchlist`, `POST /api/market/watchlist`,
+  `DELETE /api/market/watchlist/:symbol`): symbols persist in Postgres
+  (`watchlist_symbols`, migrations `0008_expand_watchlist` /
+  `0009_contract_watchlist`), restricted to the shared instrument catalog.
+  Each item shows last price, 1D change, sparkline, day range/position, source,
+  delay/freshness and per-symbol precision, or an explicit gap. Mutations
+  require the Admin session plus Origin/`Sec-Fetch-Site`/CSRF checks and append
+  `watchlist.symbol.added` / `watchlist.symbol.removed` Audit Log records
+  (fixed-shape `symbol` metadata only). Stored Alpaca credentials are decrypted
+  only inside the server process for outgoing requests.
+- **Top Movers** (`GET /api/market/movers`): crypto top-3 from validated
+  Coinbase hourly candles and US large-cap top-3 from validated Alpaca
+  snapshot data (BYOK). Without Alpaca credentials the US group is an explicit
+  gap with no rows; sparse valid provider payloads report partial coverage and
+  missing symbols without fabricating missing rows.
+- **Chart route shell** (`/charts?symbol=...`): the SPA chart route reads the
+  requested symbol context and renders an explicit M2 Vela placeholder; Watchlist
+  and Top Movers symbols link to it from Market Pulse and the top bar includes a
+  Charts link. Live chart rendering arrives in M2.
+- **Offline fixtures & tests**: provider contract tests cover malformed,
+  duplicate, out-of-order, unaligned, precision-overflow, OHLC-invariant and
+  stale-data cases; Postgres integration tests cover watchlist persistence and
+  audit rows; Playwright E2E checks tile/watchlist/mover values, deltas, ranges
+  and sources against the deterministic fixture summary, including missing-key
+  gaps, sparse coverage, stale labels, loading/error/empty states and chart
+  navigation. `compose.e2e.yaml` points Coinbase, Alpaca, Treasury and Fed H.10
+  at the test-only fixture services via optional endpoint overrides
+  (`CHARTHEART_ALPACA_BASE_URL`, `CHARTHEART_TREASURY_YIELD_BASE_URL`,
+  `CHARTHEART_FED_H10_BASE_URL`, and `CHARTHEART_MARKETDATA_FED_H10_BASE_URL`
+  when market data and macro fixtures differ); production defaults remain the
+  official hosts. No live network is used by tests.
+
 See [`deploy/README.md`](deploy/README.md) for the service topology, memory
 caps, healthchecks, Postgres migrations, job queue CLI, secret-file setup,
 rotation, reverse-proxy/TLS configuration and `scripts/compose-smoke.mjs`. The
@@ -315,17 +585,29 @@ CI runs the Playwright suites (setup, login, protected-route redirects,
 logout/logout-all, expired session rejection and login throttling; the minimal
 Market Pulse quote live updates, stale/error states, invalid payload rejection
 and accessible loading/empty/error states against the deterministic Coinbase
-fixture service; provider settings save/store/test/replace/delete with
-offline fixture, locked-vault UI/API denial, secret-absence checks in
-API/DOM/logs and append-only audit rows; and the compact design gate in
-`e2e/design-gate.spec.ts` checking login, Settings and Market Pulse at
-1366×768 and 1920×1080 in dark/light themes for overflow, accessible controls/
-labels and theme switching) in the `e2e` job. The `compose-smoke` job also
+fixture service; the Macro-Regime-Score regime card values, weights, sources,
+gaps, readings and releases compared against the validated macro API fixture
+and its loading/empty/error states against `scripts/macro-fixture-server.mjs`;
+the official news/release calendar values, sources, timestamps, release
+details, allowlisted links, BLS/BEA key-missing placeholders and gaps compared
+against `/api/news/calendar` plus loading/empty/error states and complete
+Market Pulse navigation; provider settings save/store/test/replace/delete with
+offline fixture, rate-limit retry guidance, optional-key BLS state/gap updates,
+Settings state/capability gaps matching the server API fixture data for the
+full M1 provider registry, locked-vault UI/API denial, secret-absence checks in
+API/DOM/logs and append-only audit rows; the compact design gate in
+`e2e/design-gate.spec.ts` checking login, Settings and the complete Market
+Pulse at 1366×768 and 1920×1080 in dark/light themes for overflow, accessible
+controls/names/labels, theme switching, WCAG contrast tokens and keyboard
+focus indicators; and the warm-cache startpage performance budget
+`e2e/performance.spec.ts` ≤2.5 s) in the `e2e` job. The `compose-smoke` job also
 exercises the authenticated quote REST snapshot, validation, stale error and
-recovery path against the same fixture override. The `build` job additionally
-runs `pnpm bundle-budget` (shell + Market Pulse ≤300 kB gzip; measured
-79,044 B gzip for v0.1.0) and `pnpm license-boundary` (core manifests/lockfile
-exclude `pinets`/`@luxalgo/vela-pinets`).
+recovery path, the authenticated macro regime snapshot/score/gaps and the
+news/release calendar snapshot/placeholders/gaps against the same test fixture
+override. The `build` job additionally runs `pnpm bundle-budget` (shell + Market
+Pulse ≤300 kB gzip; measured 95,897 B gzip in the v0.2.0 worktree; v0.1.0 was
+79,044 B) and `pnpm license-boundary` (core manifests/lockfile exclude
+`pinets`/`@luxalgo/vela-pinets`).
 
 The secret scan exits non-zero on detected credentials or forbidden tracked
 paths (for example `.env` or private key files) and never prints the detected
@@ -369,8 +651,9 @@ Runbooks:
 - [Public-release hygiene runbook](docs/operations/public-release-hygiene.md)
   — history audit, private staging verification and the final switch to public
   visibility.
-- [Release notes v0.1.0](docs/releases/v0.1.0.md),
-  [release gates](docs/operations/release-gates.md),
+- [Release notes v0.2.0 (M1)](docs/releases/v0.2.0.md),
+  [release notes v0.1.0 (M0)](docs/releases/v0.1.0.md),
+  [release gates (M0 + M1)](docs/operations/release-gates.md),
   [clean-host install](docs/operations/release-install.md),
   [Arcane click-update and rollback](docs/operations/arcane-updates.md) and
   [dependency update policy](docs/operations/dependency-updates.md).
@@ -392,7 +675,14 @@ contexts. Issues and pull requests stay enabled, but creation is restricted to
 collaborators only. Do not disable the Pull requests feature entirely: it
 blocks merges to protected `main` for the Operator too.
 
-**Live release status:** `v0.1.0` is published at
+**M1 release status:** `v0.2.0` release metadata, notes
+([`docs/releases/v0.2.0.md`](docs/releases/v0.2.0.md)), M1 gate evidence and
+M1 Market Pulse implementation are prepared in the integration worktree. The
+v0.2.0 tag, GHCR publication digest/run IDs, SBOM/signature and GitHub Release
+are finalized by the orchestrator through the tag-only release workflow after
+merge and green CI; no live v0.2.0 publication is claimed yet.
+
+**Live release status (M0):** `v0.1.0` is published at
 [GitHub Release v0.1.0](https://github.com/Broda24/chartheart/releases/tag/v0.1.0)
 (tag on `aa5d9fc`, image digest
 `sha256:954c325a54034e8bd7a97bfef147f0e1a7ae358fa6181a298f6e1a95c7f7e5a6`,

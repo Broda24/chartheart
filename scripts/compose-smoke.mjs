@@ -71,6 +71,7 @@ const composeEnv = {
   CHARTHEART_SETUP_TOKEN: smokeSetupToken,
   CHARTHEART_PUBLIC_ORIGIN: `http://127.0.0.1:${hostPort}`,
   CHARTHEART_FIXTURE_PORT: fixturePort,
+  CHARTHEART_MACRO_FIXTURE_PORT: process.env.CHARTHEART_SMOKE_MACRO_FIXTURE_PORT ?? "18082",
 };
 
 function fail(message) {
@@ -663,9 +664,38 @@ async function main(providerFixture) {
   if (
     coinbase?.authMode !== "public" ||
     coinbase?.state !== "available" ||
-    coinbase?.credentialFields?.length !== 0
+    coinbase?.credentialFields?.length !== 0 ||
+    coinbase?.testable !== true
   ) {
     fail("Coinbase was not exposed as a keyless public provider");
+  }
+  for (const providerId of [
+    "alpaca",
+    "treasury",
+    "fed_h10",
+    "bls",
+    "bea",
+    "rss",
+    "fear_greed",
+    "deribit",
+  ]) {
+    const provider = initialSettings.providers.find((entry) => entry.id === providerId);
+    if (provider === undefined || !Array.isArray(provider.capabilities)) {
+      fail(`provider registry is missing ${providerId} with capabilities`);
+    }
+  }
+  const keylessTreasury = initialSettings.providers.find((entry) => entry.id === "treasury");
+  const optionalBls = initialSettings.providers.find((entry) => entry.id === "bls");
+  if (
+    keylessTreasury?.state !== "available" ||
+    keylessTreasury?.capabilities?.[0]?.assetClasses?.length === 0 ||
+    optionalBls?.authMode !== "optional_key" ||
+    optionalBls?.state !== "available" ||
+    !optionalBls?.gaps?.some((gap) =>
+      String(gap).includes("optional API key is not configured"),
+    )
+  ) {
+    fail("keyless and optional-key provider capability gaps are not exposed explicitly");
   }
 
   await saveProviderKey(providerKeyOne, "created");
@@ -1137,6 +1167,237 @@ async function main(providerFixture) {
     );
   }
 
+  step("checking authenticated macro regime snapshot against the fixture");
+  const macroResponse = await fetchText(`${baseUrl}/api/macro/regime`, {
+    headers: { cookie: activeCookie },
+  });
+  if (macroResponse.status !== 200) {
+    fail(`macro regime snapshot failed with status ${macroResponse.status}`);
+  }
+  const macro = parseJson(macroResponse.body, "macro regime snapshot");
+  const macroInput = (id) => macro.inputs?.find((entry) => entry.id === id);
+  if (
+    macro.status !== "partial" ||
+    macro.score !== 60 ||
+    macro.label !== "Risk-on" ||
+    macro.ruleSet?.version !== "1.0.0" ||
+    macroInput("yield_curve_2s10s")?.rawValue !== "0.42" ||
+    macroInput("yield_curve_2s10s")?.perInputScore !== 57 ||
+    macroInput("broad_dollar")?.rawValue !== "-0.31" ||
+    macroInput("broad_dollar")?.perInputScore !== 66 ||
+    macroInput("crypto_sentiment")?.rawValue !== "57" ||
+    macroInput("realized_volatility")?.status !== "gap" ||
+    macroInput("market_breadth")?.status !== "gap"
+  ) {
+    fail("macro regime snapshot did not match the validated fixture values or gaps");
+  }
+  if (
+    !Array.isArray(macro.releases) ||
+    macro.releases[0]?.title !==
+      "Federal Reserve issues FOMC statement & projections" ||
+    !Array.isArray(macro.readings) ||
+    !macro.gaps?.some((gap) =>
+      String(gap.message).includes("BEA API UserID is not configured"),
+    ) ||
+    !macro.gaps?.some((gap) =>
+      String(gap.message).includes("BLS optional API key is not configured"),
+    )
+  ) {
+    fail("macro regime snapshot is missing explicit optional-key or release gaps");
+  }
+  const macroUnauth = await fetchText(`${baseUrl}/api/macro/regime`);
+  if (macroUnauth.status !== 401) {
+    fail("macro regime endpoint was accessible without a session");
+  }
+
+  step("checking official news and macro-release calendar against the fixture");
+  const calendarUnauth = await fetchText(`${baseUrl}/api/news/calendar`);
+  if (calendarUnauth.status !== 401) {
+    fail("news calendar endpoint was accessible without a session");
+  }
+  const calendarResponse = await fetchText(`${baseUrl}/api/news/calendar`, {
+    headers: { cookie: activeCookie },
+  });
+  if (calendarResponse.status !== 200) {
+    fail(`news calendar snapshot failed with status ${calendarResponse.status}`);
+  }
+  const calendar = parseJson(calendarResponse.body, "news calendar snapshot");
+  const calendarNews = calendar.news?.[0];
+  const calendarReleases = Object.fromEntries(
+    Array.isArray(calendar.releases)
+      ? calendar.releases.map((release) => [release.id, release])
+      : [],
+  );
+  const calendarSources = Object.fromEntries(
+    Array.isArray(calendar.sources)
+      ? calendar.sources.map((source) => [source.id, source])
+      : [],
+  );
+  if (
+    !Array.isArray(calendar.news) ||
+    calendar.news.length !== 1 ||
+    calendarNews?.title !==
+      "Federal Reserve issues FOMC statement & projections" ||
+    calendarNews?.link !==
+      "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261218a.htm" ||
+    calendarNews?.sourceId !== "fed_rss" ||
+    calendarNews?.sourceLabel !== "Federal Reserve RSS" ||
+    Number.isNaN(Date.parse(calendarNews?.publishedAt ?? "")) ||
+    Number.isNaN(Date.parse(calendarNews?.fetchedAt ?? ""))
+  ) {
+    fail("news calendar did not match the validated official RSS fixture");
+  }
+  if (
+    calendarReleases.treasury_10y?.rawValue !== "4.18" ||
+    calendarReleases.fed_h10_broad_dollar?.rawValue !== "103.11" ||
+    calendarReleases.bls_cpi?.rawValue !== "324.054" ||
+    calendarReleases.bls_cpi?.keyState !== "optional_key_missing" ||
+    calendarReleases.bls_unemployment?.rawValue !== "4.2" ||
+    calendarReleases.bea_gdp?.status !== "gap" ||
+    calendarReleases.bea_gdp?.rawValue !== null ||
+    calendarReleases.bea_gdp?.keyState !== "key_missing"
+  ) {
+    fail("news calendar release values or BLS/BEA placeholders did not match the fixture");
+  }
+  if (
+    calendarSources.bls?.keyState !== "optional_key_missing" ||
+    !String(calendarSources.bls?.placeholder ?? "").includes(
+      "BLS optional API key is not configured",
+    ) ||
+    calendarSources.bea?.status !== "key_missing" ||
+    !String(calendarSources.bea?.placeholder ?? "").includes(
+      "BEA API UserID is not configured",
+    ) ||
+    !Array.isArray(calendar.gaps) ||
+    !calendar.gaps.some((gap) => gap.sourceId === "bls") ||
+    !calendar.gaps.some((gap) => gap.sourceId === "bea")
+  ) {
+    fail("news calendar did not expose explicit BLS/BEA key-missing placeholders and gaps");
+  }
+
+  step(
+    "checking market snapshot tiles, persisted watchlist, top movers and audit trail",
+  );
+  const marketGet = async (path) => {
+    const response = await fetchText(`${baseUrl}${path}`, {
+      headers: { cookie: activeCookie },
+    });
+    if (response.status !== 200) {
+      fail(`market endpoint ${path} failed with status ${response.status}`);
+    }
+    return parseJson(response.body, `market ${path}`);
+  };
+  const marketSnapshot = await marketGet("/api/market/snapshot");
+  if (!Array.isArray(marketSnapshot.tiles) || marketSnapshot.tiles.length !== 6) {
+    fail("market snapshot did not return all six validated tiles");
+  }
+  const tileFor = (id) => marketSnapshot.tiles.find((tile) => tile.id === id);
+  const cryptoMajors = tileFor("crypto_majors");
+  if (
+    cryptoMajors?.state !== "ready" ||
+    cryptoMajors?.source !== "coinbase" ||
+    cryptoMajors?.components?.[0]?.symbol !== "BTC-USD" ||
+    cryptoMajors?.components?.[0]?.raw !== "96123.45" ||
+    cryptoMajors?.components?.[0]?.freshness !== "live" ||
+    cryptoMajors?.components?.[0]?.precision !== 2
+  ) {
+    fail("crypto majors snapshot tile did not match the validated Coinbase fixture");
+  }
+  const usIndices = tileFor("us_indices");
+  if (
+    usIndices?.state !== "gap" ||
+    usIndices?.components?.length !== 0 ||
+    !String(usIndices?.gap ?? "").includes("Alpaca API key ID and API secret are not configured")
+  ) {
+    fail("missing Alpaca key did not render an explicit US indices gap");
+  }
+  const us10y = tileFor("us_10y");
+  if (
+    us10y?.state !== "ready" ||
+    us10y?.components?.[0]?.raw !== "4.15" ||
+    us10y?.components?.[0]?.source !== "treasury" ||
+    us10y?.components?.[0]?.delayTier !== "eod" ||
+    us10y?.components?.[0]?.unit !== "percent"
+  ) {
+    fail("US 10Y snapshot tile did not match the validated Treasury fixture");
+  }
+  const dxy = tileFor("dxy_proxy");
+  if (
+    dxy?.state !== "ready" ||
+    dxy?.components?.[0]?.raw !== "121.35" ||
+    dxy?.components?.[0]?.source !== "fed_h10" ||
+    dxy?.components?.[0]?.unit !== "index"
+  ) {
+    fail("DXY proxy snapshot tile did not match the validated Fed H.10 fixture");
+  }
+  const topMovers = await marketGet("/api/market/movers");
+  if (
+    topMovers.crypto?.state !== "ready" ||
+    !Array.isArray(topMovers.crypto.items) ||
+    topMovers.crypto.items.length === 0 ||
+    topMovers.crypto.items[0]?.symbol !== "SOL-USD" ||
+    topMovers.usLargeCaps?.state !== "gap" ||
+    topMovers.usLargeCaps.items?.length !== 0
+  ) {
+    fail("top movers did not match validated crypto fixture and explicit US gap state");
+  }
+  const emptyWatchlist = await marketGet("/api/market/watchlist");
+  if (!Array.isArray(emptyWatchlist.items) || emptyWatchlist.items.length !== 0) {
+    fail("fresh watchlist was not empty before adding a symbol");
+  }
+  const addWatchlistResponse = await fetchText(`${baseUrl}/api/market/watchlist`, {
+    method: "POST",
+    headers: settingsHeaders,
+    body: JSON.stringify({ symbol: "BTC-USD" }),
+  });
+  if (addWatchlistResponse.status !== 201) {
+    fail(`watchlist add failed with status ${addWatchlistResponse.status}`);
+  }
+  const addedWatchlist = parseJson(addWatchlistResponse.body, "watchlist add");
+  const addedItem = addedWatchlist.items?.[0];
+  if (
+    addedItem?.symbol !== "BTC-USD" ||
+    addedItem?.price !== "96123.45" ||
+    addedItem?.changePercent !== "1.18" ||
+    addedItem?.dayRangeLow !== "94500.00" ||
+    addedItem?.dayRangeHigh !== "96500.00" ||
+    addedItem?.source !== "coinbase" ||
+    addedItem?.freshness !== "live" ||
+    !Array.isArray(addedItem?.sparkline) ||
+    addedItem.sparkline.length !== 25
+  ) {
+    fail("watchlist item did not match the validated Coinbase fixture");
+  }
+  if (psql("SELECT count(*) FROM watchlist_symbols WHERE symbol = 'BTC-USD'") !== "1") {
+    fail("watchlist symbol was not persisted in Postgres");
+  }
+  const deleteWatchlistResponse = await fetchText(
+    `${baseUrl}/api/market/watchlist/BTC-USD`,
+    {
+      method: "DELETE",
+      headers: settingsBaseHeaders,
+    },
+  );
+  if (deleteWatchlistResponse.status !== 200) {
+    fail(`watchlist remove failed with status ${deleteWatchlistResponse.status}`);
+  }
+  const removedWatchlist = parseJson(deleteWatchlistResponse.body, "watchlist remove");
+  if (!Array.isArray(removedWatchlist.items) || removedWatchlist.items.length !== 0) {
+    fail("watchlist symbol was not removed");
+  }
+  if (psql("SELECT count(*) FROM watchlist_symbols") !== "0") {
+    fail("watchlist removal did not delete the Postgres row");
+  }
+  for (const action of ["watchlist.symbol.added", "watchlist.symbol.removed"]) {
+    if (
+      Number(
+        psql(`SELECT count(*) FROM audit_events WHERE action = '${action}'`),
+      ) !== 1
+    ) {
+      fail(`audit log is missing ${action}`);
+    }
+  }
+
   step("checking structured logs contain no secrets");
   const authToken = `Bearer smoke-${randomUUID()}`;
   const cookieValue = `session=smoke-${randomUUID()}`;
@@ -1251,7 +1512,7 @@ async function main(providerFixture) {
   compose(["down", "--timeout", "15"]);
 
   process.stdout.write(
-    "compose-smoke: PASS (health, SPA, DB, migrations, vault/providers/audit, Coinbase quote feed/validation/stale/recovery, queue/worker, caps, logs, shutdown, volume)\n",
+    "compose-smoke: PASS (health, SPA, DB, migrations, vault/providers/audit, Coinbase quote feed/validation/stale/recovery, macro regime fixture/score/gaps, queue/worker, caps, logs, shutdown, volume)\n",
   );
 }
 

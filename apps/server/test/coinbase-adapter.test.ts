@@ -204,6 +204,21 @@ describe("Coinbase public quote adapter contract", () => {
     expect(error.message).not.toContain("96123.45");
   });
 
+  it("rejects fixture or demo markers in provider payloads instead of displaying them as production data", async () => {
+    for (const payload of [
+      { ...validPayload, fixture: true },
+      { ...validPayload, demo: true, demoLabel: "Demo data: Coinbase" },
+      { data: { ...validPayload.data, fixture: true } },
+    ]) {
+      const { fetchImpl } = mockFetch(() => jsonResponse(payload));
+      const adapter = createCoinbaseQuoteAdapter({ fetchImpl });
+      const error = await expectQuoteError(adapter.fetchQuote("BTC-USD"));
+      expect(error.code).toBe("invalid_payload");
+      expect(error.reason).toBe("schema_invalid");
+      expect(error.retryable).toBe(false);
+    }
+  });
+
   it("rejects malformed JSON and oversized payloads", async () => {
     const malformed = createCoinbaseQuoteAdapter({
       fetchImpl: mockFetch(

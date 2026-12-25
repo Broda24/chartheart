@@ -29,12 +29,51 @@ services:
     memswap_limit: 128m
     stop_grace_period: 5s
 
+  macro-fixture:
+    image: node:26-alpine
+    restart: "no"
+    command: ["node", "/fixture/macro-fixture-server.mjs"]
+    environment:
+      PORT: "8080"
+    volumes:
+      - ./scripts/macro-fixture-server.mjs:/fixture/macro-fixture-server.mjs:ro
+    ports:
+      - "127.0.0.1:${CHARTHEART_MACRO_FIXTURE_PORT:-18081}:8080"
+    networks:
+      - core
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8080/__fixture/state').then((response) => { if (!response.ok) process.exit(1); }).catch(() => process.exit(1))"
+      interval: 1s
+      timeout: 2s
+      retries: 20
+      start_period: 2s
+    mem_limit: 128m
+    memswap_limit: 128m
+    stop_grace_period: 5s
+
   app:
     environment:
       CHARTHEART_COINBASE_BASE_URL: http://coinbase-fixture:8080
       CHARTHEART_COINBASE_TIMEOUT_MS: "1000"
       CHARTHEART_COINBASE_POLL_INTERVAL_MS: "400"
       CHARTHEART_COINBASE_STALE_AFTER_MS: "3000"
+      CHARTHEART_TREASURY_BASE_URL: http://macro-fixture:8080
+      CHARTHEART_FED_H10_BASE_URL: http://macro-fixture:8080
+      CHARTHEART_BLS_BASE_URL: http://macro-fixture:8080
+      CHARTHEART_BEA_BASE_URL: http://macro-fixture:8080
+      CHARTHEART_RSS_BASE_URL: http://macro-fixture:8080
+      CHARTHEART_FEAR_GREED_BASE_URL: http://macro-fixture:8080
+      CHARTHEART_DERIBIT_BASE_URL: http://macro-fixture:8080
+      CHARTHEART_MACRO_TIMEOUT_MS: "1000"
+      CHARTHEART_ALPACA_BASE_URL: http://coinbase-fixture:8080/alpaca
+      CHARTHEART_TREASURY_YIELD_BASE_URL: http://coinbase-fixture:8080/treasury
+      CHARTHEART_MARKETDATA_FED_H10_BASE_URL: http://coinbase-fixture:8080/fed
     depends_on:
       coinbase-fixture:
+        condition: service_healthy
+      macro-fixture:
         condition: service_healthy

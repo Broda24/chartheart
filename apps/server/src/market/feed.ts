@@ -1,6 +1,8 @@
 import {
   BTC_USD_SYMBOL,
+  evaluateFreshness,
   quoteSnapshotSchema,
+  validateQuoteTimestampOrder,
   type Logger,
   type MarketQuote,
   type MarketQuoteError,
@@ -140,11 +142,15 @@ export class MarketQuoteFeed {
       });
     }
 
-    const ageMs = Number.isFinite(nowMs)
-      ? Math.max(0, Math.trunc(nowMs - this.#lastQuote.asOfMs))
-      : 0;
-    const isStale = this.#lastError !== null || ageMs > this.#staleAfterMs;
-    const freshness = isStale ? "stale" : "live";
+    const assessment = evaluateFreshness({
+      asOfMs: this.#lastQuote.asOfMs,
+      nowMs: Number.isFinite(nowMs) ? nowMs : this.#lastQuote.asOfMs,
+      staleAfterMs: this.#staleAfterMs,
+      delayTier: this.#lastQuote.data.delayTier,
+      providerError: this.#lastError !== null,
+    });
+    const ageMs = assessment.ageMs ?? 0;
+    const freshness = assessment.isLive ? "live" : "stale";
     const quote: MarketQuote = {
       symbol: this.#symbol,
       base: this.#lastQuote.data.base,
@@ -264,31 +270,33 @@ export class MarketQuoteFeed {
           startedMs,
         );
       }
-      if (this.#lastAcceptedAsOfMs !== null) {
-        if (asOfMs === this.#lastAcceptedAsOfMs) {
-          return this.#recordFailure(
-            errorFromCode(
-              "duplicate_quote",
-              "duplicate_timestamp",
-              "Rejected a duplicate Coinbase quote timestamp.",
-              fetched.toISOString(),
-              true,
-            ),
-            startedMs,
-          );
-        }
-        if (asOfMs < this.#lastAcceptedAsOfMs) {
-          return this.#recordFailure(
-            errorFromCode(
-              "timestamp_regression",
-              "timestamp_regression",
-              "Rejected a Coinbase quote timestamp that moved backwards.",
-              fetched.toISOString(),
-              true,
-            ),
-            startedMs,
-          );
-        }
+      const timestampOrder = validateQuoteTimestampOrder(
+        this.#lastAcceptedAsOfMs,
+        asOfMs,
+      );
+      if (timestampOrder === "duplicate") {
+        return this.#recordFailure(
+          errorFromCode(
+            "duplicate_quote",
+            "duplicate_timestamp",
+            "Rejected a duplicate Coinbase quote timestamp.",
+            fetched.toISOString(),
+            true,
+          ),
+          startedMs,
+        );
+      }
+      if (timestampOrder === "regression") {
+        return this.#recordFailure(
+          errorFromCode(
+            "timestamp_regression",
+            "timestamp_regression",
+            "Rejected a Coinbase quote timestamp that moved backwards.",
+            fetched.toISOString(),
+            true,
+          ),
+          startedMs,
+        );
       }
       this.#sequence += 1;
       this.#lastQuote = {

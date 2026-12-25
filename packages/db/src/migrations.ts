@@ -384,6 +384,68 @@ END
 $$;
 `,
   },
+  {
+    id: "0007_expand_macro_cache",
+    phase: "expand",
+    sql: `
+CREATE TABLE IF NOT EXISTS macro_cache (
+  key text PRIMARY KEY,
+  payload jsonb NOT NULL,
+  fetched_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS macro_cache_fetched_at_idx
+  ON macro_cache (fetched_at);
+`,
+  },
+  {
+    id: "0008_expand_watchlist",
+    phase: "expand",
+    sql: `
+CREATE TABLE IF NOT EXISTS watchlist_symbols (
+  symbol text PRIMARY KEY,
+  added_at timestamptz NOT NULL,
+  added_by text NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS watchlist_symbols_added_at_idx
+  ON watchlist_symbols (added_at ASC, symbol ASC);
+`,
+  },
+  {
+    id: "0009_contract_watchlist",
+    phase: "contract",
+    sql: `
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'watchlist_symbols_symbol_check'
+      AND conrelid = 'watchlist_symbols'::regclass
+  ) THEN
+    ALTER TABLE watchlist_symbols
+      ADD CONSTRAINT watchlist_symbols_symbol_check
+      CHECK (symbol ~ '^[A-Z0-9][A-Z0-9._/-]{0,31}$');
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'watchlist_symbols_added_by_check'
+      AND conrelid = 'watchlist_symbols'::regclass
+  ) THEN
+    ALTER TABLE watchlist_symbols
+      ADD CONSTRAINT watchlist_symbols_added_by_check
+      CHECK (length(added_by) > 0);
+  END IF;
+END
+$$;
+`,
+  },
 ];
 
 export function planMigrations(appliedIds: ReadonlySet<string>): readonly Migration[] {

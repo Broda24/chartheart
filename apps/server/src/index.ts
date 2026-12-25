@@ -5,7 +5,7 @@ import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
 import Fastify from "fastify";
 import type { FastifyBaseLogger, FastifyError, FastifyInstance } from "fastify";
-import type { AuthStore, SecretVaultStore } from "@chartheart/db";
+import type { AuthStore, SecretVaultStore, WatchlistStore } from "@chartheart/db";
 import {
   APP_NAME,
   createLogger,
@@ -18,6 +18,10 @@ import {
 import { registerAuth } from "./auth.js";
 import type { MarketQuoteFeed } from "./market/feed.js";
 import { registerMarketRoutes } from "./market/routes.js";
+import { registerMacroRoutes } from "./macro/routes.js";
+import type { MacroRegimeService } from "./macro/service.js";
+import { registerMarketDataRoutes } from "./marketdata/routes.js";
+import type { MarketDataService } from "./marketdata/service.js";
 import type { ProviderTransport } from "./providers.js";
 import { ProviderSettingsService, registerSettingsRoutes } from "./settings.js";
 
@@ -34,6 +38,39 @@ export type {
 export { MarketQuoteFeed } from "./market/feed.js";
 export type { MarketQuoteFeedOptions } from "./market/feed.js";
 export { MARKET_STREAM_PATH } from "./market/routes.js";
+export { providerAdapterFor } from "./provider/index.js";
+export { assembleMacroRegimeSnapshot } from "./macro/assemble.js";
+export { assembleNewsCalendarSnapshot } from "./macro/news-calendar.js";
+export {
+  DEFAULT_MACRO_ENDPOINTS,
+  parseMacroConfig,
+  type MacroConfig,
+  type MacroEndpoints,
+} from "./macro/config.js";
+export { MacroRegimeService } from "./macro/service.js";
+export type { MacroRegimeServiceOptions } from "./macro/service.js";
+export { createVaultMacroSecretLoader } from "./macro/secrets.js";
+export type { MacroSourceId } from "./macro/types.js";
+export { fetchMacroSource } from "./macro/sources.js";
+export type {
+  ProviderAdapter,
+  ProviderAdapterConnectionInput,
+  ProviderAdapterParseResult,
+  ProviderAdapterRequest,
+  ProviderConnectionTestResult,
+} from "./provider/index.js";
+export { MarketDataService } from "./marketdata/service.js";
+export type { MarketDataServiceOptions } from "./marketdata/service.js";
+export {
+  DEFAULT_ALPACA_BASE_URL,
+  DEFAULT_FED_H10_BASE_URL,
+  DEFAULT_MARKET_DATA_ENDPOINTS,
+  DEFAULT_TREASURY_YIELD_BASE_URL,
+  parseMarketDataEndpointOverrides,
+  resolveMarketDataEndpoints,
+  type MarketDataEndpointOverrides,
+  type MarketDataEndpoints,
+} from "./marketdata/config.js";
 
 export type DatabaseHealthCheck = () => Promise<boolean>;
 
@@ -51,6 +88,9 @@ export interface BuildServerOptions {
   readonly providerTransport?: ProviderTransport;
   readonly marketFeed?: MarketQuoteFeed;
   readonly marketHeartbeatIntervalMs?: number;
+  readonly macroRegimeService?: MacroRegimeService;
+  readonly watchlistStore?: WatchlistStore;
+  readonly marketDataService?: MarketDataService;
 }
 
 function errorCodeOf(error: unknown): string {
@@ -138,6 +178,20 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
       ...(options.marketHeartbeatIntervalMs === undefined
         ? {}
         : { heartbeatIntervalMs: options.marketHeartbeatIntervalMs }),
+    });
+  }
+
+  if (options.macroRegimeService !== undefined) {
+    registerMacroRoutes(app, { service: options.macroRegimeService });
+  }
+
+  if (options.marketDataService !== undefined && options.watchlistStore !== undefined) {
+    registerMarketDataRoutes(app, {
+      service: options.marketDataService,
+      watchlistStore: options.watchlistStore,
+      auditStore: options.auditStore,
+      clock,
+      logger,
     });
   }
 
