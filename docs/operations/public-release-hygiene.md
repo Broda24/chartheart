@@ -84,10 +84,11 @@ to disk or committed, even if it was never pushed.
    - Wiki and Discussions are absent/disabled.
    - Fork workflow runs require maintainer approval.
 6. Confirm Dependabot alerts/security updates and any available security
-   scanning features are enabled. On a private repo, secret scanning/push
-   protection and Code scanning may need paid entitlements; if so, note the gap
-   and enable them immediately after switching to public before announcing the
-   repository.
+   scanning features are enabled. On a private free-plan repo, rulesets,
+   fork-workflow approval, secret scanning/push protection and Code scanning are
+   unavailable; note the gap, complete the local audit while private, and enable
+   these protections immediately after switching to public before announcing
+   the repository.
 7. Verify the Operator account has 2FA enabled and no unexpected collaborators,
    deploy keys, webhooks, GitHub Apps or personal access tokens have access.
 8. Re-run `pnpm verify` on the exact commit to be public and check
@@ -95,7 +96,13 @@ to disk or committed, even if it was never pushed.
 
 ## 3. Switch to public
 
-Only switch visibility when the private staging checklist above is complete.
+Only switch visibility when the local audits are complete and the private
+staging checklist above is complete, except for protections unavailable on a
+free private plan that are enabled immediately after the switch.
+
+Live record: `Broda24/chartheart` passed the local audit and secret scan,
+switched to public on 2026-12-25, and passed the verifier 17/17 with
+`--expect-visibility public`.
 
 1. Change repository visibility to public.
 2. Immediately enable/verify secret scanning + push protection and Code
