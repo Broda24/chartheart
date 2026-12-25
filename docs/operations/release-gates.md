@@ -133,7 +133,10 @@ below distinguish committed automated evidence from live release actions.
   notes file exists, runs `pnpm verify`, refuses existing immutable SemVer
   tags, publishes `linux/amd64` image, signs/SBOMs and creates a published
   GitHub Release with release notes, digest link and SBOM asset; reruns fail
-  closed rather than overwrite tags/releases.
+  closed rather than overwrite tags/releases. Release verification pre-pulls
+  the published core digest and external Postgres image before `--pull never`;
+  a read-only `verify-release.yml` workflow_dispatch can re-verify any
+  immutable published digest on a fresh runner.
 - [ ] Live release run and clean-host install verification recorded on GitHub
   Release `v0.1.0`; GHCR package public; release environment configured and
   protected; digest/SBOM/Cosign verified.

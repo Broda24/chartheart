@@ -118,6 +118,8 @@ GitHub Release with notes, digest link and SBOM asset.
 - [Release notes v0.1.0 (M0)](docs/releases/v0.1.0.md) and
   [M0 release gates](docs/operations/release-gates.md)
 - [Clean-host install from GHCR](docs/operations/release-install.md)
+- [Manual read-only verification of a published digest](docs/operations/release-install.md#manual-verification-of-a-published-digest-read-only-workflow)
+  — `gh workflow run verify-release.yml -f image_ref=ghcr.io/broda24/chartheart@sha256:<digest>`
 - [Arcane click-update and rollback runbook](docs/operations/arcane-updates.md)
   — no auto-deploy; pin tag/digest, back up DB and keyring separately, roll
   back via previous image tag or Proxmox snapshot.

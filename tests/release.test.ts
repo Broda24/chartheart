@@ -223,11 +223,22 @@ describe("release workflow", () => {
     expect(releaseText).toContain('echo "${image}:sha-${short_sha}"');
     expect(releaseText).toContain('if [ "${PRE_RELEASE}" != "true" ]; then');
     expect(releaseText).toContain("release create");
+    expect(releaseText).not.toContain("--build");
     expect(releaseText).toContain("--notes-file");
+    expect(releaseText).toContain('gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}"');
+    expect(releaseText).toContain(
+      'release create "${TAG}" "${sbom}" --repo "${GITHUB_REPOSITORY}"',
+    );
     expect(releaseText).toContain("verify-release-install.mjs");
     expect(releaseText).toContain("compose.release.yaml");
     expect(releaseText).toContain("--pull never");
     expect(releaseText).not.toContain("--build");
+
+    const verifyInstallRuns = runStepRuns(release.jobs["verify-install"]).join("\n");
+    expect(verifyInstallRuns).toContain("pull postgres");
+    expect(verifyInstallRuns.indexOf("pull postgres")).toBeLessThan(
+      verifyInstallRuns.indexOf("--pull never"),
+    );
 
     const installCheck = readFileSync(
       join(repoRoot, "scripts", "verify-release-install.mjs"),
@@ -265,6 +276,66 @@ describe("release workflow", () => {
     expect(buildRuns).toContain("pnpm license-boundary");
     expect(ci.jobs["compose-smoke"]).toBeDefined();
     expect(ci.jobs.e2e).toBeDefined();
+  });
+});
+
+describe("manual published-release verification workflow", () => {
+  const verifyReleaseText = readFileSync(
+    join(repoRoot, ".github", "workflows", "verify-release.yml"),
+    "utf8",
+  );
+  const verifyRelease = parse(verifyReleaseText) as WorkflowDocument;
+  const job = verifyRelease.jobs["verify-release-install"];
+
+  it("is a read-only workflow_dispatch with strict immutable image input validation", () => {
+    expect(verifyReleaseText).toMatch(
+      /^on:\n {2}workflow_dispatch:\n {4}inputs:\n {6}image_ref:\n/m,
+    );
+    expect(verifyReleaseText).not.toContain("push:");
+    expect(verifyReleaseText).not.toContain("pull_request");
+    expect(verifyReleaseText).not.toContain("schedule:");
+    expect(verifyRelease.permissions).toEqual({ contents: "read" });
+    expect(job?.permissions).toEqual({ contents: "read" });
+    expect(verifyReleaseText).not.toMatch(/^\s+[A-Za-z0-9_-]+:\s*write\s*$/m);
+    expect(verifyReleaseText).not.toContain("pull_request_target");
+    expect(verifyReleaseText).not.toContain("self-hosted");
+    expect(verifyReleaseText).not.toContain("secrets.");
+    expect(verifyReleaseText).not.toContain("--build");
+    expect(verifyReleaseText).toContain("runs-on: ubuntu-latest");
+    expect(verifyReleaseText).toContain("ref: main");
+    expect(verifyReleaseText).toContain("persist-credentials: false");
+
+    const inputExpressions = [
+      ...verifyReleaseText.matchAll(/\$\{\{\s*inputs\.[^}]+\}\}/g),
+    ];
+    expect(inputExpressions).toHaveLength(1);
+    expect(verifyReleaseText).toContain("IMAGE_INPUT: ${{ inputs.image_ref }}");
+    for (const run of runStepRuns(job)) {
+      expect(run).not.toContain("${{ inputs");
+    }
+    expect(verifyReleaseText).toContain("ghcr.io/broda24/chartheart@sha256:*");
+    expect(verifyReleaseText).toContain('[ "${#digest}" -ne 64 ]');
+    expect(verifyReleaseText).toContain("*[!0-9a-f]*");
+    expect(verifyReleaseText).toContain(
+      "CHARTHEART_IMAGE=ghcr.io/broda24/chartheart@sha256:${digest}",
+    );
+  });
+
+  it("reproduces clean-host install verification with anonymous pulls and no local build", () => {
+    const runs = runStepRuns(job).join("\n");
+    expect(runs).toContain("docker pull \"${CHARTHEART_IMAGE}\"");
+    expect(runs).toContain("pull postgres");
+    expect(runs.indexOf("pull postgres")).toBeLessThan(
+      runs.indexOf("--pull never"),
+    );
+    expect(runs).toContain("up -d --wait --wait-timeout 180 --pull never");
+    expect(runs).toContain("node scripts/verify-release-install.mjs");
+    expect(runs).toContain("down --volumes --remove-orphans");
+    expect(runs).toContain("vault_keyring.json");
+    expect(runs).toContain("openssl rand -hex 32");
+    expect(runs).toContain("openssl rand -hex 24");
+    expect(runs).toContain("::add-mask::");
+    expect(runs).not.toContain("docker build");
   });
 });
 
@@ -483,6 +554,8 @@ describe("M0 gate scripts and documentation", () => {
       "Upgrade path",
       "public",
       "cosign verify",
+      "verify-release.yml",
+      "gh workflow run verify-release.yml",
     ]) {
       expect(install).toContain(expected);
     }
