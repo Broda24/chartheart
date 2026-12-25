@@ -13,7 +13,8 @@ below distinguish committed automated evidence from live release actions.
 ## Function (M0 walking skeleton)
 
 - [x] Single-Admin first-run setup with one-time token, setup closure,
-  Argon2id password minimum 12, login backoff, hashed sessions, idle/absolute
+  Argon2id password minimum 12, login backoff, per-IP rate limiting on setup
+  and login routes, hashed sessions, idle/absolute
   expiry, Logout-all and `reset-password` CLI covered by Vitest, Playwright
   `e2e/auth.spec.ts` and `scripts/compose-smoke.mjs`.
 - [x] Secret Vault AES-256-GCM encryption, keyring Docker secret mounted only

@@ -9,6 +9,7 @@ import {
   coinbaseSpotPriceResponseSchema,
   isZeroDecimalString,
   isValidPositiveDecimalString,
+  trimTrailingSlashes,
   type QuoteErrorCode,
   type QuoteErrorReason,
 } from "@chartheart/shared";
@@ -106,7 +107,7 @@ function buildTimeoutSignal(timeoutMs: number, external?: AbortSignal): AbortSig
 }
 
 function joinEndpoint(baseUrl: string): string {
-  return `${baseUrl.replace(/\/+$/, "")}${COINBASE_SPOT_PATH}`;
+  return `${trimTrailingSlashes(baseUrl)}${COINBASE_SPOT_PATH}`;
 }
 
 export function createCoinbaseQuoteAdapter(

@@ -253,6 +253,13 @@ failure, invalid-payload and stale test scenarios.
   at `CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS` (default 2 s) and doubles up to
   `CHARTHEART_LOGIN_BACKOFF_MAX_SECONDS` (default 300 s). Successful login resets
   the throttle. API errors stay generic and never include password/token values.
+- `/api/auth/setup` and `/api/auth/login` are also rate-limited per client IP
+  with `@fastify/rate-limit` as defense-in-depth (defaults: setup 5 requests /
+  10 minutes, login 30 requests / 5 minutes; configurable via the
+  `CHARTHEART_SETUP_RATE_LIMIT_*` and `CHARTHEART_LOGIN_RATE_LIMIT_*` variables
+  below). Exceeded limits return HTTP 429 with `Retry-After` and a structured
+  `{ "error": { "code": "rate_limited", ... } }` body. The persisted login
+  throttle remains active independently.
 - Session tokens are random 256-bit values; only the SHA-256 hash is stored in
   Postgres. The raw token exists only in the `HttpOnly`, `SameSite=Lax`,
   `Path=/` cookie. Sessions rotate on login, expire after 12 h idle
@@ -412,6 +419,10 @@ Compose reads these optional values from `.env` or the caller environment:
 | `CHARTHEART_SESSION_ABSOLUTE_TIMEOUT_SECONDS` | `604800` | Absolute session lifetime (7 d) |
 | `CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS` | `2` | Initial login backoff after 2 failed attempts |
 | `CHARTHEART_LOGIN_BACKOFF_MAX_SECONDS` | `300` | Maximum login backoff delay |
+| `CHARTHEART_SETUP_RATE_LIMIT_MAX` | `5` | Per-IP setup request limit per window |
+| `CHARTHEART_SETUP_RATE_LIMIT_WINDOW_SECONDS` | `600` | Setup rate-limit window in seconds |
+| `CHARTHEART_LOGIN_RATE_LIMIT_MAX` | `30` | Per-IP login request limit per window (in addition to persisted backoff) |
+| `CHARTHEART_LOGIN_RATE_LIMIT_WINDOW_SECONDS` | `300` | Login rate-limit window in seconds |
 | `CHARTHEART_COINBASE_BASE_URL` | `https://api.coinbase.com` | Coinbase public API base URL for the keyless BTC-USD quote feed |
 | `CHARTHEART_COINBASE_TIMEOUT_MS` | `5000` | Per-request Coinbase quote timeout |
 | `CHARTHEART_COINBASE_POLL_INTERVAL_MS` | `5000` | Coinbase quote poll interval |

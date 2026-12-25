@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
 import Fastify from "fastify";
 import type { FastifyBaseLogger, FastifyError, FastifyInstance } from "fastify";
@@ -96,6 +97,19 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
     trustProxy: options.authConfig.trustProxy,
   });
 
+  app.register(rateLimit, {
+    global: false,
+    errorResponseBuilder: (_request, context) => {
+      const error = new Error("Too many requests. Try again later.") as Error & {
+        statusCode: number;
+        code: string;
+      };
+      error.statusCode = context.statusCode;
+      error.code = "rate_limited";
+      return error;
+    },
+  });
+
   registerAuth(app, {
     store: options.authStore,
     config: options.authConfig,
@@ -182,11 +196,24 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
       typeof error.statusCode === "number" && error.statusCode >= 400
         ? error.statusCode
         : 500;
+    const errorCode = errorCodeOf(error);
+    if (statusCode === 429 && errorCode === "rate_limited") {
+      request.log.info(
+        { service: SERVER_SERVICE_ID, event: "request.rate_limited" },
+        "request rate limited",
+      );
+      return reply.code(429).send({
+        error: {
+          code: "rate_limited",
+          message: "Too many requests. Try again later.",
+        },
+      });
+    }
     request.log.error(
       {
         service: SERVER_SERVICE_ID,
         errorName: error.name,
-        errorCode: errorCodeOf(error),
+        errorCode,
         statusCode,
       },
       "request failed",

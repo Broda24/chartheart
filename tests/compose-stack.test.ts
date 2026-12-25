@@ -189,6 +189,18 @@ describe("Compose core stack topology", () => {
     expect(appEnv.CHARTHEART_LOGIN_BACKOFF_MAX_SECONDS).toBe(
       "${CHARTHEART_LOGIN_BACKOFF_MAX_SECONDS:-300}",
     );
+    expect(appEnv.CHARTHEART_SETUP_RATE_LIMIT_MAX).toBe(
+      "${CHARTHEART_SETUP_RATE_LIMIT_MAX:-5}",
+    );
+    expect(appEnv.CHARTHEART_SETUP_RATE_LIMIT_WINDOW_SECONDS).toBe(
+      "${CHARTHEART_SETUP_RATE_LIMIT_WINDOW_SECONDS:-600}",
+    );
+    expect(appEnv.CHARTHEART_LOGIN_RATE_LIMIT_MAX).toBe(
+      "${CHARTHEART_LOGIN_RATE_LIMIT_MAX:-30}",
+    );
+    expect(appEnv.CHARTHEART_LOGIN_RATE_LIMIT_WINDOW_SECONDS).toBe(
+      "${CHARTHEART_LOGIN_RATE_LIMIT_WINDOW_SECONDS:-300}",
+    );
     expect(appEnv.CHARTHEART_COINBASE_BASE_URL).toBe(
       "${CHARTHEART_COINBASE_BASE_URL:-https://api.coinbase.com}",
     );
@@ -326,6 +338,8 @@ describe("container build and CI smoke guards", () => {
     expect(e2eRuns.some((run) => run.includes("down --volumes --remove-orphans"))).toBe(true);
     expect(e2e?.env?.CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS).toBe("8");
     expect(String(e2e?.env?.CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS)).toBe("30");
+    expect(String(e2e?.env?.CHARTHEART_SETUP_RATE_LIMIT_MAX)).toBe("100");
+    expect(String(e2e?.env?.CHARTHEART_LOGIN_RATE_LIMIT_MAX)).toBe("1000");
     expect(e2e?.env?.E2E_VAULT_KEYRING_PATH).toBe("secrets/vault_keyring.json");
     expect(e2e?.env?.E2E_COMPOSE_PROJECT).toBe("chartheart-e2e");
     expect(e2e?.env?.CHARTHEART_FIXTURE_PORT).toBe("18080");

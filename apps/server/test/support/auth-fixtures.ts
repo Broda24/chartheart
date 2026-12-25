@@ -15,12 +15,18 @@ import {
   DEFAULT_SESSION_ABSOLUTE_TIMEOUT_MS,
   DEFAULT_SESSION_IDLE_TIMEOUT_MS,
   loginBackoffDelayMs,
+  type AuthRateLimitConfig,
   type AuthRuntimeConfig,
   type LoginThrottleConfig,
 } from "@chartheart/shared";
 
 export const TEST_SETUP_TOKEN = "test-setup-token-0123456789";
 export const TEST_ORIGIN = "http://localhost:3000";
+
+const TEST_RATE_LIMIT: AuthRateLimitConfig = {
+  setup: { max: 1_000, windowMs: 60_000 },
+  login: { max: 1_000, windowMs: 60_000 },
+};
 
 export interface TestAuthConfigOverrides {
   readonly setupToken?: string | null;
@@ -29,6 +35,7 @@ export interface TestAuthConfigOverrides {
   readonly sessionIdleTimeoutMs?: number;
   readonly sessionAbsoluteTimeoutMs?: number;
   readonly loginThrottle?: LoginThrottleConfig;
+  readonly rateLimit?: AuthRateLimitConfig;
 }
 
 export function testAuthConfig(
@@ -49,6 +56,7 @@ export function testAuthConfig(
     sessionIdleTimeoutMs: number;
     sessionAbsoluteTimeoutMs: number;
     loginThrottle: LoginThrottleConfig;
+    rateLimit: AuthRateLimitConfig;
   } = {
     trustProxy: overrides.trustProxy ?? false,
     sessionIdleTimeoutMs:
@@ -56,6 +64,7 @@ export function testAuthConfig(
     sessionAbsoluteTimeoutMs:
       overrides.sessionAbsoluteTimeoutMs ?? DEFAULT_SESSION_ABSOLUTE_TIMEOUT_MS,
     loginThrottle: overrides.loginThrottle ?? DEFAULT_LOGIN_THROTTLE,
+    rateLimit: overrides.rateLimit ?? TEST_RATE_LIMIT,
   };
   if (setupToken !== undefined) {
     config.setupToken = setupToken;

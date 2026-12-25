@@ -262,6 +262,70 @@ describe("first-run Admin setup", () => {
   });
 });
 
+describe("auth route rate limiting", () => {
+  it("rate-limits setup attempts and creates no Admin once the limit is hit", async () => {
+    const { app, store } = makeApp({
+      config: testAuthConfig({
+        rateLimit: {
+          setup: { max: 2, windowMs: 60_000 },
+          login: { max: 1_000, windowMs: 60_000 },
+        },
+      }),
+    });
+
+    expect((await setupAdmin(app, { setupToken: "wrong-setup-token-1" })).statusCode).toBe(403);
+    expect((await setupAdmin(app, { setupToken: "wrong-setup-token-2" })).statusCode).toBe(403);
+    const limited = await app.inject({
+      method: "POST",
+      url: "/api/auth/setup",
+      headers: MUTATION_HEADERS,
+      payload: {
+        setupToken: TEST_SETUP_TOKEN,
+        email: ADMIN_EMAIL,
+        password: ADMIN_PASSWORD,
+      },
+    });
+
+    expect(limited.statusCode).toBe(429);
+    expect(limited.headers["retry-after"]).toMatch(/^\d+$/);
+    expect(limited.json()).toEqual({
+      error: {
+        code: "rate_limited",
+        message: "Too many requests. Try again later.",
+      },
+    });
+    expect(JSON.stringify(limited.json())).not.toContain(TEST_SETUP_TOKEN);
+    expect(store.snapshotAdmins()).toEqual([]);
+  });
+
+  it("rate-limits login attempts while keeping the persisted login throttle intact", async () => {
+    const config = testAuthConfig({
+      loginThrottle: { baseDelayMs: 1_000, maxDelayMs: 5_000, freeAttempts: 5 },
+      rateLimit: {
+        setup: { max: 1_000, windowMs: 60_000 },
+        login: { max: 2, windowMs: 60_000 },
+      },
+    });
+    const { app, store } = makeApp({ config });
+    expect((await setupAdmin(app)).statusCode).toBe(201);
+
+    expect((await login(app, { password: WRONG_PASSWORD_1 })).statusCode).toBe(401);
+    expect((await login(app, { password: WRONG_PASSWORD_2 })).statusCode).toBe(401);
+    const limited = await login(app);
+
+    expect(limited.statusCode).toBe(429);
+    expect(limited.headers["retry-after"]).toMatch(/^\d+$/);
+    expect(limited.json()).toEqual({
+      error: {
+        code: "rate_limited",
+        message: "Too many requests. Try again later.",
+      },
+    });
+    expect(store.snapshotSessions()).toEqual([]);
+    expect(store.snapshotThrottles().get("admin-login")?.failedAttempts).toBe(2);
+  });
+});
+
 describe("login, sessions and password hashing", () => {
   it("verifies Argon2id, returns generic failures, rotates sessions and stores hashes", async () => {
     const { app, store } = makeApp();

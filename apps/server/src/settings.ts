@@ -20,6 +20,7 @@ import {
   providerTestReasonMessage,
   providerTestResponseSchema,
   sealSecret,
+  trimTrailingSlashes,
   vaultLockedMessage,
   type AuditStore,
   type ProviderDefinition,
@@ -141,7 +142,7 @@ function normalizeBaseUrl(raw: string): string | null {
   ) {
     return null;
   }
-  const pathname = url.pathname.replace(/\/+$/, "");
+  const pathname = trimTrailingSlashes(url.pathname);
   return `${url.origin}${pathname}`;
 }
 

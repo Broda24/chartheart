@@ -13,6 +13,7 @@ import {
   createMemorySecretVaultStore,
 } from "./support/settings-fixtures.js";
 import {
+  DEFAULT_AUTH_RATE_LIMIT,
   createLogger,
   hashSessionToken,
   SESSION_COOKIE_NAME,
@@ -79,6 +80,7 @@ describe.skipIf(databaseUrl === undefined)(
           sessionIdleTimeoutMs: 12 * 60 * 60 * 1_000,
           sessionAbsoluteTimeoutMs: 7 * 24 * 60 * 60 * 1_000,
           loginThrottle: { baseDelayMs: 1_000, maxDelayMs: 5_000, freeAttempts: 2 },
+          rateLimit: DEFAULT_AUTH_RATE_LIMIT,
         },
         databaseCheck: async () => {
           await pool.query("SELECT 1");

@@ -1,14 +1,17 @@
 import { readFileSync } from "node:fs";
 import { z } from "zod";
 import {
+  DEFAULT_AUTH_RATE_LIMIT,
   DEFAULT_LOGIN_THROTTLE,
   DEFAULT_SESSION_ABSOLUTE_TIMEOUT_MS,
   DEFAULT_SESSION_IDLE_TIMEOUT_MS,
   SETUP_TOKEN_MIN_LENGTH,
   normalizeSetupToken,
   parsePublicOrigin,
+  type AuthRateLimitConfig,
   type LoginThrottleConfig,
 } from "./auth.js";
+import { trimTrailingSlashes } from "./url.js";
 import { LOG_LEVELS, type LogLevel } from "./constants.js";
 import {
   DEFAULT_COINBASE_BASE_URL,
@@ -45,6 +48,16 @@ const optionalTrimmedString = z.preprocess(emptyToUndefined, z.string().trim().m
 const optionalSeconds = z.preprocess(
   emptyToUndefined,
   z.coerce.number().int().min(1).max(31_536_000).optional(),
+);
+
+const rateLimitMaxSchema = z.preprocess(
+  emptyToUndefined,
+  z.coerce.number().int().min(1).max(100_000).optional(),
+);
+
+const rateLimitWindowSecondsSchema = z.preprocess(
+  emptyToUndefined,
+  z.coerce.number().int().min(1).max(86_400).optional(),
 );
 
 const optionalBoolean = z.preprocess((value) => {
@@ -89,6 +102,10 @@ const serverEnvSchema = z.object({
   CHARTHEART_SESSION_ABSOLUTE_TIMEOUT_SECONDS: optionalSeconds,
   CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS: optionalSeconds,
   CHARTHEART_LOGIN_BACKOFF_MAX_SECONDS: optionalSeconds,
+  CHARTHEART_SETUP_RATE_LIMIT_MAX: rateLimitMaxSchema,
+  CHARTHEART_SETUP_RATE_LIMIT_WINDOW_SECONDS: rateLimitWindowSecondsSchema,
+  CHARTHEART_LOGIN_RATE_LIMIT_MAX: rateLimitMaxSchema,
+  CHARTHEART_LOGIN_RATE_LIMIT_WINDOW_SECONDS: rateLimitWindowSecondsSchema,
   CHARTHEART_COINBASE_BASE_URL: optionalTrimmedString,
   CHARTHEART_COINBASE_TIMEOUT_MS: marketDurationSchema,
   CHARTHEART_COINBASE_POLL_INTERVAL_MS: marketDurationSchema,
@@ -109,6 +126,7 @@ export interface AuthRuntimeConfig {
   readonly sessionIdleTimeoutMs: number;
   readonly sessionAbsoluteTimeoutMs: number;
   readonly loginThrottle: LoginThrottleConfig;
+  readonly rateLimit: AuthRateLimitConfig;
 }
 
 export interface ServerConfig {
@@ -205,6 +223,20 @@ function parseAuthConfig(
       ? undefined
       : parsePublicOrigin(parsed.CHARTHEART_PUBLIC_ORIGIN);
   const setupToken = parseSetupToken(parsed, options);
+  const rateLimit: AuthRateLimitConfig = {
+    setup: {
+      max: parsed.CHARTHEART_SETUP_RATE_LIMIT_MAX ?? DEFAULT_AUTH_RATE_LIMIT.setup.max,
+      windowMs:
+        (parsed.CHARTHEART_SETUP_RATE_LIMIT_WINDOW_SECONDS ??
+          DEFAULT_AUTH_RATE_LIMIT.setup.windowMs / 1_000) * 1_000,
+    },
+    login: {
+      max: parsed.CHARTHEART_LOGIN_RATE_LIMIT_MAX ?? DEFAULT_AUTH_RATE_LIMIT.login.max,
+      windowMs:
+        (parsed.CHARTHEART_LOGIN_RATE_LIMIT_WINDOW_SECONDS ??
+          DEFAULT_AUTH_RATE_LIMIT.login.windowMs / 1_000) * 1_000,
+    },
+  };
 
   const auth: {
     setupToken?: string;
@@ -213,6 +245,7 @@ function parseAuthConfig(
     sessionIdleTimeoutMs: number;
     sessionAbsoluteTimeoutMs: number;
     loginThrottle: LoginThrottleConfig;
+    rateLimit: AuthRateLimitConfig;
   } = {
     trustProxy: parsed.CHARTHEART_TRUST_PROXY ?? false,
     sessionIdleTimeoutMs,
@@ -222,6 +255,7 @@ function parseAuthConfig(
       maxDelayMs,
       freeAttempts: DEFAULT_LOGIN_THROTTLE.freeAttempts,
     },
+    rateLimit,
   };
   if (setupToken !== undefined) {
     auth.setupToken = setupToken;
@@ -251,7 +285,7 @@ function normalizeCoinbaseBaseUrl(raw: string): string {
       "CHARTHEART_COINBASE_BASE_URL must be a valid http:// or https:// URL without credentials, query or fragment",
     );
   }
-  const pathname = url.pathname.replace(/\/+$/, "");
+  const pathname = trimTrailingSlashes(url.pathname);
   return `${url.origin}${pathname}`;
 }
 

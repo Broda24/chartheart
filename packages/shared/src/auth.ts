@@ -23,6 +23,21 @@ export const DEFAULT_LOGIN_THROTTLE: LoginThrottleConfig = {
   freeAttempts: 2,
 };
 
+export interface AuthRateLimitRule {
+  readonly max: number;
+  readonly windowMs: number;
+}
+
+export interface AuthRateLimitConfig {
+  readonly setup: AuthRateLimitRule;
+  readonly login: AuthRateLimitRule;
+}
+
+export const DEFAULT_AUTH_RATE_LIMIT: AuthRateLimitConfig = {
+  setup: { max: 5, windowMs: 10 * 60 * 1_000 },
+  login: { max: 30, windowMs: 5 * 60 * 1_000 },
+};
+
 const ARGON2_OPTIONS: Options = {
   // @node-rs/argon2's generated types expose Algorithm as an ambient const enum.
   // The runtime value 2 is Argon2id in the Argon2 specification.
