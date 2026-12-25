@@ -576,6 +576,8 @@ export function WorkspaceShell({
             timeframe={searchParam(path, "timeframe")}
             range={searchParam(path, "range")}
             theme={theme}
+            csrfToken={session.csrfToken}
+            onRefreshSession={onRefreshSession}
             {...(onNavigate === undefined ? {} : { onNavigate })}
           />
         </main>

@@ -314,6 +314,11 @@ async function main() {
   if (!loginCookie.startsWith("chartheart_session=")) {
     fail("release login did not set the session cookie");
   }
+  const loginBody = parseJson(loginResponse.body, "release login");
+  if (typeof loginBody.csrfToken !== "string" || loginBody.csrfToken.length < 20) {
+    fail("release login did not return a CSRF token");
+  }
+  const csrfToken = loginBody.csrfToken;
   const session = await fetchText(`${baseUrl}/api/auth/me`, {
     headers: { cookie: loginCookie },
   });
@@ -472,6 +477,68 @@ async function main() {
   ) {
     fail("release Alpaca symbol search metadata or key gap was invalid");
   }
+  const chartWorkspaceUnauth = await fetchText(
+    `${baseUrl}/api/market/chart/workspace`,
+  );
+  if (chartWorkspaceUnauth.status !== 401) {
+    fail("release chart workspace endpoint is accessible without a session");
+  }
+  const chartWorkspaceEmpty = await fetchText(
+    `${baseUrl}/api/market/chart/workspace`,
+    { headers: { cookie: loginCookie } },
+  );
+  if (
+    chartWorkspaceEmpty.status !== 200 ||
+    parseJson(chartWorkspaceEmpty.body, "release chart workspace").status !== "empty"
+  ) {
+    fail("release chart workspace endpoint did not start empty");
+  }
+  const releaseWorkspaceState = {
+    schemaVersion: 1,
+    layout: "single",
+    selection: { symbol: "BTC-USD", timeframe: "1h", rangePreset: "1M" },
+    panel: "objects",
+    indicators: [
+      { id: "ind-1", type: "ema", inputs: { length: 20 }, hidden: false },
+    ],
+    drawingsBySymbol: { "BTC-USD": { version: 1, drawings: [] } },
+    drawingTools: { magnet: "off", stay: false },
+    watchlist: { selectedSymbol: "BTC-USD" },
+  };
+  const workspaceSave = await fetchText(
+    `${baseUrl}/api/market/chart/workspace`,
+    {
+      method: "PUT",
+      headers: {
+        ...mutationHeaders,
+        cookie: loginCookie,
+        "x-csrf-token": csrfToken,
+      },
+      body: JSON.stringify(releaseWorkspaceState),
+    },
+  );
+  if (workspaceSave.status !== 200) {
+    fail(`release chart workspace save failed with status ${workspaceSave.status}`);
+  }
+  const workspaceSaveBody = parseJson(workspaceSave.body, "release chart workspace save");
+  if (
+    workspaceSaveBody.status !== "saved" ||
+    JSON.stringify(workspaceSaveBody.state) !== JSON.stringify(releaseWorkspaceState)
+  ) {
+    fail("release chart workspace save did not return the validated state");
+  }
+  const workspaceLoaded = await fetchText(
+    `${baseUrl}/api/market/chart/workspace`,
+    { headers: { cookie: loginCookie } },
+  );
+  if (
+    workspaceLoaded.status !== 200 ||
+    parseJson(workspaceLoaded.body, "release chart workspace loaded").status !== "ok" ||
+    parseJson(workspaceLoaded.body, "release chart workspace loaded").state
+      ?.indicators?.[0]?.type !== "ema"
+  ) {
+    fail("release chart workspace did not persist in Postgres");
+  }
   const noticesResponse = await fetchText(`${baseUrl}/third-party-notices.txt`);
   if (
     noticesResponse.status !== 200 ||
@@ -545,7 +612,7 @@ async function main() {
 
   const marker = randomBytes(8).toString("hex");
   process.stdout.write(
-    `release-install: PASS (${expectedImageValue}; health, SPA, setup/login, vault, Market Pulse, news calendar, DB migrations, queue/worker, caps, secret isolation; marker=${marker})\n`,
+    `release-install: PASS (${expectedImageValue}; health, SPA, setup/login, vault, Market Pulse, news calendar, chart workspace, DB migrations, queue/worker, caps, secret isolation; marker=${marker})\n`,
   );
 }
 

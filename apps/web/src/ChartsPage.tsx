@@ -94,12 +94,16 @@ export function ChartsPage({
   range: rawRange = null,
   theme = "dark",
   onNavigate,
+  csrfToken,
+  onRefreshSession,
 }: {
   readonly symbol: string | null;
   readonly timeframe?: string | null;
   readonly range?: string | null;
   readonly theme?: ChartTheme;
   readonly onNavigate?: (to: string) => void;
+  readonly csrfToken?: string;
+  readonly onRefreshSession?: () => Promise<void>;
 }): ReactElement {
   const trimmed = symbol === null ? null : symbol.trim().toUpperCase() || null;
   const requested = trimmed ?? DEFAULT_SYMBOL;
@@ -160,7 +164,12 @@ export function ChartsPage({
           timeframe={timeframe}
           rangePreset={rangePreset}
           theme={theme}
+          preferSavedSelection={
+            symbol === null && rawTimeframe === null && rawRange === null
+          }
           {...(onNavigate === undefined ? {} : { onNavigate })}
+          {...(csrfToken === undefined ? {} : { csrfToken })}
+          {...(onRefreshSession === undefined ? {} : { onRefreshSession })}
         />
       </Suspense>
     );

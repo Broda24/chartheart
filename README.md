@@ -741,7 +741,16 @@ credential save/replace, AAPL/SPY fixture bar equality with precision/venue/
 delay/freshness labels, cross-market search switching without reload, live
 Alpaca forming-candle/new-bar updates, rate-limit 429 + Retry-After, stale/
 recovery, malformed/unauthorized payload protection, unsupported timeframe
-state and no key leakage in network/DOM/logs); the compact design gate in
+state and no key leakage in network/DOM/logs); the M2 chart workspace suite
+`e2e/charts-workspace.spec.ts` (built-in Vela indicators added/configured/
+hidden/removed with data-window values checked against deterministic fixture
+SMA/RSI math and study panes inspected, trend line/horizontal line/rectangle/
+Fibonacci/text/ruler tools with selection/edit/undo/redo/hide/lock/delete/clear
+in the object tree, Watchlist/Data Window/News panels, selecting a Watchlist
+symbol switching the chart in place, persisted layout/drawings/indicators
+restoring after reload, corrupted/unsupported Postgres workspace state falling
+back safely, keyboard/focus/ARIA checks and dark/light themes at 1366×768 and
+1920×1080 with zero console errors and no external network); the compact design gate in
 `e2e/design-gate.spec.ts` checking login, Settings and the complete Market
 Pulse at 1366×768 and 1920×1080 in dark/light themes for overflow, accessible
 controls/names/labels, theme switching, WCAG contrast tokens and keyboard
@@ -750,14 +759,25 @@ focus indicators; and the warm-cache startpage performance budget
 exercises the authenticated quote REST snapshot, validation, stale error and
 recovery path, the authenticated Coinbase and Alpaca chart history/search/
 stream fixture values, rate-limit/unsupported/error states, the authenticated
+chart workspace save/load round-trip and restart persistence, the authenticated
 macro regime snapshot/score/gaps and the news/release calendar
 snapshot/placeholders/gaps against the same test fixture override. The `build`
 job additionally runs `pnpm bundle-budget` (shell + Market Pulse ≤300 kB gzip
 and lazy Chart route ≤650 kB gzip; v0.2.0 shell measured 95,917 B gzip in CI
 run `51801069392`, v0.1.0 was 79,044 B; the current M2 build measures
-**97,677 B** shell and **515,973 B** Chart route gzip in this worktree) and
+**97,769 B** shell and **531,324 B** Chart route gzip in this worktree) and
 `pnpm license-boundary` (core manifests/lockfile exclude
 `pinets`/`@luxalgo/vela-pinets` and Vela notices/license files ship).
+
+Chart workspace indicators, drawings, panel layout, drawing-tool modes and
+watchlist context persist per Operator in Postgres via
+`0010_expand_chart_workspace` / `0011_contract_chart_workspace`
+(`chart_workspaces`, schema-versioned JSONB validated by strict Zod schemas at
+`GET/PUT /api/market/chart/workspace`, which requires the Admin session,
+Origin/`Sec-Fetch-Site`, CSRF and writes the `chart.workspace.saved` audit
+event without state content). Corrupted or unsupported future state returns an
+explicit invalid response and the UI falls back to safe defaults with a visible
+notice instead of crashing.
 
 The secret scan exits non-zero on detected credentials or forbidden tracked
 paths (for example `.env` or private key files) and never prints the detected

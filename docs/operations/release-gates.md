@@ -6,13 +6,14 @@ run in `pnpm verify` and the CI workflow on every pull request and push to
 adds image publication, signing, SBOM and clean-install verification before a
 GitHub Release is created.
 
-## M2 Chart Workspace (v0.3.0) — tickets 34–36 foundation
+## M2 Chart Workspace (v0.3.0) — tickets 34–37 foundation
 
-Tickets 34–36 land the lazy-loaded Vela single-chart workspace, own
+Tickets 34–37 land the lazy-loaded Vela single-chart workspace, own
 paginating Coinbase and Alpaca BYOK US equities/ETFs chart bridge, live chart
-SSE stream, cross-market symbol search and timeframe/range/market switching;
-the remaining M2 items (indicators/drawings/layout panels, 2×2 grid, Pine
-add-on) are still open for the M2 exit.
+SSE stream, cross-market symbol search and timeframe/range/market switching,
+built-in indicator picker/settings, drawing tools/object tree, Watchlist/Data
+Window/News panels and per-Operator Postgres workspace persistence; the
+remaining M2 items (2×2 grid, Pine add-on) are still open for the M2 exit.
 
 - [x] **Lazy route + budgets**: the Charts route dynamically imports
   `ChartsWorkspace` (Vela core + adapter); `e2e/charts.spec.ts` verifies the
@@ -20,7 +21,7 @@ add-on) are still open for the M2 exit.
   after navigating to Charts. `pnpm bundle-budget` enforces shell + Market
   Pulse ≤300,000 B gzip and lazy Chart route ≤650,000 B gzip and rejects any
   Chart chunk referenced by `index.html`. Measured local M2 build:
-  **97,677 B** shell (`apps/web/dist/assets/index-*.js`) and **515,973 B**
+  **97,769 B** shell (`apps/web/dist/assets/index-*.js`) and **531,324 B**
   Chart route (`ChartsWorkspace-*.js`, Vela 0.11.7 + adapter).
 - [x] **Validated provider bridge**: `GET /api/market/chart/bars?symbol=...&timeframe=...&range=...`
   (Admin session, no-store) serves own paginated Coinbase Exchange candles
@@ -90,7 +91,50 @@ add-on) are still open for the M2 exit.
   pagination/299 regression, aggregation/dedup/corrupt payload rejection,
   search/errors, live tick/append without reload, symbol/timeframe/range
   switching, stale/reconnect backfill and zero console errors in normal flows.
-- [ ] Remaining M2 exit items continue in subsequent tickets.
+- [x] **Indicators + drawings + object tree**: the host indicator picker adds,
+  configures (native Vela input schemas), hides and removes 14 curated built-in
+  Vela native studies (`sma`, `ema`, `moving-average`, `bollinger-bands`,
+  `vwap`, `rsi`, `macd`, `stochastic`, `average-true-range`, `momentum`,
+  `williams-percent-r`, `supertrend`, `keltner-channels`, `donchian-channels`);
+  values and study panes come from Vela's data-window readout/inspect state and
+  are validated against deterministic fixture mathematics. Host drawing tools
+  arm Vela's native drawing engine for trend line, horizontal line, rectangle,
+  Fibonacci retracement, text and ruler plus magnet/stay modes, undo/redo,
+  object tree selection/edit/visibility/lock/delete/clear, per-symbol drawing
+  documents and native Vela attribution (the host replaces only Vela chrome
+  around the unchanged chart engine).
+- [x] **Watchlist, Data Window, News panels**: responsive host side panels
+  around the active chart list persisted Postgres Watchlist symbols with
+  price/change/source/gaps and switch symbols in place without reload, show
+  validated OHLCV + Vela indicator values (latest/hovered bar, source,
+  precision, freshness), and render the official `/api/news/calendar` snapshot
+  as plain Untrusted Content with official links, timestamps, BLS/BEA
+  placeholders and gaps; no alerts engine is added.
+- [x] **Per-Operator Postgres workspace persistence**: expand/contract
+  migrations `0010_expand_chart_workspace` / `0011_contract_chart_workspace`
+  add `chart_workspaces` keyed by the Admin email with schema version and
+  JSONB state; strict Zod state/response schemas version indicators, drawings,
+  layout/panel, tool modes and watchlist context (bounded drawings/anchors/
+  inputs/symbols). Authenticated `GET/PUT /api/market/chart/workspace`
+  (`no-store`, Origin/`Sec-Fetch-Site`/CSRF, 256 KB body limit, audit event
+  `chart.workspace.saved` without state/secrets) saves debounced changes and
+  reloads layouts, indicators, drawings and panels; corrupted JSON, invalid
+  state or unknown future schema versions return an explicit safe fallback
+  without crashing or overwriting the invalid row until the next edit, and the
+  UI surfaces the recovery notice.
+- [x] **Workspace tests/E2E/docs**: shared schema tests
+  (`packages/shared/test/chart-workspace.test.ts`), DB store/migration unit +
+  Postgres integration tests (`packages/db/test/chart-workspace*.test.ts`),
+  server route/CSRF/audit/corruption tests
+  (`apps/server/test/chart-workspace-*.test.ts`), web parser/component tests
+  (`apps/web/test/chart-workspace-panels.test.tsx`) and Playwright
+  `e2e/charts-workspace.spec.ts` cover fixture-validated indicator values and
+  panes, draw/edit/undo/redo/hide/lock/delete/clear, Watchlist symbol switch,
+  Data Window, News, reload persistence, corrupted/unsupported state fallback,
+  keyboard/focus/ARIA states, themes/viewports and zero console errors.
+  `compose-smoke` and `verify-release-install` verify the workspace endpoint
+  round-trip; release notes/README document the new migrations and budget.
+- [ ] Remaining M2 exit items (2×2 grid, optional Pine add-on) continue in subsequent tickets.
 
 ## M1 Market Pulse (v0.2.0) exit gates
 
