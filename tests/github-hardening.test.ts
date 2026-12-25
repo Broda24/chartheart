@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,7 +10,7 @@ const verifierPath = join(repoRoot, "scripts", "verify-github-hardening.mjs");
 const tempDirs: string[] = [];
 
 const fakeGhSource = `#!/usr/bin/env node
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const fixtures = process.env.FAKE_GH_DIR;
@@ -35,12 +35,18 @@ const files = {
   "repos/acme/chartheart/collaborators": "collaborators.json",
   "repos/acme/chartheart/automated-security-fixes": "automated-security-fixes.json",
   "repos/acme/chartheart/code-scanning/default-setup": "code-scanning.json",
+  "repos/acme/chartheart/environments/release": "environment.json",
+  "repos/acme/chartheart/environments/release/deployment-branch-policies": "environment-branch-policies.json",
 };
 if (route === "repos/acme/chartheart/vulnerability-alerts") {
   process.exit(0);
 }
 const file = files[route];
 if (file === undefined) {
+  process.stderr.write("gh: Not Found (HTTP 404)\\n");
+  process.exit(1);
+}
+if (!existsSync(join(fixtures, file))) {
   process.stderr.write("gh: Not Found (HTTP 404)\\n");
   process.exit(1);
 }
@@ -116,6 +122,9 @@ function createFixtures(overrides: {
   ruleset?: Record<string, unknown>;
   graphql?: Record<string, unknown>;
   collaborators?: unknown;
+  environment?: Record<string, unknown>;
+  branchPolicies?: Record<string, unknown>;
+  omitEnvironment?: boolean;
 } = {}): string {
   const dir = mkdtempSync(join(tmpdir(), "chartheart-gh-fixture-"));
   tempDirs.push(dir);
@@ -143,6 +152,25 @@ function createFixtures(overrides: {
   ]);
   setFixture(dir, "automated-security-fixes.json", { enabled: true, paused: false });
   setFixture(dir, "code-scanning.json", { state: "configured" });
+  if (overrides.omitEnvironment !== true) {
+    setFixture(dir, "environment.json", {
+      id: 1,
+      name: "release",
+      deployment_branch_policy: {
+        protected_branches: false,
+        custom_branch_policies: true,
+      },
+      ...overrides.environment,
+    });
+    setFixture(
+      dir,
+      "environment-branch-policies.json",
+      overrides.branchPolicies ?? {
+        total_count: 1,
+        branch_policies: [{ id: 1, name: "v*", type: "tag" }],
+      },
+    );
+  }
   setFixture(dir, "graphql.json", overrides.graphql ?? {
     data: {
       repository: {
@@ -272,6 +300,95 @@ describe("GitHub hardening verifier", () => {
     expect(output).toContain("deletion");
     expect(output).toContain("build");
     expect(output).toContain("bypass");
+  });
+
+  it("fails when the protected release environment is missing or not restricted to v* tags", () => {
+    const missingFixtures = createFixtures({ omitEnvironment: true });
+    const missingResult = runVerifier(missingFixtures);
+    const missingOutput = `${missingResult.stdout}${missingResult.stderr}`;
+    expect(missingResult.status).toBe(1);
+    expect(missingOutput).toContain("release-environment");
+    expect(missingOutput).toContain("environment release is missing");
+
+    const wrongPolicyFixtures = createFixtures({
+      environment: {
+        deployment_branch_policy: {
+          protected_branches: false,
+          custom_branch_policies: true,
+        },
+      },
+      branchPolicies: {
+        total_count: 2,
+        branch_policies: [
+          { id: 1, name: "main", type: "branch" },
+          { id: 2, name: "*", type: "tag" },
+        ],
+      },
+    });
+    const wrongPolicyResult = runVerifier(wrongPolicyFixtures);
+    const wrongPolicyOutput = `${wrongPolicyResult.stdout}${wrongPolicyResult.stderr}`;
+    expect(wrongPolicyResult.status).toBe(1);
+    expect(wrongPolicyOutput).toContain("release-environment");
+    expect(wrongPolicyOutput).toContain("missing tag deployment policy restricted to v* tags");
+  });
+
+  it("allows writes only in the tag-only release workflow with the protected release environment", () => {
+    const fixtures = createFixtures();
+
+    const writableCiRoot = mkdtempSync(join(tmpdir(), "chartheart-writable-ci-"));
+    tempDirs.push(writableCiRoot);
+    mkdirSync(join(writableCiRoot, ".github", "workflows"), { recursive: true });
+    writeFileSync(
+      join(writableCiRoot, ".github", "workflows", "ci.yml"),
+      [
+        "name: CI",
+        "on: pull_request",
+        "permissions:",
+        "  contents: read",
+        "jobs:",
+        "  build:",
+        "    runs-on: ubuntu-latest",
+        "    permissions:",
+        "      contents: read",
+        "      packages: write",
+        "    steps: []",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    writeFileSync(
+      join(writableCiRoot, ".github", "workflows", "release.yml"),
+      readFileSync(join(repoRoot, ".github", "workflows", "release.yml"), "utf8"),
+      "utf8",
+    );
+    const writableCiResult = runVerifier(fixtures, { cwd: writableCiRoot });
+    const writableCiOutput = `${writableCiResult.stdout}${writableCiResult.stderr}`;
+    expect(writableCiResult.status).toBe(1);
+    expect(writableCiOutput).toContain("workflow-safety");
+    expect(writableCiOutput).toContain("write permissions are only allowed in release.yml");
+
+    const releaseSource = readFileSync(
+      join(repoRoot, ".github", "workflows", "release.yml"),
+      "utf8",
+    );
+    const unsafeReleaseRoot = mkdtempSync(join(tmpdir(), "chartheart-unsafe-release-"));
+    tempDirs.push(unsafeReleaseRoot);
+    mkdirSync(join(unsafeReleaseRoot, ".github", "workflows"), { recursive: true });
+    const unsafeRelease = releaseSource
+      .replace('tags:\n      - "v*.*.*"', 'tags:\n      - "v*.*.*"\n  pull_request:')
+      .replace("environment: release", "environment: staging")
+      .replace("packages: write", "actions: write");
+    writeFileSync(
+      join(unsafeReleaseRoot, ".github", "workflows", "release.yml"),
+      unsafeRelease,
+      "utf8",
+    );
+    const unsafeReleaseResult = runVerifier(fixtures, { cwd: unsafeReleaseRoot });
+    const unsafeReleaseOutput = `${unsafeReleaseResult.stdout}${unsafeReleaseResult.stderr}`;
+    expect(unsafeReleaseResult.status).toBe(1);
+    expect(unsafeReleaseOutput).toContain("release.yml: must be triggered only by push tags matching v*.*.*");
+    expect(unsafeReleaseOutput).toContain("write permissions require environment: release");
+    expect(unsafeReleaseOutput).toContain("write scope actions is not allowed");
   });
 
   it("flags workflows that use pull_request_target or self-hosted runners", () => {

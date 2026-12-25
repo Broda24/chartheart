@@ -1,0 +1,298 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: validate-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      notes_file: ${{ steps.meta.outputs.notes_file }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Validate release tag, version and notes
+        id: meta
+        run: node scripts/release-meta.mjs --tag "$GITHUB_REF_NAME" --github-output
+      - name: Run release commit verification gates
+        run: pnpm verify
+
+  publish-image:
+    name: publish-ghcr-image
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      digest: ${{ steps.build.outputs.digest }}
+      ref: ${{ steps.published.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compute registry image metadata
+        id: meta
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          PRE_RELEASE: ${{ needs.validate.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          owner="$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          image="ghcr.io/${owner}/chartheart"
+          short_sha="${GITHUB_SHA::7}"
+          {
+            echo "image=${image}"
+            echo "tags<<RELEASE_TAGS"
+            echo "${image}:${VERSION}"
+            echo "${image}:sha-${short_sha}"
+            if [ "${PRE_RELEASE}" != "true" ]; then
+              echo "${image}:latest"
+            fi
+            echo "RELEASE_TAGS"
+          } >> "$GITHUB_OUTPUT"
+      - name: Log in to GHCR with GITHUB_TOKEN
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Fail if immutable SemVer tag already exists
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          if inspect_output="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" 2>&1)"; then
+            echo "::error::Immutable tag ${IMAGE}:${VERSION} already exists; refusing to overwrite it."
+            exit 1
+          fi
+          if ! printf '%s\n' "${inspect_output}" | grep -Eiq 'not found|manifest unknown|name unknown|404'; then
+            echo "::error::Could not confirm that ${IMAGE}:${VERSION} is unused; failing closed."
+            printf '%s\n' "${inspect_output}" | sed -n '1,20p'
+            exit 1
+          fi
+          echo "Confirmed ${IMAGE}:${VERSION} does not exist yet."
+      - name: Build and push core image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.validate.outputs.version }}
+            org.opencontainers.image.title=Chartheart
+            org.opencontainers.image.description=Self-hosted Chartheart market workstation core service (app and worker)
+          build-args: |
+            VERSION=${{ needs.validate.outputs.version }}
+            REVISION=${{ github.sha }}
+            SOURCE=${{ github.server_url }}/${{ github.repository }}
+      - name: Verify published digest reference
+        id: published
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Published image digest is missing or invalid."
+            exit 1
+          fi
+          ref="${IMAGE}@${DIGEST}"
+          docker buildx imagetools inspect "${ref}" >/dev/null
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+          echo "Published ${ref}."
+      - name: Generate SPDX SBOM for published image
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ steps.meta.outputs.image }}@${{ steps.build.outputs.digest }}
+          format: spdx-json
+          output-file: chartheart-${{ needs.validate.outputs.version }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Validate SBOM output
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          sbom="chartheart-${VERSION}.spdx.json"
+          test -s "${sbom}"
+          node -e 'const fs = require("node:fs"); const doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); if (typeof doc.spdxVersion !== "string" || !Array.isArray(doc.packages)) { process.exit(1); } console.log(`SBOM validated: spdxVersion=${doc.spdxVersion} packages=${doc.packages.length}`);' "${sbom}"
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3
+        with:
+          cosign-release: "v2.4.1"
+      - name: Sign published image digest with Cosign keyless
+        env:
+          IMAGE_REF: ${{ steps.published.outputs.ref }}
+        run: |
+          set -euo pipefail
+          cosign sign --yes "${IMAGE_REF}"
+      - name: Verify Cosign signature
+        env:
+          IMAGE_REF: ${{ steps.published.outputs.ref }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cosign verify \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/tags/${TAG}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "${IMAGE_REF}" > /tmp/cosign-verify.json
+          test -s /tmp/cosign-verify.json
+          echo "Cosign signature verified for ${IMAGE_REF}."
+      - name: Upload SBOM release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-sbom
+          path: chartheart-${{ needs.validate.outputs.version }}.spdx.json
+          if-no-files-found: error
+          retention-days: 7
+
+  verify-install:
+    name: verify-release-install
+    needs: publish-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Prepare synthetic release verification environment
+        env:
+          IMAGE_REF: ${{ needs.publish-image.outputs.ref }}
+        run: |
+          set -euo pipefail
+          mkdir -p secrets
+          printf '{"activeVersion":1,"keys":{"1":"%s"}}\n' "$(openssl rand -base64 32)" > secrets/vault_keyring.json
+          chmod 0644 secrets/vault_keyring.json
+          setup_token="$(openssl rand -hex 32)"
+          admin_password="$(openssl rand -hex 24)"
+          postgres_password="$(openssl rand -hex 24)"
+          echo "::add-mask::${setup_token}"
+          echo "::add-mask::${admin_password}"
+          echo "::add-mask::${postgres_password}"
+          {
+            echo "CHARTHEART_IMAGE=${IMAGE_REF}"
+            echo "CHARTHEART_PORT=3000"
+            echo "CHARTHEART_PUBLIC_ORIGIN=http://127.0.0.1:3000"
+            echo "CHARTHEART_SETUP_TOKEN=${setup_token}"
+            echo "CHARTHEART_VAULT_KEYRING_FILE=secrets/vault_keyring.json"
+            echo "POSTGRES_USER=chartheart_release"
+            echo "POSTGRES_DB=chartheart_release"
+            echo "POSTGRES_PASSWORD=${postgres_password}"
+            echo "WORKER_ID=release-verify-worker"
+            echo "RELEASE_VERIFY_PROJECT=chartheart-release-verify"
+            echo "RELEASE_VERIFY_BASE_URL=http://127.0.0.1:3000"
+            echo "RELEASE_VERIFY_EMAIL=release-verify@chartheart.invalid"
+            echo "RELEASE_VERIFY_ADMIN_PASSWORD=${admin_password}"
+          } >> "$GITHUB_ENV"
+      - name: Pull published release image (anonymous preferred)
+        env:
+          IMAGE_REF: ${{ needs.publish-image.outputs.ref }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          docker logout ghcr.io >/dev/null 2>&1 || true
+          if docker pull "${IMAGE_REF}"; then
+            echo "Anonymous GHCR pull succeeded; package is public."
+          else
+            echo "::warning::Anonymous GHCR pull failed; retrying with GITHUB_TOKEN. Set container package chartheart visibility to public so clean hosts can pull without credentials."
+            printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USER}" --password-stdin >/dev/null
+            docker pull "${IMAGE_REF}"
+          fi
+      - name: Start release stack without local build
+        run: |
+          set -euo pipefail
+          docker compose -f compose.release.yaml config --quiet
+          docker compose -f compose.release.yaml -p "${RELEASE_VERIFY_PROJECT}" up -d --wait --wait-timeout 180 --pull never
+      - name: Verify release stack health, auth, data and caps
+        run: node scripts/verify-release-install.mjs
+      - name: Tear down release verification stack
+        if: always()
+        run: docker compose -f compose.release.yaml -p chartheart-release-verify down --volumes --remove-orphans
+
+  github-release:
+    name: publish-github-release
+    needs:
+      - validate
+      - publish-image
+      - verify-install
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-sbom
+          path: release-assets
+      - name: Create published GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          PRE_RELEASE: ${{ needs.validate.outputs.prerelease }}
+          NOTES_FILE: ${{ needs.validate.outputs.notes_file }}
+          IMAGE: ${{ needs.publish-image.outputs.image }}
+          IMAGE_REF: ${{ needs.publish-image.outputs.ref }}
+        run: |
+          set -euo pipefail
+          sbom="release-assets/chartheart-${VERSION}.spdx.json"
+          test -s "${sbom}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "::error::GitHub Release ${TAG} already exists; refusing to overwrite a published release."
+            exit 1
+          fi
+          body="$(mktemp)"
+          cat "${NOTES_FILE}" > "${body}"
+          {
+            echo
+            echo "---"
+            echo
+            echo "## Release artifacts"
+            echo
+            echo "- Image: \`${IMAGE}:${VERSION}\` (immutable SemVer tag)"
+            echo "- Digest: \`${IMAGE_REF}\`"
+            echo "- Package: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/pkgs/container/chartheart"
+            echo "- SBOM asset: \`chartheart-${VERSION}.spdx.json\` (SPDX JSON)"
+            echo "- Signature: keyless Cosign signature on the image digest via GitHub Actions OIDC"
+            echo "- Release workflow: \`.github/workflows/release.yml\` at tag \`${TAG}\`"
+          } >> "${body}"
+          args=(release create "${TAG}" "${sbom}" --title "Chartheart v${VERSION}" --notes-file "${body}" --verify-tag)
+          if [ "${PRE_RELEASE}" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          gh "${args[@]}"

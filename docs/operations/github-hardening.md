@@ -1,9 +1,11 @@
 # GitHub repository hardening runbook
 
 Status: applied live on `Broda24/chartheart` (public since 2026-12-25). The
-read-only verifier passes 17/17 with `--expect-visibility public`; CI and CodeQL
-runs are green. Re-run the verifier after any repository settings change. The
-checklist below remains the procedure for new deployments or re-verification.
+read-only verifier passed 17/17 with `--expect-visibility public` before
+Ticket 28 added the `release-environment` check; configure the protected
+`release` environment below to pass 18/18. CI and CodeQL runs are green. Re-run
+the verifier after any repository settings change. The checklist below remains
+the procedure for new deployments or re-verification.
 
 The repository is intended to be public, read-only for everyone except the
 Operator: only the Operator can create issues and pull requests, push, merge
@@ -24,7 +26,8 @@ PRs and cannot run workflows without approval.
 | Actions token | Default `GITHUB_TOKEN` permissions: read-only repository contents; `can_approve_pull_request_reviews: false` | Actions workflow permissions API (verifier) |
 | Fork workflows | Require approval for all external contributors | Fork PR contributor approval API (verifier) |
 | Runners | GitHub-hosted runners only; zero repository self-hosted runners | Runners API (verifier) + org/enterprise check |
-| Workflow triggers | No `pull_request_target`; no self-hosted labels; top-level read-only `permissions`; no write permissions in CI workflows | Static workflow check (verifier) + manual review |
+| Workflow triggers | No `pull_request_target`; no self-hosted labels; top-level read-only `permissions`; no write permissions in CI workflows; writes only in `.github/workflows/release.yml` under the protected `release` environment | Static workflow check (verifier) + manual review |
+| Release environment | Protected environment `release` exists with custom deployment branch policy restricted to tag pattern `v*`; tag-only release workflow uses it for publishing/signing/release jobs | Environments API + deployment branch policies (verifier) |
 | Secret scanning | Secret scanning enabled with push protection enabled | Repository metadata `security_and_analysis` (verifier) |
 | Dependabot | Dependabot alerts enabled and Dependabot security updates enabled | Vulnerability-alerts + automated-security-fixes APIs (verifier) |
 | Code scanning | CodeQL default setup configured | Code scanning default-setup API (verifier) |
@@ -100,9 +103,56 @@ approve pull requests, push commits, or modify repository contents. Keep
 workflow files free of `pull_request_target`: it runs with base-repository
 context and bypasses fork workflow approval.
 
-Release publishing later must use a protected GitHub environment with
-environment-scoped secrets (dedicated release ticket), not broad workflow
-permissions.
+### Protected `release` environment and release workflow exception
+
+Release publishing is the only workflow write exception. Configure the
+protected GitHub environment `release` and restrict deployments to tags
+matching `v*` before pushing the first version tag:
+
+```bash
+gh api --method PUT "repos/$REPO/environments/release" --input - <<'JSON'
+{
+  "deployment_branch_policy": {
+    "protected_branches": false,
+    "custom_branch_policies": true
+  }
+}
+JSON
+
+gh api --method POST "repos/$REPO/environments/release/deployment-branch-policies" \
+  --input - <<'JSON'
+{"name": "v*", "type": "tag"}
+JSON
+```
+
+If a `v*` policy already exists, update/reuse it instead of creating a
+duplicate. The verifier requires a `release` environment whose deployment
+branch policy is custom and includes a tag rule matching `v*` tags.
+
+`.github/workflows/release.yml` is the only workflow allowed to request write
+permissions, with strict limits enforced statically by the verifier:
+
+- triggered only by version tag pushes matching `v*.*.*`;
+- top-level `permissions: contents: read`;
+- `publish-image` uses `environment: release` with job-level `packages: write`
+  and `id-token: write` (plus `contents: read`);
+- `verify-install` uses `environment: release` with `contents: read` and
+  `packages: read`;
+- `github-release` uses `environment: release` with `contents: write`;
+- no `write-all`, no `pull_request_target`, no self-hosted runners, runner
+  pinned to `ubuntu-latest`, and no secrets beyond `GITHUB_TOKEN`.
+
+The release workflow builds and pushes `ghcr.io/<owner>/chartheart` (lowercase
+owner, `linux/amd64`), refuses to overwrite an existing immutable SemVer tag,
+attaches OCI labels, generates an SPDX SBOM, signs and verifies the digest with
+keyless Cosign via GitHub OIDC, verifies a fresh-runner Compose install from the
+published digest, and creates the published GitHub Release with release notes,
+digest link and SBOM asset. Configure GHCR package visibility to public after
+the first publish (Packages → chartheart → Package settings → Change
+visibility) so clean hosts can pull anonymously; the install verification job
+prefers an anonymous pull and falls back to `GITHUB_TOKEN` with a warning if
+the package is still private. See
+[`docs/operations/release-install.md`](release-install.md).
 
 ### 4. Protect `main` with a ruleset
 
@@ -243,12 +293,16 @@ checks:
 - `secret-scanning`, `secret-scanning-push-protection`
 - `dependabot-alerts`, `dependabot-security-updates`
 - `code-scanning-default-setup`
-- `workflow-safety` (static scan of `.github/workflows` in the current checkout)
+- `release-environment` (environment `release` exists with custom tag policy
+  restricted to `v*` tags)
+- `workflow-safety` (static scan of `.github/workflows` in the current
+  checkout, including the release workflow write/trigger/environment rules)
 
 The verifier is covered locally against synthetic `gh` fixtures
-(`tests/github-hardening.test.ts`) and passed 17/17 checks against the live
+(`tests/github-hardening.test.ts`). It passed 17/17 checks against the live
 repository `Broda24/chartheart` on 2026-12-25 with
-`--expect-visibility public`.
+`--expect-visibility public` before the `release-environment` check was added;
+after configuring the protected `release` environment it should report 18/18.
 
 ## Live activation record (2026-12-25)
 
@@ -261,3 +315,4 @@ repository `Broda24/chartheart` on 2026-12-25 with
 - [x] `node scripts/verify-github-hardening.mjs --repo Broda24/chartheart --expect-visibility private` passed 12 checks on the private staging repo; the remaining protections were unavailable on the free private plan.
 - [x] Public release hygiene: local audit and secret scan passed, visibility switched to public, and `--expect-visibility public` passed 17/17.
 - [x] CI passed on push, pull request and merge to `main`; CodeQL analysis passed on `main`.
+- [ ] Ticket 28 release environment `release` created with custom `v*` tag policy; before tagging `v0.1.0`, configure and re-run the verifier expecting 18/18.

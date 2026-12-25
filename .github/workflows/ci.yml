@@ -87,6 +87,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - run: pnpm bundle-budget
+      - run: pnpm license-boundary
 
   secret-scan:
     name: secret-scan

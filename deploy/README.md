@@ -1,16 +1,41 @@
 # Chartheart deploy assets
 
 This directory owns the container build and deployment documentation for the
-single-operator Chartheart stack. The Compose entrypoint is the repository-root
-[`compose.yaml`](../compose.yaml); the shared application image is built from
-[`deploy/Dockerfile`](Dockerfile).
+single-operator Chartheart stack. [`compose.yaml`](../compose.yaml) builds the
+core image locally for development and smoke/E2E tests; [`compose.release.yaml`](../compose.release.yaml)
+is the clean-host/release entrypoint for the published GHCR image with no local
+build step. The shared application image is built from
+[`deploy/Dockerfile`](Dockerfile), which embeds OCI labels
+(`org.opencontainers.image.source`, `.revision`, `.version`, `.title`,
+`.description`).
+
+## Release image and operations
+
+- Release workflow: [`.github/workflows/release.yml`](../.github/workflows/release.yml)
+  runs only on `v*.*.*` tag pushes under the protected `release` environment.
+  It validates tag/version/release notes, refuses an existing immutable SemVer
+  tag, publishes `ghcr.io/<owner>/chartheart` (`linux/amd64`) with immutable
+  SemVer tag + `sha-<short>` + stable-only `latest`, generates an SPDX SBOM,
+  signs/verifies the digest with keyless Cosign, verifies a fresh-runner
+  install from the published image, and creates the GitHub Release with notes,
+  digest link and SBOM asset.
+- Clean-host install, placeholder env/secret files and upgrade path:
+  [`docs/operations/release-install.md`](../docs/operations/release-install.md).
+- Arcane click-update (no auto-deploy) and rollback via previous image
+  tag/digest or Proxmox snapshot:
+  [`docs/operations/arcane-updates.md`](../docs/operations/arcane-updates.md).
+- Dependency update policy (Dependabot, grouped Vela/Pine stack, green gates):
+  [`docs/operations/dependency-updates.md`](../docs/operations/dependency-updates.md).
+- v0.1.0 release notes and M0 gates:
+  [`docs/releases/v0.1.0.md`](../docs/releases/v0.1.0.md),
+  [`docs/operations/release-gates.md`](../docs/operations/release-gates.md).
 
 ## Core services
 
 | Service | Build / image | Host port | Memory cap | Healthcheck |
 | --- | --- | --- | --- | --- |
-| `app` | `chartheart-core:local` (shared image, server command) | `${CHARTHEART_PORT:-3000}` → `3000` | 768 MB | HTTP `GET /health` |
-| `worker` | `chartheart-core:local` (shared image, worker command) | none | 512 MB | Postgres worker heartbeat via `worker-health` |
+| `app` | `chartheart-core:local` (local build) / `${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.1.0}` in `compose.release.yaml` (server command) | `${CHARTHEART_PORT:-3000}` → `3000` | 768 MB | HTTP `GET /health` |
+| `worker` | same image as `app` (worker command) | none | 512 MB | Postgres worker heartbeat via `worker-health` |
 | `postgres` | `postgres:17-alpine` | none | 768 MB | `pg_isready` |
 
 Only `app` publishes a port to the host. `postgres` and `worker` share the
@@ -300,11 +325,18 @@ cookies, set-cookie, passwords, tokens, API keys, credentials and database URLs
 are redacted (`[Redacted]`); startup logs never print connection strings or
 environment values.
 
-Local verification without Docker (available on all development machines):
+Local verification without Docker (available on all development machines,
+runs typecheck, lint, tests, build, bundle budget, AGPL license boundary and
+secret scan):
 
 ```bash
 pnpm verify
 ```
+
+The clean-host release Compose stack uses the published image and has no build
+section; see [`docs/operations/release-install.md`](../docs/operations/release-install.md)
+for the install/update flow and `scripts/verify-release-install.mjs` used by
+the release workflow's fresh-runner install verification.
 
 The integration smoke check needs a Docker host (CI runs it on
 `ubuntu-latest`):

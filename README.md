@@ -16,9 +16,13 @@ milestone.
 > secret, provider settings for Coinbase/Alpaca/placeholder AI providers,
 > rotation CLI and an append-only Postgres Audit Log, plus a keyless public
 > Coinbase BTC-USD quote adapter feeding a minimal authenticated Market Pulse
-> home view over a protected REST snapshot and WebSocket stream. Charts and
-> Quant views arrive in later tickets. Live GitHub repository hardening status
-> is recorded in the GitHub hardening runbook.
+> home view over a protected REST snapshot and WebSocket stream. The v0.1.0
+> release pipeline (tag-only protected workflow, immutable GHCR image tags +
+> digest, OCI labels, SPDX SBOM, keyless Cosign signature, clean-host Compose
+> verification), M0 gate evidence and release/update runbooks are documented in
+> [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md). Charts and Quant views
+> arrive in later tickets. Live GitHub repository hardening status is recorded
+> in the GitHub hardening runbook.
 
 ## Repository layout
 
@@ -31,11 +35,13 @@ milestone.
 | `packages/db` | Postgres pool, expand/contract migrations, job queue, heartbeat and CLI |
 | `packages/widget-catalog` | Governed widget catalog placeholder (empty registry) |
 | `services/pinets-worker` | Optional PineTS worker placeholder; disabled by default, separate AGPL add-on later |
-| `deploy/` | Shared container Dockerfile and Compose operations documentation |
-| `compose.yaml` | Three-container core stack (`app`, `worker`, `postgres`) |
-| `scripts/` | Compose smoke check, local secret scan and GitHub hardening verifier |
-| `docs/operations/` | Operational runbooks |
-| `.github/` | CI workflow and Dependabot configuration |
+| `deploy/` | Shared container Dockerfile (OCI labels) and Compose operations documentation |
+| `compose.yaml` | Three-container core stack (`app`, `worker`, `postgres`) for local builds |
+| `compose.release.yaml` | Clean-host release stack using the published GHCR image (no build) |
+| `scripts/` | Compose smoke check, release checks (metadata, install, bundle budget, license boundary), secret scan and GitHub hardening verifier |
+| `docs/releases/` | Milestone release notes and gate evidence (`v0.1.0.md`) |
+| `docs/operations/` | Install, update, dependency, hardening and release gate runbooks |
+| `.github/` | CI/release workflows and Dependabot configuration |
 
 `GLOSSARY.md` defines the product vocabulary. The full specification and local
 planning notes stay untracked in `.scratch/` and are not published.
@@ -58,8 +64,10 @@ pnpm typecheck      # TypeScript strict typecheck across all workspaces
 pnpm lint           # typed ESLint across the repository
 pnpm test           # Vitest unit/integration tests
 pnpm build          # build web app and TypeScript workspaces
+pnpm bundle-budget  # shell + Market Pulse JS gzip budget ≤300 kB
+pnpm license-boundary # core manifests/lockfile exclude pinets AGPL add-on
 pnpm secret-scan    # deterministic local secret scan of tracked/staged files
-pnpm verify         # all checks in CI order
+pnpm verify         # all checks in CI order incl. build, bundle and license gates
 ```
 
 Stack commands (Docker/Podman required; CI runs the smoke check on a
@@ -93,6 +101,39 @@ For file/secret delivery, mount a secret file and set
 `CHARTHEART_SETUP_TOKEN_FILE=/run/secrets/chartheart_setup_token` instead of the
 env variable; see [`deploy/README.md`](deploy/README.md) for the Compose override
 snippet. Never commit tokens, passwords or real `.env` values.
+
+## Release, install and update
+
+Milestone releases are published from version tags `vX.Y.Z` by the tag-only
+[`.github/workflows/release.yml`](.github/workflows/release.yml) workflow. It
+validates `tag == v<package.json version>` and release notes, re-runs
+verification, pushes the core image to
+`ghcr.io/broda24/chartheart` (documented `linux/amd64`, immutable SemVer tag +
+`sha-<short>` + stable-only `latest` pointer, OCI labels), refuses to overwrite
+an existing SemVer tag, generates an SPDX SBOM, signs and verifies the image
+digest with keyless Cosign, verifies a fresh-runner install from the published
+digest via [`compose.release.yaml`](compose.release.yaml), and creates the
+GitHub Release with notes, digest link and SBOM asset.
+
+- [Release notes v0.1.0 (M0)](docs/releases/v0.1.0.md) and
+  [M0 release gates](docs/operations/release-gates.md)
+- [Clean-host install from GHCR](docs/operations/release-install.md)
+- [Arcane click-update and rollback runbook](docs/operations/arcane-updates.md)
+  — no auto-deploy; pin tag/digest, back up DB and keyring separately, roll
+  back via previous image tag or Proxmox snapshot.
+- [Dependency update policy](docs/operations/dependency-updates.md) — newest
+  stable via Dependabot, grouped Vela/Pine stack, green CI required, red blocks
+  merge and alerts, reproducible lockfile + image digest.
+
+The release workflow is the only workflow with write permissions; it is gated
+by the protected GitHub environment `release` restricted to tags `v*` and
+least-privilege job-level scopes. The CI workflow keeps read-only permissions
+and the five required checks (`typecheck`, `lint`, `test`, `build`,
+`secret-scan`) plus `compose-smoke` and `e2e`. The GHCR package must be public
+for anonymous clean-host pulls (or configure registry credentials in Arcane /
+host Docker login); the release verification prefers an anonymous pull and
+falls back to `GITHUB_TOKEN` with a warning until visibility is switched to
+public.
 
 ### Admin authentication, sessions and password reset
 
@@ -243,11 +284,17 @@ CI runs the Playwright suites (setup, login, protected-route redirects,
 logout/logout-all, expired session rejection and login throttling; the minimal
 Market Pulse quote live updates, stale/error states, invalid payload rejection
 and accessible loading/empty/error states against the deterministic Coinbase
-fixture service; and provider settings save/store/test/replace/delete with
+fixture service; provider settings save/store/test/replace/delete with
 offline fixture, locked-vault UI/API denial, secret-absence checks in
-API/DOM/logs and append-only audit rows) in the `e2e` job. The `compose-smoke`
-job also exercises the authenticated quote REST snapshot, validation, stale
-error and recovery path against the same fixture override.
+API/DOM/logs and append-only audit rows; and the compact design gate in
+`e2e/design-gate.spec.ts` checking login, Settings and Market Pulse at
+1366×768 and 1920×1080 in dark/light themes for overflow, accessible controls/
+labels and theme switching) in the `e2e` job. The `compose-smoke` job also
+exercises the authenticated quote REST snapshot, validation, stale error and
+recovery path against the same fixture override. The `build` job additionally
+runs `pnpm bundle-budget` (shell + Market Pulse ≤300 kB gzip; measured
+79,044 B gzip for v0.1.0) and `pnpm license-boundary` (core manifests/lockfile
+exclude `pinets`/`@luxalgo/vela-pinets`).
 
 The secret scan exits non-zero on detected credentials or forbidden tracked
 paths (for example `.env` or private key files) and never prints the detected
@@ -268,14 +315,18 @@ The repository is prepared to become public safely:
   the mounted vault keyring file and the public Coinbase feed defaults. Real
   credentials never belong in git; BYOK provider keys are stored encrypted in
   the server-side Secret Vault. The Coinbase adapter uses no API key.
-- CI runs typecheck, lint, tests, build and the local secret scan on every pull
-  request and push to `main`/`integration`, with read-only `contents` token
-  permissions. No workflow uses `pull_request_target` or self-hosted runners.
+- CI runs typecheck, lint, tests, build (with bundle budget and AGPL license
+  boundary gates) and the local secret scan on every pull request and push to
+  `main`/`integration`, with read-only `contents` token permissions. The
+  tag-only release workflow uses the protected `release` environment and
+  least-privilege job-level writes. No workflow uses `pull_request_target` or
+  self-hosted runners.
 - `tests/secret-scan.test.ts` proves a synthetic fake-secret commit is detected
   and redacted, while clean files and ignored local files pass.
-- Dependabot version-update groups are configured in `.github/dependabot.yml`;
-  alerts, security updates and dependency update PRs are active on the live
-  repository.
+- Dependabot version-update groups are configured in `.github/dependabot.yml`
+  (including the grouped `vela-pine` stack); alerts, security updates and
+  dependency update PRs are active on the live repository. Merge policy is in
+  [`docs/operations/dependency-updates.md`](docs/operations/dependency-updates.md).
 
 Runbooks:
 
@@ -287,9 +338,17 @@ Runbooks:
 - [Public-release hygiene runbook](docs/operations/public-release-hygiene.md)
   — history audit, private staging verification and the final switch to public
   visibility.
+- [Release notes v0.1.0](docs/releases/v0.1.0.md),
+  [release gates](docs/operations/release-gates.md),
+  [clean-host install](docs/operations/release-install.md),
+  [Arcane click-update and rollback](docs/operations/arcane-updates.md) and
+  [dependency update policy](docs/operations/dependency-updates.md).
 
 **Live GitHub status:** [Broda24/chartheart](https://github.com/Broda24/chartheart)
-is public (since 2026-12-25) and the read-only verifier passes 17/17:
+is public (since 2026-12-25) and the read-only verifier passed 17/17 before the
+Ticket 28 `release-environment` check was added (configure the protected
+`release` environment restricted to tags `v*` as documented in the hardening
+runbook to pass 18/18):
 
 ```bash
 node scripts/verify-github-hardening.mjs --repo Broda24/chartheart --expect-visibility public
@@ -299,3 +358,8 @@ CI and CodeQL are active on pull requests and pushes; protected `main` requires
 the five CI check contexts. Issues and pull requests stay enabled, but creation
 is restricted to collaborators only. Do not disable the Pull requests feature
 entirely: it blocks merges to protected `main` for the Operator too.
+
+Release publishing uses tag `v0.1.0` and is documented in the
+[release notes](docs/releases/v0.1.0.md); the release workflow re-runs
+verification and verifies the published image on a fresh runner before
+creating the GitHub Release.

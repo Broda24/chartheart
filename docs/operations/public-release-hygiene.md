@@ -123,11 +123,9 @@ not a substitute for rotation.
 
 ## 4. Ongoing hygiene
 
-- Every pull request and push runs typecheck, lint, tests, build and the local
-  secret scan. Never disable the `secret-scan` check or push protection.
-- Never use `pull_request_target` or self-hosted runners; keep workflow token
-  permissions read-only by default.
-- Review Dependabot PRs and merge only when all CI gates are green.
+- Every pull request and push runs typecheck, lint, tests, build, bundle-budget, license-boundary and the local secret scan. Never disable the `secret-scan` check or push protection.
+- Never use `pull_request_target` or self-hosted runners; keep workflow token permissions read-only by default. Write permissions are allowed only in the tag-only `.github/workflows/release.yml` under the protected `release` environment restricted to tags `v*`.
+- Review Dependabot PRs and merge only when all CI gates are green; see [`docs/operations/dependency-updates.md`](dependency-updates.md).
 - Re-run the GitHub hardening verifier after any repository settings change or
   release milestone.
 - Keep `.gitignore`, `.env.example`, CI rules and this runbook up to date as

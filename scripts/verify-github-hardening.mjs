@@ -18,6 +18,8 @@ import process from "node:process";
 const EXPECTED_CHECKS = ["typecheck", "lint", "test", "build", "secret-scan"];
 const REQUIRED_RULES = ["deletion", "non_fast_forward", "pull_request", "required_status_checks"];
 const REQUIRED_SECRET_PUSH_PROTECTION = true;
+const RELEASE_WORKFLOW = "release.yml";
+const ALLOWED_RELEASE_WRITE_SCOPES = new Set(["packages", "id-token", "contents"]);
 
 const USAGE = `Usage: node scripts/verify-github-hardening.mjs --repo OWNER/REPO [options]
 
@@ -112,6 +114,147 @@ function rulesetCoversMain(ruleset, defaultBranch) {
   return included && !excluded;
 }
 
+function indentOf(line) {
+  return line.length - line.trimStart().length;
+}
+
+function topLevelSection(content, key) {
+  const lines = content.split(/\r?\n/);
+  const start = lines.findIndex((line) => new RegExp(`^${key}:\\s*$`).test(line));
+  if (start === -1) {
+    return null;
+  }
+  const block = [];
+  for (let index = start + 1; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (line.trim() !== "" && indentOf(line) === 0) {
+      break;
+    }
+    block.push(line);
+  }
+  return block;
+}
+
+function topLevelPermissions(content) {
+  const section = topLevelSection(content, "permissions");
+  if (section === null) {
+    return null;
+  }
+  const entries = [];
+  for (const line of section) {
+    if (line.trim() === "" || line.trimStart().startsWith("#")) {
+      continue;
+    }
+    const match = /^\s+([A-Za-z0-9_-]+):\s*(\S+)\s*$/.exec(line);
+    if (match !== null) {
+      entries.push(`${match[1]}:${match[2]}`);
+    } else {
+      entries.push(line.trim());
+    }
+  }
+  return entries;
+}
+
+function jobBlocks(content) {
+  const section = topLevelSection(content, "jobs");
+  if (section === null) {
+    return [];
+  }
+  const jobs = [];
+  let current = null;
+  for (const line of section) {
+    const match = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+    if (match !== null) {
+      current = { id: match[1], lines: [] };
+      jobs.push(current);
+    } else if (current !== null) {
+      current.lines.push(line);
+    }
+  }
+  return jobs;
+}
+
+function tagPolicyMatches(pattern, tag) {
+  const escaped = pattern
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replaceAll("*", ".*")
+    .replaceAll("?", ".");
+  return new RegExp(`^${escaped}$`).test(tag);
+}
+
+function checkReleaseWorkflow(content) {
+  const issues = [];
+  const trigger = topLevelSection(content, "on");
+  const triggerLines =
+    trigger === null
+      ? []
+      : trigger
+          .map((line) => line.replace(/\s+#.*$/, "").trim())
+          .filter((line) => line.length > 0);
+  if (
+    triggerLines.length !== 3 ||
+    triggerLines[0] !== "push:" ||
+    triggerLines[1] !== "tags:" ||
+    !/^-\s*["']?v\*\.\*\.\*["']?$/.test(triggerLines[2] ?? "")
+  ) {
+    issues.push("must be triggered only by push tags matching v*.*.*");
+  }
+
+  const jobs = jobBlocks(content);
+  if (jobs.length === 0) {
+    issues.push("has no jobs");
+  }
+  const seenWriteScopes = new Set();
+  let environmentReleaseSeen = false;
+  for (const job of jobs) {
+    const block = job.lines.join("\n");
+    const usesReleaseEnvironment = /^\s+environment:\s*release\s*$/m.test(block);
+    if (usesReleaseEnvironment) {
+      environmentReleaseSeen = true;
+    }
+    const runsOn = [...block.matchAll(/^\s+runs-on:\s*(.+?)\s*$/gm)].map(
+      (match) => (match[1] ?? "").trim(),
+    );
+    if (runsOn.length === 0 || runsOn.some((value) => value !== "ubuntu-latest")) {
+      issues.push(`job ${job.id}: runs-on must be ubuntu-latest`);
+    }
+    if (/permissions:\s*(?:write-all|read-all|\{)/.test(block)) {
+      issues.push(`job ${job.id}: inline or wildcard permissions are not allowed`);
+    }
+    const writeScopes = [
+      ...block.matchAll(/^\s+([A-Za-z0-9_-]+):\s*write\s*$/gm),
+    ].map((match) => match[1]);
+    if (writeScopes.length > 0) {
+      if (!usesReleaseEnvironment) {
+        issues.push(`job ${job.id}: write permissions require environment: release`);
+      }
+      for (const scope of writeScopes) {
+        seenWriteScopes.add(scope);
+        if (!ALLOWED_RELEASE_WRITE_SCOPES.has(scope)) {
+          issues.push(`job ${job.id}: write scope ${String(scope)} is not allowed`);
+        }
+      }
+    }
+  }
+  if (!environmentReleaseSeen) {
+    issues.push("must use the protected release environment");
+  }
+  for (const scope of ["packages", "id-token", "contents"]) {
+    if (!seenWriteScopes.has(scope)) {
+      issues.push(`missing expected job-level write scope ${scope}`);
+    }
+  }
+  for (const match of content.matchAll(/\bsecrets\.([A-Za-z0-9_]+)/g)) {
+    if (match[1] !== "GITHUB_TOKEN") {
+      issues.push(`must not use third-party secret ${String(match[1])}`);
+    }
+  }
+  if (/\bsecrets:\s*inherit\b/.test(content)) {
+    issues.push("must not use secrets: inherit");
+  }
+  return issues;
+}
+
 function checkWorkflowFiles(cwd) {
   const workflowDir = join(cwd, ".github", "workflows");
   const issues = [];
@@ -133,15 +276,28 @@ function checkWorkflowFiles(cwd) {
     if (/\bself-hosted\b/.test(content)) {
       issues.push(`${file}: self-hosted runners are forbidden on a public repository`);
     }
-    if (!/^permissions:\s*$/m.test(content)) {
-      issues.push(`${file}: must declare top-level read-only permissions`);
+    const topPermissions = topLevelPermissions(content);
+    if (topPermissions === null) {
+      issues.push(`${file}: must declare a top-level read-only permissions block`);
+    } else if (topPermissions.length !== 1 || topPermissions[0] !== "contents:read") {
+      issues.push(
+        `${file}: top-level permissions must grant only contents: read (found: ${topPermissions.join(", ") || "empty"})`,
+      );
     }
-    if (!/^\s+contents:\s*read\s*$/m.test(content)) {
-      issues.push(`${file}: must grant only contents: read`);
+    if (/permissions:\s*(?:write-all|read-all|\{)/.test(content)) {
+      issues.push(`${file}: inline or wildcard permissions are forbidden`);
     }
-    if (/permissions:\s*write-all/.test(content) || /^\s+[a-z-]+:\s*write\s*$/m.test(content)) {
-      issues.push(`${file}: write permissions are not allowed in default CI workflows`);
+    if (file === RELEASE_WORKFLOW) {
+      for (const issue of checkReleaseWorkflow(content)) {
+        issues.push(`${file}: ${issue}`);
+      }
+    } else if (/^\s+[A-Za-z0-9_-]+:\s*write\s*$/m.test(content)) {
+      issues.push(`${file}: write permissions are only allowed in ${RELEASE_WORKFLOW}`);
     }
+  }
+
+  if (!files.includes(RELEASE_WORKFLOW)) {
+    issues.push(`missing release workflow .github/workflows/${RELEASE_WORKFLOW}`);
   }
 
   return issues;
@@ -201,6 +357,10 @@ function main() {
       ghJson(["api", `${repoPath}/automated-security-fixes`]),
     ),
     codeScanning: fetched(() => ghJson(["api", `${repoPath}/code-scanning/default-setup`])),
+    releaseEnvironment: fetched(() => ghJson(["api", `${repoPath}/environments/release`])),
+    releaseEnvironmentPolicies: fetched(() =>
+      ghJson(["api", `${repoPath}/environments/release/deployment-branch-policies`]),
+    ),
   };
 
   const checks = [];
@@ -479,12 +639,64 @@ function main() {
     );
   }
 
+  if (!data.releaseEnvironment.ok || data.releaseEnvironment.data === null) {
+    const message = data.releaseEnvironment.error ?? "empty response";
+    if (/404|Not Found/i.test(message)) {
+      add("release-environment", false, "environment release is missing");
+    } else {
+      addError("release-environment", `unable to read release environment: ${message}`);
+    }
+  } else {
+    const environment = data.releaseEnvironment.data;
+    const branchPolicy = environment.deployment_branch_policy;
+    const issues = [];
+    if (environment.name !== "release") {
+      issues.push(`environment name is ${String(environment.name)} instead of release`);
+    }
+    if (branchPolicy?.custom_branch_policies !== true) {
+      issues.push("deployment branch policy must use custom tag policies");
+    }
+    if (branchPolicy?.protected_branches !== false) {
+      issues.push("protected-branches-only deployment policy does not restrict deployment to v* tags");
+    }
+    if (!data.releaseEnvironmentPolicies.ok || data.releaseEnvironmentPolicies.data === null) {
+      issues.push(
+        `unable to read deployment branch policies: ${data.releaseEnvironmentPolicies.error ?? "empty response"}`,
+      );
+    } else {
+      const policies = Array.isArray(data.releaseEnvironmentPolicies.data.branch_policies)
+        ? data.releaseEnvironmentPolicies.data.branch_policies
+        : [];
+      const tagPolicies = policies.filter(
+        (entry) =>
+          typeof entry === "object" &&
+          entry !== null &&
+          String(entry.type ?? "").toLowerCase() === "tag" &&
+          typeof entry.name === "string" &&
+          entry.name.startsWith("v") &&
+          tagPolicyMatches(entry.name, "v0.1.0") &&
+          tagPolicyMatches(entry.name, "v99.99.99") &&
+          !tagPolicyMatches(entry.name, "main"),
+      );
+      if (tagPolicies.length === 0) {
+        issues.push("missing tag deployment policy restricted to v* tags");
+      }
+    }
+    add(
+      "release-environment",
+      issues.length === 0,
+      issues.length === 0
+        ? "environment release exists with custom tag policy restricted to v* tags"
+        : issues.join("; "),
+    );
+  }
+
   const workflowIssues = checkWorkflowFiles(process.cwd());
   add(
     "workflow-safety",
     workflowIssues.length === 0,
     workflowIssues.length === 0
-      ? "workflows: no pull_request_target, no self-hosted runners, read-only permissions"
+      ? "workflows: no pull_request_target, no self-hosted runners, read-only default permissions, release workflow restricted to v* tags with protected environment"
       : workflowIssues.join("; "),
   );
 
