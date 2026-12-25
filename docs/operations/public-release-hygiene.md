@@ -102,7 +102,9 @@ free private plan that are enabled immediately after the switch.
 
 Live record: `Broda24/chartheart` passed the local audit and secret scan,
 switched to public on 2026-12-25, and passed the verifier 17/17 with
-`--expect-visibility public`.
+`--expect-visibility public` (later **18/18** after the protected `release`
+environment for Ticket 28 was configured; see the
+[GitHub hardening runbook](github-hardening.md)).
 
 1. Change repository visibility to public.
 2. Immediately enable/verify secret scanning + push protection and Code

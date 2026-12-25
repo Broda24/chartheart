@@ -12,22 +12,30 @@ environments as the local development stack in `compose.yaml`.
   derives it from the repository owner).
 - Architecture: `linux/amd64` (documented target for M0; no ARM64 image is
   published yet).
+- Published v0.1.0 release:
+  [GitHub Release v0.1.0](https://github.com/Broda24/chartheart/releases/tag/v0.1.0)
+  (tag `v0.1.0` on `aa5d9fc`), tags `0.1.0`, `sha-aa5d9fc` and stable `latest`,
+  digest
+  `ghcr.io/broda24/chartheart@sha256:954c325a54034e8bd7a97bfef147f0e1a7ae358fa6181a298f6e1a95c7f7e5a6`.
 - Immutable SemVer tag: `0.1.0` (tag `v0.1.0`); `latest` is only a moving
   pointer for stable SemVer releases; `sha-<short>` identifies the release
   commit.
 - Canonical reproducible reference is the digest from the GitHub Release:
-  `ghcr.io/broda24/chartheart@sha256:<digest>`. Pin the digest for production
-  and rollback. Never reuse or move a SemVer tag.
+  `ghcr.io/broda24/chartheart@sha256:<digest>` (for v0.1.0 use the digest
+  above). Pin the digest for production and rollback. Never reuse or move a
+  SemVer tag.
 - OCI labels on the image include `org.opencontainers.image.source`,
   `.revision`, `.version`, `.title` and `.description`.
-- Each GitHub Release attaches the SPDX SBOM (`chartheart-<version>.spdx.json`)
-  and documents the digest and keyless Cosign signature. Verify the signature:
+- Each GitHub Release attaches the SPDX-2.3 SBOM
+  (`chartheart-<version>.spdx.json`; v0.1.0: `chartheart-0.1.0.spdx.json`,
+  287 packages) and documents the digest and keyless Cosign signature (signed
+  and verified in release workflow run `51783063318`). Verify the signature:
 
   ```bash
   cosign verify \
     --certificate-identity "https://github.com/Broda24/chartheart/.github/workflows/release.yml@refs/tags/v0.1.0" \
     --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-    ghcr.io/broda24/chartheart@sha256:<digest>
+    ghcr.io/broda24/chartheart@sha256:954c325a54034e8bd7a97bfef147f0e1a7ae358fa6181a298f6e1a95c7f7e5a6
   ```
 
 ## Requirements
@@ -40,13 +48,14 @@ environments as the local development stack in `compose.yaml`.
 - Outbound HTTPS to `ghcr.io` and the official Coinbase public API
   (`https://api.coinbase.com`) unless overridden by the operator.
 - Docker secrets/keyring files kept outside git with restricted permissions.
-- The `chartheart` package on GHCR must be public for anonymous pulls, or the
-  host must be logged in with a read-only package token. The release workflow
-  prefers an anonymous pull to verify clean-host install; if the package is
-  still private it logs a warning, falls back to `GITHUB_TOKEN` for the fresh
-  runner verification, and the package should be switched to public in GitHub
-  **Packages → chartheart → Package settings → Change visibility** before
-  announcing the release.
+- The `chartheart` package on GHCR is **public** (confirmed by anonymous
+  fresh-runner pulls in clean-host verification run `51784929357` and release
+  run `51783063318`), so clean hosts can pull without credentials. For private
+  mirrors or alternative registries, log the host in with a read-only package
+  token. The release workflow still prefers an anonymous pull and falls back
+  to `GITHUB_TOKEN` with a warning if verification runs before a package is
+  made public; switch visibility in GitHub
+  **Packages → chartheart → Package settings → Change visibility**.
 
 ## Prepare the host directory
 
@@ -134,6 +143,18 @@ memory caps, published image reference and secret isolation. The workflow
 pre-pulls the external `postgres:17-alpine` image before starting Compose with
 `--pull never`, alongside the anonymous pull of the exact core image digest.
 
+Live v0.1.0 history: release workflow run `51783063318` passed
+`validate-release` and `publish-ghcr-image` (digest
+`sha256:954c325a54034e8bd7a97bfef147f0e1a7ae358fa6181a298f6e1a95c7f7e5a6`,
+tags `:0.1.0`, `:sha-aa5d9fc`, `:latest`, SPDX-2.3 SBOM
+`chartheart-0.1.0.spdx.json` with 287 packages, keyless Cosign signed and
+verified, anonymous GHCR pull succeeded). Its first `verify-install` failed
+because `postgres:17-alpine` was not pre-pulled under `--pull never` and the
+GitHub Release job was skipped. PR #13 (merged to `main` at `29212dc`,
+integration `de04cb4`) fixed the workflow to pre-pull Postgres and added the
+read-only manual verifier; future tag releases run the corrected workflow
+end-to-end.
+
 ## Manual verification of a published digest (read-only workflow)
 
 To re-verify an already published immutable digest on a fresh GitHub-hosted
@@ -156,8 +177,16 @@ synthetic masked setup/admin/Postgres credentials and an ephemeral keyring
 file, pulls the exact core image anonymously from public GHCR, pre-pulls
 `postgres:17-alpine`, starts `compose.release.yaml` with `--pull never` (no
 local build), runs `scripts/verify-release-install.mjs`, and tears the stack
-down. If the GHCR package is not public the anonymous pull fails by design;
-configure registry visibility or use a host with registry credentials instead.
+down.
+
+Live clean-host verification for v0.1.0: manual read-only workflow run
+`51784929357` on `main` verified digest
+`ghcr.io/broda24/chartheart@sha256:954c325a54034e8bd7a97bfef147f0e1a7ae358fa6181a298f6e1a95c7f7e5a6`
+with anonymous pull + release Compose stack (`--pull never`) + health, auth,
+vault, Market Pulse, migrations, worker and caps: **PASS**. The GitHub Release
+was published afterwards. The published package is public; for a private mirror
+the anonymous pull fails by design—configure read-only registry credentials
+there instead.
 
 ## Upgrade path
 

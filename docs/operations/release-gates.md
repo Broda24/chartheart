@@ -6,9 +6,21 @@ run in `pnpm verify` and the CI workflow on every pull request and push to
 adds image publication, signing, SBOM and clean-install verification before a
 GitHub Release is created.
 
-Live v0.1.0 release execution and GHCR/GitHub environment state are completed
-by the Operator from the `v0.1.0` tag after merging the release tooling. Items
-below distinguish committed automated evidence from live release actions.
+**M0 exit summary (2026-12-25): all five categories are complete and v0.1.0 is
+released.** `v0.1.0` is published at
+https://github.com/Broda24/chartheart/releases/tag/v0.1.0 from tag `v0.1.0` on
+`aa5d9fc` (PR #7) with image digest
+`sha256:954c325a54034e8bd7a97bfef147f0e1a7ae358fa6181a298f6e1a95c7f7e5a6`,
+SPDX-2.3 SBOM `chartheart-0.1.0.spdx.json` (287 packages) and a verified keyless
+Cosign signature. The first release workflow run `51783063318` passed
+validation and GHCR publication but its `verify-install` harness failed because
+`postgres:17-alpine` was not pre-pulled under `--pull never`; PR #13 (merged to
+`main` at `29212dc`, integration `de04cb4`) fixed the workflow and added the
+read-only manual verifier. Clean-host verification run `51784929357` on `main`
+then passed on a fresh GitHub-hosted runner, and the GitHub Release was
+published. The protected release environment `release` has custom deployment
+tag policy `v*`, the hardening verifier passes 18/18, and CI and CodeQL are
+green on the main PRs.
 
 ## Function (M0 walking skeleton)
 
@@ -30,12 +42,21 @@ below distinguish committed automated evidence from live release actions.
   `compose-smoke`, `e2e` and release install verification
   (`scripts/verify-release-install.mjs`).
 - [x] Release workflow `verify-install` job pulls the published image by
-  digest on a fresh runner (no local build), starts
-  [`compose.release.yaml`](../../compose.release.yaml) and verifies health,
-  SPA, setup/auth, vault, Market Pulse endpoint, DB/worker and caps before
-  creating the GitHub Release.
-- [ ] Live release run: tag `v0.1.0` pushes, validation/publish/sign/SBOM/
-  verify-install/GitHub Release succeed.
+  digest on a fresh runner (no local build), pre-pulls external Postgres,
+  starts [`compose.release.yaml`](../../compose.release.yaml) and verifies
+  health, SPA, setup/auth, vault, Market Pulse endpoint, DB/worker and caps
+  before creating the GitHub Release.
+- [x] Live release run: tag `v0.1.0` on `aa5d9fc` pushed. Release workflow run
+  `51783063318` passed `validate-release` and `publish-ghcr-image` (digest
+  `sha256:954c325a54034e8bd7a97bfef147f0e1a7ae358fa6181a298f6e1a95c7f7e5a6`,
+  tags `:0.1.0`, `:sha-aa5d9fc`, `:latest`, SPDX-2.3 SBOM with 287 packages,
+  keyless Cosign signed/verified, anonymous GHCR pull succeeded). Its initial
+  `verify-install` failed because `postgres:17-alpine` was not pre-pulled under
+  `--pull never`; PR #13 fixed the release workflow. Clean-host verification
+  run `51784929357` (`verify-release.yml`, read-only, fresh GitHub-hosted
+  runner) then passed. GitHub Release
+  [v0.1.0](https://github.com/Broda24/chartheart/releases/tag/v0.1.0) was
+  published with notes, digest link and SBOM asset.
 
 ## Design
 
@@ -48,6 +69,7 @@ below distinguish committed automated evidence from live release actions.
   accessible controls/labels and a working theme switch.
 - [x] Run `pnpm test:e2e` (CI `e2e` job) with Playwright Chromium against the
   Compose stack; failure screenshots/traces retained by Playwright config.
+  Passed in CI on the main PRs, including the compact design gate.
 
 ## Performance
 
@@ -68,7 +90,8 @@ below distinguish committed automated evidence from live release actions.
   Total core caps = **2,048 MB** (2 GB), leaving headroom inside 4 GB for
   Docker/Arcane/reverse proxy/page cache. Optional PineTS worker later adds
   768 MB (2.75 GB total). Compose tests assert caps in both `compose.yaml` and
-  `compose.release.yaml`.
+  `compose.release.yaml`; the caps were re-confirmed in clean-host verification
+  run `51784929357`.
 - [x] Warm-cache Market Pulse interactive ≤2.5 s and Chart route ≤3.0 s are
   measured in later browser performance gates when those full routes arrive;
   M0 verifies the initial shell loads and the minimal Market Pulse flow in
@@ -107,11 +130,12 @@ below distinguish committed automated evidence from live release actions.
   use the official Coinbase endpoint; `compose.e2e.yaml` fixture service/script
   is test-only and excluded from production/release Compose (asserted by
   `tests/compose-stack.test.ts` and `tests/release.test.ts`).
-- [ ] Live verification: GitHub environment `release` exists with custom tag
-  policy `v*` (release environment protected), GHCR package visibility set to
-  public (or documented registry auth), verifier passes 18/18 with
-  `--expect-visibility public`, and tag `v0.1.0` completes the release
-  workflow.
+- [x] Live verification: protected GitHub environment `release` exists with
+  custom deployment tag policy `v*`; GHCR package visibility is public and
+  anonymous fresh-runner pulls succeeded; verifier passes **18/18** with
+  `--expect-visibility public`; CodeQL is green on `main` after the auth
+  rate-limiting and linear trailing-slash fixes; Cosign/SBOM verified in
+  release run `51783063318`.
 
 ## Operations
 
@@ -137,9 +161,14 @@ below distinguish committed automated evidence from live release actions.
   the published core digest and external Postgres image before `--pull never`;
   a read-only `verify-release.yml` workflow_dispatch can re-verify any
   immutable published digest on a fresh runner.
-- [ ] Live release run and clean-host install verification recorded on GitHub
-  Release `v0.1.0`; GHCR package public; release environment configured and
-  protected; digest/SBOM/Cosign verified.
+- [x] Live release run and clean-host install verification recorded on GitHub
+  Release `v0.1.0`
+  (https://github.com/Broda24/chartheart/releases/tag/v0.1.0): GHCR package
+  public; `release` environment configured and protected; digest, SBOM asset
+  `chartheart-0.1.0.spdx.json` and keyless Cosign signature verified;
+  clean-host verification run `51784929357` passed. PR #13 fixed the initial
+  `verify-install` harness failure for future tagged releases; all M0 exit
+  gates are complete.
 
 ## Commands to re-run gates
 
@@ -150,4 +179,5 @@ pnpm test:e2e                  # Playwright E2E + design gate against Compose st
 node scripts/compose-smoke.mjs # full stack smoke on Docker host (CI compose-smoke)
 node scripts/release-meta.mjs --tag v0.1.0
 node scripts/verify-github-hardening.mjs --repo Broda24/chartheart --expect-visibility public
+gh workflow run verify-release.yml -f image_ref=ghcr.io/broda24/chartheart@sha256:954c325a54034e8bd7a97bfef147f0e1a7ae358fa6181a298f6e1a95c7f7e5a6
 ```

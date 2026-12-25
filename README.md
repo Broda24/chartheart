@@ -6,23 +6,27 @@ auditable AI Quant without order execution. This repository holds the pnpm
 TypeScript monorepo that will deliver the Docker Compose stack milestone by
 milestone.
 
-> **Status:** Walking-skeleton core through the Coinbase live quote (tickets
-> 23–27): pnpm workspace, React/Vite SPA shell served by Fastify with first-run
+> **Status:** **v0.1.0 M0 Walking Skeleton released** on 2026-12-25
+> ([GitHub Release v0.1.0](https://github.com/Broda24/chartheart/releases/tag/v0.1.0)):
+> pnpm workspace, React/Vite SPA shell served by Fastify with first-run
 > setup, login and protected workspace routes, `/health` with Postgres status,
 > expand/contract Postgres migrations, a Postgres-backed job queue and worker
 > heartbeat, the three-container Compose stack (`app`, `worker`, `postgres`)
 > with resource caps, hardened single-Admin sessions with a container
-> password-reset CLI, an AES-256-GCM Secret Vault with keyring file Docker
-> secret, provider settings for Coinbase/Alpaca/placeholder AI providers,
-> rotation CLI and an append-only Postgres Audit Log, plus a keyless public
-> Coinbase BTC-USD quote adapter feeding a minimal authenticated Market Pulse
-> home view over a protected REST snapshot and WebSocket stream. The v0.1.0
-> release pipeline (tag-only protected workflow, immutable GHCR image tags +
-> digest, OCI labels, SPDX SBOM, keyless Cosign signature, clean-host Compose
-> verification), M0 gate evidence and release/update runbooks are documented in
+> password-reset CLI and per-IP auth rate limiting, an AES-256-GCM Secret Vault
+> with keyring file Docker secret, provider settings for
+> Coinbase/Alpaca/placeholder AI providers, rotation CLI and an append-only
+> Postgres Audit Log, plus a keyless public Coinbase BTC-USD quote adapter
+> feeding a minimal authenticated Market Pulse home view over a protected REST
+> snapshot and WebSocket stream. The v0.1.0 release is published with image
+> `ghcr.io/broda24/chartheart:0.1.0` (digest
+> `sha256:954c325a54034e8bd7a97bfef147f0e1a7ae358fa6181a298f6e1a95c7f7e5a6`),
+> OCI labels, SPDX-2.3 SBOM and keyless Cosign signature; fresh-runner
+> clean-host verification passed (run `51784929357`). M0 gate evidence,
+> release notes and update runbooks are documented in
 > [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md). Charts and Quant views
-> arrive in later tickets. Live GitHub repository hardening status is recorded
-> in the GitHub hardening runbook.
+> arrive in later milestones. Live GitHub repository hardening status is
+> recorded in the GitHub hardening runbook.
 
 ## Repository layout
 
@@ -115,6 +119,26 @@ digest with keyless Cosign, verifies a fresh-runner install from the published
 digest via [`compose.release.yaml`](compose.release.yaml), and creates the
 GitHub Release with notes, digest link and SBOM asset.
 
+**Live v0.1.0 (2026-12-25):** PR #7 (M0 tickets 24–28 plus the CodeQL fix) was
+merged to `main` at `aa5d9fc` and tag `v0.1.0` was created on that commit. The
+tagged release pipeline published
+[GitHub Release v0.1.0](https://github.com/Broda24/chartheart/releases/tag/v0.1.0)
+with image tags `ghcr.io/broda24/chartheart:0.1.0`, `:sha-aa5d9fc` and
+`:latest`, digest
+`sha256:954c325a54034e8bd7a97bfef147f0e1a7ae358fa6181a298f6e1a95c7f7e5a6`,
+SPDX-2.3 SBOM `chartheart-0.1.0.spdx.json` (287 packages, artifact
+`release-sbom`, attached to the release) and keyless Cosign signature
+(signed and verified). Release workflow run `51783063318` passed
+`validate-release` and `publish-ghcr-image`; its first `verify-install` failed
+because `postgres:17-alpine` was not pre-pulled under `--pull never` (no
+GitHub Release was published by that run). PR #13 (merged to `main` at
+`29212dc`, integration `de04cb4`) fixed the release workflow to pre-pull
+Postgres and added the read-only manual verifier. The clean-host verification
+workflow run `51784929357` then verified the published digest on a fresh
+GitHub-hosted runner with an anonymous pull, release Compose stack
+(`--pull never`), health/auth/vault/Market Pulse/migrations/worker/caps: PASS.
+Future tag releases run the corrected release workflow end-to-end.
+
 - [Release notes v0.1.0 (M0)](docs/releases/v0.1.0.md) and
   [M0 release gates](docs/operations/release-gates.md)
 - [Clean-host install from GHCR](docs/operations/release-install.md)
@@ -131,11 +155,12 @@ The release workflow is the only workflow with write permissions; it is gated
 by the protected GitHub environment `release` restricted to tags `v*` and
 least-privilege job-level scopes. The CI workflow keeps read-only permissions
 and the five required checks (`typecheck`, `lint`, `test`, `build`,
-`secret-scan`) plus `compose-smoke` and `e2e`. The GHCR package must be public
-for anonymous clean-host pulls (or configure registry credentials in Arcane /
-host Docker login); the release verification prefers an anonymous pull and
-falls back to `GITHUB_TOKEN` with a warning until visibility is switched to
-public.
+`secret-scan`) plus `compose-smoke` and `e2e`. The GHCR `chartheart` package
+is public (confirmed by anonymous fresh-runner pulls in release verification
+run `51784929357` and release run `51783063318`); for private mirrors or
+alternative registries configure read-only registry credentials in Arcane /
+host Docker login. The release verification prefers an anonymous pull and
+falls back to `GITHUB_TOKEN` with a warning if a package is private.
 
 ### Admin authentication, sessions and password reset
 
@@ -351,21 +376,30 @@ Runbooks:
   [dependency update policy](docs/operations/dependency-updates.md).
 
 **Live GitHub status:** [Broda24/chartheart](https://github.com/Broda24/chartheart)
-is public (since 2026-12-25) and the read-only verifier passed 17/17 before the
-Ticket 28 `release-environment` check was added (configure the protected
-`release` environment restricted to tags `v*` as documented in the hardening
-runbook to pass 18/18):
+is public (since 2026-12-25). The protected `release` environment exists with
+custom deployment tag policy `v*`, and the read-only verifier passes **18/18**
+with `--expect-visibility public` (it passed 17/17 before Ticket 28 added the
+`release-environment` check):
 
 ```bash
 node scripts/verify-github-hardening.mjs --repo Broda24/chartheart --expect-visibility public
 ```
 
-CI and CodeQL are active on pull requests and pushes; protected `main` requires
-the five CI check contexts. Issues and pull requests stay enabled, but creation
-is restricted to collaborators only. Do not disable the Pull requests feature
-entirely: it blocks merges to protected `main` for the Operator too.
+CI and CodeQL are active and green on pull requests and pushes (including PR #7
+with the auth rate-limiting and linear base-URL trimming fixes, and PR #13
+with the release verification fix); protected `main` requires the five CI check
+contexts. Issues and pull requests stay enabled, but creation is restricted to
+collaborators only. Do not disable the Pull requests feature entirely: it
+blocks merges to protected `main` for the Operator too.
 
-Release publishing uses tag `v0.1.0` and is documented in the
-[release notes](docs/releases/v0.1.0.md); the release workflow re-runs
-verification and verifies the published image on a fresh runner before
-creating the GitHub Release.
+**Live release status:** `v0.1.0` is published at
+[GitHub Release v0.1.0](https://github.com/Broda24/chartheart/releases/tag/v0.1.0)
+(tag on `aa5d9fc`, image digest
+`sha256:954c325a54034e8bd7a97bfef147f0e1a7ae358fa6181a298f6e1a95c7f7e5a6`,
+SPDX-2.3 SBOM asset `chartheart-0.1.0.spdx.json` with 287 packages, keyless
+Cosign signed/verified). Release notes are in
+[`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md); the clean-host verification
+run `51784929357` passed on a fresh GitHub-hosted runner after the initial
+`verify-install` harness failure was fixed in PR #13 (`main` `29212dc`). All M0
+exit gates are complete — see
+[`docs/operations/release-gates.md`](docs/operations/release-gates.md).

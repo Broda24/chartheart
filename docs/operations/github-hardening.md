@@ -1,11 +1,15 @@
 # GitHub repository hardening runbook
 
 Status: applied live on `Broda24/chartheart` (public since 2026-12-25). The
-read-only verifier passed 17/17 with `--expect-visibility public` before
-Ticket 28 added the `release-environment` check; configure the protected
-`release` environment below to pass 18/18. CI and CodeQL runs are green. Re-run
-the verifier after any repository settings change. The checklist below remains
-the procedure for new deployments or re-verification.
+protected `release` environment exists with custom deployment tag policy `v*`,
+and the read-only verifier passes **18/18** with `--expect-visibility public`
+(17/17 before Ticket 28 added the `release-environment` check). CI and CodeQL
+runs are green, including the CodeQL fixes in PR #7 and the release
+verification fix in PR #13. `v0.1.0` is published from tag `v0.1.0` on
+`aa5d9fc`; see the live activation record below and
+[`docs/releases/v0.1.0.md`](../releases/v0.1.0.md). Re-run the verifier after
+any repository settings change. The checklist below remains the procedure for
+new deployments or re-verification.
 
 The repository is intended to be public, read-only for everyone except the
 Operator: only the Operator can create issues and pull requests, push, merge
@@ -147,12 +151,15 @@ owner, `linux/amd64`), refuses to overwrite an existing immutable SemVer tag,
 attaches OCI labels, generates an SPDX SBOM, signs and verifies the digest with
 keyless Cosign via GitHub OIDC, verifies a fresh-runner Compose install from the
 published digest, and creates the published GitHub Release with release notes,
-digest link and SBOM asset. Configure GHCR package visibility to public after
-the first publish (Packages → chartheart → Package settings → Change
-visibility) so clean hosts can pull anonymously; the install verification job
-prefers an anonymous pull and falls back to `GITHUB_TOKEN` with a warning if
-the package is still private. See
-[`docs/operations/release-install.md`](release-install.md).
+digest link and SBOM asset. The external `postgres:17-alpine` image is
+pre-pulled before Compose runs with `--pull never`. The first live v0.1.0 run
+(`51783063318`) failed `verify-install` before this pre-pull was added; PR #13
+fixed the workflow and is active for future tag releases. The GHCR `chartheart`
+package visibility was switched to **public** after the first publish and
+anonymous fresh-runner pulls are confirmed (release run `51783063318` and
+clean-host verification run `51784929357`); keep anonymous pull working for
+clean hosts or configure registry credentials in Arcane/host Docker login for
+private mirrors. See [`docs/operations/release-install.md`](release-install.md).
 
 A separate read-only manual workflow,
 [`.github/workflows/verify-release.yml`](../../.github/workflows/verify-release.yml), can
@@ -319,10 +326,11 @@ checks:
   checkout, including the release workflow write/trigger/environment rules)
 
 The verifier is covered locally against synthetic `gh` fixtures
-(`tests/github-hardening.test.ts`). It passed 17/17 checks against the live
-repository `Broda24/chartheart` on 2026-12-25 with
-`--expect-visibility public` before the `release-environment` check was added;
-after configuring the protected `release` environment it should report 18/18.
+(`tests/github-hardening.test.ts`). Against the live repository
+`Broda24/chartheart` it passed 17/17 checks on 2026-12-25 with
+`--expect-visibility public` before the `release-environment` check was added,
+and **18/18** after the protected `release` environment was created with custom
+tag policy `v*`.
 
 ## Live activation record (2026-12-25)
 
@@ -335,4 +343,9 @@ after configuring the protected `release` environment it should report 18/18.
 - [x] `node scripts/verify-github-hardening.mjs --repo Broda24/chartheart --expect-visibility private` passed 12 checks on the private staging repo; the remaining protections were unavailable on the free private plan.
 - [x] Public release hygiene: local audit and secret scan passed, visibility switched to public, and `--expect-visibility public` passed 17/17.
 - [x] CI passed on push, pull request and merge to `main`; CodeQL analysis passed on `main`.
-- [ ] Ticket 28 release environment `release` created with custom `v*` tag policy; before tagging `v0.1.0`, configure and re-run the verifier expecting 18/18.
+- [x] Ticket 28 protected release environment `release` created with custom deployment tag policy `v*`; verifier passes **18/18** with `--expect-visibility public`.
+- [x] PR #7 (M0 tickets 24–28 plus CodeQL fixes for auth rate limiting and linear trailing-slash trimming) merged to `main` at `aa5d9fc`; tag `v0.1.0` created on that commit; CI and CodeQL green.
+- [x] Release workflow run `51783063318`: `validate-release` passed; `publish-ghcr-image` passed with digest `sha256:954c325a54034e8bd7a97bfef147f0e1a7ae358fa6181a298f6e1a95c7f7e5a6`, tags `ghcr.io/broda24/chartheart:0.1.0`, `:sha-aa5d9fc` and `:latest`, SPDX-2.3 SBOM `chartheart-0.1.0.spdx.json` (287 packages, artifact `release-sbom`), keyless Cosign signed and verified, and public anonymous GHCR pull succeeded. Initial `verify-install` failed because `postgres:17-alpine` was not pre-pulled under `--pull never`; `publish-github-release` was skipped.
+- [x] PR #13 merged to `main` at `29212dc` (commit `de04cb4` on `integration`): release workflow pre-pulls `postgres:17-alpine` prior to `--pull never`; read-only manual `.github/workflows/verify-release.yml` added; tests updated.
+- [x] Clean-host verification after the fix: manual read-only workflow run `51784929357` on `main` (`verify-release.yml`) verified the published digest on a fresh GitHub-hosted runner with anonymous pull, release Compose stack (`--pull never`), health, auth, vault, Market Pulse, migrations, worker and caps: **PASS**.
+- [x] GitHub Release `v0.1.0` published by the Operator at https://github.com/Broda24/chartheart/releases/tag/v0.1.0 with release notes, digest link and SBOM asset `chartheart-0.1.0.spdx.json`; future tag releases run the corrected release workflow end-to-end.
