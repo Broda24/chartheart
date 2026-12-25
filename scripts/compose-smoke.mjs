@@ -1749,6 +1749,78 @@ async function main(providerFixture) {
   ) {
     fail("Vela third-party attribution notice was not served");
   }
+  const chartWorkspaceUnauth = await fetchText(
+    `${baseUrl}/api/market/chart/workspace`,
+  );
+  if (chartWorkspaceUnauth.status !== 401) {
+    fail("chart workspace endpoint was accessible without a session");
+  }
+  const chartWorkspaceEmpty = await fetchText(
+    `${baseUrl}/api/market/chart/workspace`,
+    { headers: { cookie: activeCookie } },
+  );
+  if (
+    chartWorkspaceEmpty.status !== 200 ||
+    parseJson(chartWorkspaceEmpty.body, "chart workspace empty").status !== "empty" ||
+    parseJson(chartWorkspaceEmpty.body, "chart workspace empty").state !== null
+  ) {
+    fail("fresh chart workspace was not empty");
+  }
+  const chartWorkspaceState = {
+    schemaVersion: 1,
+    layout: "single",
+    selection: { symbol: "BTC-USD", timeframe: "1h", rangePreset: "1M" },
+    panel: "data",
+    indicators: [
+      { id: "ind-1", type: "sma", inputs: { length: 20 }, hidden: false },
+    ],
+    drawingsBySymbol: { "BTC-USD": { version: 1, drawings: [] } },
+    drawingTools: { magnet: "weak", stay: false },
+    watchlist: { selectedSymbol: "BTC-USD" },
+  };
+  const saveWorkspaceResponse = await fetchText(
+    `${baseUrl}/api/market/chart/workspace`,
+    {
+      method: "PUT",
+      headers: settingsHeaders,
+      body: JSON.stringify(chartWorkspaceState),
+    },
+  );
+  if (saveWorkspaceResponse.status !== 200) {
+    fail(
+      `chart workspace save failed with status ${saveWorkspaceResponse.status}`,
+    );
+  }
+  const savedWorkspace = parseJson(
+    saveWorkspaceResponse.body,
+    "chart workspace save",
+  );
+  if (
+    savedWorkspace.status !== "saved" ||
+    JSON.stringify(savedWorkspace.state) !== JSON.stringify(chartWorkspaceState)
+  ) {
+    fail("chart workspace save did not return the validated state");
+  }
+  const loadedWorkspace = await chartGet("/api/market/chart/workspace");
+  if (
+    loadedWorkspace.status !== "ok" ||
+    JSON.stringify(loadedWorkspace.state) !== JSON.stringify(chartWorkspaceState) ||
+    typeof loadedWorkspace.updatedAt !== "string"
+  ) {
+    fail("chart workspace did not round-trip from Postgres");
+  }
+  if (
+    psql(
+      "SELECT count(*) FROM chart_workspaces WHERE schema_version = 1",
+    ) !== "1" ||
+    Number(
+      psql(
+        "SELECT count(*) FROM audit_events WHERE action = 'chart.workspace.saved'",
+      ),
+    ) !== 1
+  ) {
+    fail("chart workspace persistence and audit event were not recorded");
+  }
   const emptyWatchlist = await marketGet("/api/market/watchlist");
   if (!Array.isArray(emptyWatchlist.items) || emptyWatchlist.items.length !== 0) {
     fail("fresh watchlist was not empty before adding a symbol");
@@ -1903,6 +1975,19 @@ async function main(providerFixture) {
   ) {
     fail("provider settings state did not persist across shutdown/restart");
   }
+  const persistedWorkspaceResponse = await fetchText(
+    `${baseUrl}/api/market/chart/workspace`,
+    { headers: { cookie: newLoginCookie } },
+  );
+  if (
+    persistedWorkspaceResponse.status !== 200 ||
+    parseJson(persistedWorkspaceResponse.body, "persisted chart workspace").status !==
+      "ok" ||
+    parseJson(persistedWorkspaceResponse.body, "persisted chart workspace").state
+      ?.indicators?.[0]?.type !== "sma"
+  ) {
+    fail("chart workspace state did not persist across shutdown/restart");
+  }
   const persistedAuditCount = Number(psql("SELECT count(*) FROM audit_events"));
   if (persistedAuditCount < auditCountAfterMutationAttempts) {
     fail("audit log rows did not persist across shutdown/restart");
@@ -1922,7 +2007,7 @@ async function main(providerFixture) {
   compose(["down", "--timeout", "15"]);
 
   process.stdout.write(
-    "compose-smoke: PASS (health, SPA, DB, migrations, vault/providers/audit, Coinbase quote feed/validation/stale/recovery, Alpaca BYOK chart history/search/stream/errors, macro regime fixture/score/gaps, queue/worker, caps, logs, shutdown, volume)\n",
+    "compose-smoke: PASS (health, SPA, DB, migrations, vault/providers/audit, Coinbase quote feed/validation/stale/recovery, Alpaca BYOK chart history/search/stream/errors, chart workspace persistence, macro regime fixture/score/gaps, queue/worker, caps, logs, shutdown, volume)\n",
   );
 }
 

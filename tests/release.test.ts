@@ -259,6 +259,8 @@ describe("release workflow", () => {
       "chartEquityResponse",
       "Alpaca symbol search metadata",
       "/api/news/calendar",
+      "/api/market/chart/workspace",
+      "chart workspace",
       "/third-party-notices.txt",
       "HostConfig.Memory",
       "worker-health",
@@ -607,10 +609,12 @@ describe("M0 gate scripts and documentation", () => {
     expect(dockerfile).toContain("COPY THIRD-PARTY-NOTICES.md ./");
     expect(dockerfile).toContain("COPY licenses ./licenses");
 
-    const workspaceSource = readFileSync(
-      join(repoRoot, "apps", "web", "src", "chart", "ChartsWorkspace.tsx"),
-      "utf8",
-    );
+    const workspaceSources = [
+      "apps/web/src/chart/ChartsWorkspace.tsx",
+      "apps/web/src/chart/ChartWorkspaceSurface.tsx",
+    ]
+      .map((path) => readFileSync(join(repoRoot, path), "utf8"))
+      .join("\n");
     for (const marker of [
       "https://velacharts.dev",
       "Vela™",
@@ -618,7 +622,7 @@ describe("M0 gate scripts and documentation", () => {
       "setTheme",
       "chartheartVelaTheme",
     ]) {
-      expect(workspaceSource).toContain(marker);
+      expect(workspaceSources).toContain(marker);
     }
   });
 
@@ -833,6 +837,8 @@ describe("M0 gate scripts and documentation", () => {
       "utf8",
     );
     expect(smokeScript).toContain("/api/news/calendar");
+    expect(smokeScript).toContain("/api/market/chart/workspace");
+    expect(smokeScript).toContain("chart_workspaces");
     expect(smokeScript).toContain("BLS optional API key is not configured");
     expect(smokeScript).toContain("BEA API UserID is not configured");
     expect(smokeScript).toContain("Alpaca BYOK chart history/search/stream/errors");

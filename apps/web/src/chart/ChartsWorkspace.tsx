@@ -4,34 +4,22 @@ import {
   useRef,
   useState,
   type ReactElement,
-  type ReactNode,
 } from "react";
-import {
-  VelaWorkspace,
-} from "@luxalgo/vela/workspace";
 import type {
   ChartHistoryResponse,
   ChartHistoryTimeframe,
   ChartRangePreset,
   ChartSymbolSource,
+  ChartWorkspaceState,
 } from "@chartheart/shared";
 import { catalogInstrumentFor } from "@chartheart/shared/catalog";
-import {
-  formatDelayTierLabel,
-  formatFreshnessLabel,
-  formatPrice,
-  formatQuotePrice,
-  formatUtcTimestamp,
-} from "@chartheart/shared/display";
 import { ApiError } from "../api";
 import { ChartControls } from "./ChartControls";
 import {
-  CHART_HISTORY_TIMEFRAMES,
   DEFAULT_CHART_RANGE_PRESET,
   DEFAULT_CHART_TIMEFRAME,
   fetchChartHistory,
   isAlpacaChartTimeframe,
-  toVelaTimeframe,
 } from "./chart-api";
 import type { ChartTheme } from "./chart-theme";
 import {
@@ -40,11 +28,21 @@ import {
   ChartLoadingPanel,
 } from "./ChartStatePanel";
 import {
+  ChartWorkspaceSurface,
+  type ChartWorkspacePersistenceNotice,
+} from "./ChartWorkspaceSurface";
+import type { ChartWorkspaceSaveState } from "./ChartWorkspaceToolbar";
+import {
+  createDefaultChartWorkspaceState,
+  describeWorkspaceError,
+  loadChartWorkspace,
+  resolveUsableSelection,
+  saveChartWorkspace,
+} from "./chart-workspace-api";
+import {
   INITIAL_CHART_STREAM_STATE,
-  createChartHistoryProvider,
   type ChartStreamUiState,
 } from "./vela-provider";
-import { chartheartVelaTheme } from "./vela-theme";
 
 type ChartState =
   | { readonly kind: "loading" }
@@ -69,12 +67,6 @@ function sourceForSymbol(symbol: string): ChartSymbolSource {
 
 function providerLabelForSymbol(symbol: string): string {
   return sourceForSymbol(symbol) === "alpaca" ? "Alpaca" : "Coinbase";
-}
-
-function velaTimeframesFor(source: ChartSymbolSource): string[] {
-  return source === "alpaca"
-    ? (["5m", "15m", "1h", "1d"] as const).map(toVelaTimeframe)
-    : CHART_HISTORY_TIMEFRAMES.map(toVelaTimeframe);
 }
 
 function errorDependency(
@@ -167,396 +159,10 @@ function errorDependency(
   };
 }
 
-type VelaState = "mounting" | "ready" | "error";
-
 interface Selection {
   readonly symbol: string;
   readonly timeframe: ChartHistoryTimeframe;
   readonly rangePreset: ChartRangePreset;
-}
-
-function streamStatusLabel(state: ChartStreamUiState): string {
-  switch (state.connection) {
-    case "live":
-      return "Stream live";
-    case "connecting":
-      return "Connecting stream…";
-    case "reconnecting":
-      return "Stream reconnecting…";
-    case "stale":
-      return "Stream stale";
-    case "error":
-      return "Stream error";
-  }
-}
-
-function VelaWorkspaceSurface({
-  initialSnapshot,
-  snapshot,
-  rangePreset,
-  theme,
-  streamState,
-  controls,
-  onSnapshot,
-  onStreamState,
-}: {
-  readonly initialSnapshot: ChartHistoryResponse;
-  readonly snapshot: ChartHistoryResponse;
-  readonly rangePreset: ChartRangePreset;
-  readonly theme: ChartTheme;
-  readonly streamState: ChartStreamUiState;
-  readonly controls: ReactNode;
-  readonly onSnapshot: (next: ChartHistoryResponse) => void;
-  readonly onStreamState: (state: ChartStreamUiState) => void;
-}): ReactElement {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const workspaceRef = useRef<VelaWorkspace | null>(null);
-  const themeRef = useRef(theme);
-  const onSnapshotRef = useRef(onSnapshot);
-  const onStreamStateRef = useRef(onStreamState);
-  onSnapshotRef.current = onSnapshot;
-  onStreamStateRef.current = onStreamState;
-  const [surfaceState, setSurfaceState] = useState<VelaState>("mounting");
-  const [failure, setFailure] = useState<string | null>(null);
-
-  useEffect(() => {
-    const container = containerRef.current;
-    if (container === null) {
-      return;
-    }
-    let disposed = false;
-    let workspace: VelaWorkspace | null = null;
-    let offLoadEnd: (() => void) | null = null;
-    try {
-      const provider = createChartHistoryProvider({
-        initialSnapshot,
-        rangePreset,
-        onSnapshot: (next) => onSnapshotRef.current(next),
-        onStreamState: (next) => onStreamStateRef.current(next),
-      });
-      const source: ChartSymbolSource =
-        initialSnapshot.source === "alpaca" ? "alpaca" : "coinbase";
-      workspace = new VelaWorkspace(container, {
-        layout: false,
-        symbol: `${source}:${initialSnapshot.symbol}`,
-        timeframe: toVelaTimeframe(initialSnapshot.timeframe),
-        bars: Math.max(initialSnapshot.bars.length, 25),
-        live: true,
-        theme: chartheartVelaTheme(themeRef.current),
-        providers: { [source]: () => provider },
-        timeframes: velaTimeframesFor(source),
-        persist: false,
-        autofocus: false,
-        layoutMode: "desktop",
-        timezone: "Etc/UTC",
-      });
-      workspaceRef.current = workspace;
-      const chart = workspace.chart;
-      offLoadEnd = chart.on("load:end", (event) => {
-        if (!disposed && event.bars > 0) {
-          setSurfaceState("ready");
-        }
-      });
-      void chart
-        .ready()
-        .then(() => {
-          if (!disposed) {
-            setSurfaceState("ready");
-          }
-        })
-        .catch(() => {
-          if (!disposed) {
-            setSurfaceState("error");
-            setFailure("The Vela chart workspace could not initialize.");
-          }
-        });
-    } catch {
-      setSurfaceState("error");
-      setFailure("The Vela chart workspace could not initialize.");
-    }
-    return () => {
-      disposed = true;
-      offLoadEnd?.();
-      workspaceRef.current = null;
-      try {
-        workspace?.destroy();
-      } catch {
-        // Vela cleanup is best-effort during route transitions.
-      }
-    };
-  }, [initialSnapshot, rangePreset]);
-
-  useEffect(() => {
-    const workspace = workspaceRef.current;
-    if (workspace === null) {
-      return;
-    }
-    try {
-      workspace.setTheme(chartheartVelaTheme(theme));
-    } catch {
-      setSurfaceState("error");
-      setFailure("The Vela chart theme could not be applied.");
-    }
-  }, [theme]);
-
-  const latest = snapshot.bars[snapshot.bars.length - 1];
-  const streamProblem =
-    streamState.connection === "reconnecting" ||
-    streamState.connection === "stale" ||
-    streamState.connection === "error";
-  const effectiveFreshness = streamProblem ? "stale" : snapshot.freshness;
-  const streamErrorMessage =
-    streamState.protocolError ??
-    streamState.error ??
-    snapshot.error?.message ??
-    (streamProblem ? "The live chart stream is unavailable." : null);
-  const errorMessage =
-    snapshot.error?.message ??
-    (streamProblem ? streamErrorMessage : null);
-  const rangeLabel = snapshot.coverage.rangePreset ?? rangePreset;
-  const coverageLabel = snapshot.coverage.truncated
-    ? `${snapshot.coverage.returnedBars} of ${snapshot.coverage.requestedBars} bars (bounded)`
-    : `${snapshot.coverage.returnedBars} bars`;
-
-  return (
-    <div
-      className="charts-workspace"
-      data-testid="chart-workspace"
-      data-chart-state="ready"
-      data-chart-theme={theme}
-      data-vela-state={surfaceState}
-      data-symbol={snapshot.symbol}
-      data-timeframe={snapshot.timeframe}
-      data-range={rangeLabel}
-      data-range-preset={snapshot.coverage.rangePreset ?? ""}
-      data-requested-bars={String(snapshot.coverage.requestedBars)}
-      data-returned-bars={String(snapshot.coverage.returnedBars)}
-      data-truncated={String(snapshot.coverage.truncated)}
-      data-aggregated={String(snapshot.aggregation.aggregated)}
-      data-aggregation={snapshot.aggregation.label}
-      data-source-timeframe={snapshot.aggregation.sourceTimeframe}
-      data-provider-granularity-seconds={
-        snapshot.aggregation.providerGranularitySeconds === null
-          ? ""
-          : String(snapshot.aggregation.providerGranularitySeconds)
-      }
-      data-venue={snapshot.venue}
-      data-source={snapshot.source}
-      data-source-label={snapshot.sourceLabel}
-      data-freshness={effectiveFreshness}
-      data-delay-tier={snapshot.delayTier}
-      data-bar-count={String(snapshot.bars.length)}
-      data-last-price={latest?.close ?? ""}
-      data-last-timestamp={
-        latest === undefined ? "" : String(latest.timestampMs)
-      }
-      data-snapshot-id={snapshot.snapshotId ?? ""}
-      data-stream-state={streamState.connection}
-      data-stream-update-id={streamState.updateSnapshotId ?? ""}
-      data-stream-updated-at={streamState.updatedAt ?? ""}
-    >
-      {controls}
-      {latest === undefined ? null : (
-        <div
-          className="charts-legend"
-          data-testid="chart-legend"
-          role="status"
-          aria-live="polite"
-          aria-label={`${snapshot.symbol} chart legend`}
-        >
-          <div className="charts-legend-main">
-            <span
-              className="charts-legend-symbol mono"
-              data-testid="chart-legend-symbol"
-            >
-              {snapshot.symbol}
-            </span>
-            <span
-              className="charts-legend-name"
-              data-testid="chart-legend-name"
-            >
-              {snapshot.name}
-            </span>
-            <span className="badge" data-testid="chart-legend-timeframe">
-              {snapshot.timeframe}
-            </span>
-            <span
-              className="badge"
-              data-testid="chart-legend-venue"
-            >
-              {snapshot.venue}
-            </span>
-            <span className="badge" data-testid="chart-legend-source">
-              {snapshot.sourceLabel}
-            </span>
-            <span
-              className="badge"
-              data-testid="chart-legend-aggregation"
-              data-aggregated={String(snapshot.aggregation.aggregated)}
-            >
-              {snapshot.aggregation.label}
-            </span>
-            <span
-              className="badge"
-              data-testid="chart-legend-range"
-              data-range={rangeLabel}
-              data-truncated={String(snapshot.coverage.truncated)}
-            >
-              {rangeLabel} · {coverageLabel}
-            </span>
-            <span
-              className={
-                effectiveFreshness === "live"
-                  ? "badge badge-up"
-                  : "badge badge-warn"
-              }
-              data-testid="chart-legend-freshness"
-              data-freshness={effectiveFreshness}
-            >
-              <span className="dot" aria-hidden="true" />
-              {formatFreshnessLabel(effectiveFreshness)}
-            </span>
-            <span
-              className="badge"
-              data-testid="chart-legend-delay"
-              data-delay-tier={snapshot.delayTier}
-            >
-              {formatDelayTierLabel(snapshot.delayTier)}
-            </span>
-          </div>
-          <div className="charts-legend-prices">
-            <span
-              className="charts-legend-price mono"
-              data-testid="chart-legend-price"
-              data-price={latest.close}
-            >
-              {formatQuotePrice(
-                latest.close,
-                snapshot.precision,
-                snapshot.currency,
-              )}
-            </span>
-            <span
-              className="charts-legend-ohlc mono"
-              data-testid="chart-legend-last-bar"
-              data-open={latest.open}
-              data-high={latest.high}
-              data-low={latest.low}
-              data-close={latest.close}
-              data-volume={latest.volume}
-              data-timestamp={String(latest.timestampMs)}
-            >
-              O {formatPrice(latest.open, snapshot.precision, snapshot.currency)} ·
-              H {formatPrice(latest.high, snapshot.precision, snapshot.currency)} ·
-              L {formatPrice(latest.low, snapshot.precision, snapshot.currency)} ·
-              C {formatPrice(latest.close, snapshot.precision, snapshot.currency)}
-            </span>
-            <span
-              className="charts-legend-bars mono"
-              data-testid="chart-legend-bars"
-            >
-              {snapshot.bars.length} bars
-            </span>
-            <span
-              className="charts-legend-asof mono"
-              data-testid="chart-legend-as-of"
-            >
-              {formatUtcTimestamp(latest.timestampMs)}
-            </span>
-          </div>
-        </div>
-      )}
-      <div className="charts-stream-row">
-        <span
-          className={
-            streamProblem
-              ? "badge badge-warn"
-              : "badge badge-up"
-          }
-          data-testid="chart-stream-status"
-          data-stream-state={streamState.connection}
-          data-error={streamState.error ?? ""}
-          role="status"
-          aria-live="polite"
-        >
-          <span className="dot" aria-hidden="true" />
-          {streamStatusLabel(streamState)}
-        </span>
-        {streamState.protocolError === null ? null : (
-          <span
-            className="charts-stream-protocol small"
-            role="alert"
-            data-testid="chart-stream-protocol-error"
-          >
-            {streamState.protocolError}
-          </span>
-        )}
-        {streamState.error === null ? null : (
-          <span className="charts-stream-detail small muted">
-            {streamState.error}
-          </span>
-        )}
-      </div>
-      {errorMessage === null ? null : (
-        <p
-          className="alert alert-warn charts-stale-note"
-          role="status"
-          data-testid="chart-stale-note"
-        >
-          Showing the last validated bars labelled{" "}
-          {formatFreshnessLabel(effectiveFreshness)} (not live): {errorMessage}
-        </p>
-      )}
-      {failure === null ? null : (
-        <p
-          className="alert alert-error"
-          role="alert"
-          data-testid="chart-vela-error"
-        >
-          {failure}
-        </p>
-      )}
-      <div
-        ref={containerRef}
-        className="charts-vela-host"
-        data-testid="vela-workspace"
-        data-vela-state={failure === null ? surfaceState : "error"}
-        data-theme={theme}
-        aria-label={`Vela chart workspace for ${snapshot.symbol} ${snapshot.timeframe}`}
-      />
-      <footer className="charts-footer" data-testid="chart-attribution">
-        <span data-testid="chart-data-attribution">
-          Data: {snapshot.sourceLabel} · {snapshot.venue} venue ·{" "}
-          {snapshot.symbol} · {snapshot.timeframe} ·{" "}
-          {snapshot.aggregation.label} · {rangeLabel} range ·{" "}
-          {formatFreshnessLabel(effectiveFreshness)}
-          {latest === undefined
-            ? ""
-            : ` · last bar ${formatUtcTimestamp(latest.timestampMs)}`}
-        </span>
-        <span>
-          Charts by{" "}
-          <a
-            href="https://velacharts.dev"
-            target="_blank"
-            rel="noopener noreferrer"
-            data-testid="vela-attribution-link"
-          >
-            Vela™
-          </a>{" "}
-          · Apache-2.0 ·{" "}
-          <a
-            href="/third-party-notices.txt"
-            target="_blank"
-            rel="noopener noreferrer"
-            data-testid="chart-notices-link"
-          >
-            License &amp; notices
-          </a>
-        </span>
-      </footer>
-    </div>
-  );
 }
 
 function buildChartsUrl(selection: Selection): string {
@@ -574,12 +180,18 @@ export default function ChartsWorkspace({
   rangePreset = DEFAULT_CHART_RANGE_PRESET,
   theme,
   onNavigate,
+  csrfToken,
+  onRefreshSession,
+  preferSavedSelection = false,
 }: {
   readonly symbol: string;
   readonly timeframe?: ChartHistoryTimeframe;
   readonly rangePreset?: ChartRangePreset;
   readonly theme: ChartTheme;
   readonly onNavigate?: (to: string) => void;
+  readonly csrfToken?: string;
+  readonly onRefreshSession?: () => Promise<void>;
+  readonly preferSavedSelection?: boolean;
 }): ReactElement {
   const [selection, setSelection] = useState<Selection>({
     symbol,
@@ -596,6 +208,117 @@ export default function ChartsWorkspace({
     INITIAL_CHART_STREAM_STATE,
   );
 
+  const [workspace, setWorkspace] = useState<ChartWorkspaceState | null>(null);
+  const workspaceRef = useRef<ChartWorkspaceState | null>(null);
+  const [workspaceReady, setWorkspaceReady] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [saveState, setSaveState] =
+    useState<ChartWorkspaceSaveState>("idle");
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [persistenceNotice, setPersistenceNotice] =
+    useState<ChartWorkspacePersistenceNotice | null>(null);
+  const saveSequenceRef = useRef(0);
+  const preferSavedSelectionOnMountRef = useRef(preferSavedSelection);
+
+  const updateWorkspace = useCallback(
+    (mutator: (current: ChartWorkspaceState) => ChartWorkspaceState): void => {
+      const current = workspaceRef.current;
+      if (current === null) {
+        return;
+      }
+      const next = mutator(current);
+      if (next === current) {
+        return;
+      }
+      workspaceRef.current = next;
+      setWorkspace(next);
+      setDirty(true);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadChartWorkspace()
+      .then((response) => {
+        if (cancelled) {
+          return;
+        }
+        const currentSelection = selectionRef.current;
+        const fallbackSelection = { ...currentSelection };
+        if (response.status === "ok" && response.state !== null) {
+          if (preferSavedSelectionOnMountRef.current) {
+            const restored = resolveUsableSelection(
+              response.state.selection,
+              fallbackSelection,
+            );
+            const nextSelection = { ...restored };
+            if (
+              nextSelection.symbol !== currentSelection.symbol ||
+              nextSelection.timeframe !== currentSelection.timeframe ||
+              nextSelection.rangePreset !== currentSelection.rangePreset
+            ) {
+              selectionRef.current = nextSelection;
+              setSelection(nextSelection);
+            }
+            const nextWorkspace: ChartWorkspaceState = {
+              ...response.state,
+              selection: nextSelection,
+            };
+            workspaceRef.current = nextWorkspace;
+            setWorkspace(nextWorkspace);
+          } else {
+            const nextWorkspace: ChartWorkspaceState = {
+              ...response.state,
+              selection: fallbackSelection,
+            };
+            workspaceRef.current = nextWorkspace;
+            setWorkspace(nextWorkspace);
+          }
+          setSaveState("idle");
+        } else if (response.status === "invalid") {
+          const nextWorkspace =
+            createDefaultChartWorkspaceState(fallbackSelection);
+          workspaceRef.current = nextWorkspace;
+          setWorkspace(nextWorkspace);
+          setPersistenceNotice({
+            kind: "warning",
+            message:
+              response.reason === "unsupported_schema_version"
+                ? `Saved chart workspace uses unsupported schema version ${String(response.storedSchemaVersion ?? "unknown")}. Safe defaults were loaded; the next edit replaces the invalid record.`
+                : "Saved chart workspace failed schema validation. Safe defaults were loaded; the next edit replaces the invalid record.",
+          });
+          setSaveState("idle");
+        } else {
+          const nextWorkspace =
+            createDefaultChartWorkspaceState(fallbackSelection);
+          workspaceRef.current = nextWorkspace;
+          setWorkspace(nextWorkspace);
+          setSaveState("idle");
+        }
+        setWorkspaceReady(true);
+      })
+      .catch((error: unknown) => {
+        if (cancelled) {
+          return;
+        }
+        const nextWorkspace = createDefaultChartWorkspaceState({
+          ...selectionRef.current,
+        });
+        workspaceRef.current = nextWorkspace;
+        setWorkspace(nextWorkspace);
+        setPersistenceNotice({
+          kind: "error",
+          message: `Saved chart workspace could not be loaded (Chartheart API and Postgres): ${describeWorkspaceError(error, "request failed")}. Using safe local defaults; edits will retry saving.`,
+        });
+        setSaveState("error");
+        setWorkspaceReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   useEffect(() => {
     setSelection((current) =>
       current.symbol === symbol &&
@@ -607,6 +330,59 @@ export default function ChartsWorkspace({
   }, [symbol, timeframe, rangePreset]);
 
   useEffect(() => {
+    if (!workspaceReady) {
+      return;
+    }
+    updateWorkspace((current) =>
+      current.selection.symbol === selection.symbol &&
+      current.selection.timeframe === selection.timeframe &&
+      current.selection.rangePreset === selection.rangePreset
+        ? current
+        : { ...current, selection: { ...selection } },
+    );
+  }, [selection, workspaceReady, updateWorkspace]);
+
+  useEffect(() => {
+    if (!workspaceReady || !dirty || workspace === null) {
+      return;
+    }
+    if (csrfToken === undefined || csrfToken.length === 0) {
+      setSaveState("unavailable");
+      return;
+    }
+    const sequence = ++saveSequenceRef.current;
+    const snapshotToSave = workspace;
+    setSaveState("saving");
+    const timer = window.setTimeout(() => {
+      void saveChartWorkspace(snapshotToSave, csrfToken)
+        .then(() => {
+          if (saveSequenceRef.current !== sequence) {
+            return;
+          }
+          setSaveState("saved");
+          setSaveError(null);
+          setPersistenceNotice(null);
+          setDirty(false);
+        })
+        .catch((error: unknown) => {
+          if (saveSequenceRef.current !== sequence) {
+            return;
+          }
+          setSaveState("error");
+          setSaveError(
+            `Chart workspace could not be saved (Chartheart API and Postgres): ${describeWorkspaceError(error, "request failed")}. Current changes remain on screen.`,
+          );
+        });
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [workspace, dirty, workspaceReady, csrfToken]);
+
+  useEffect(() => {
+    if (!workspaceReady) {
+      return;
+    }
     let cancelled = false;
     const controller = new AbortController();
     setState({ kind: "loading" });
@@ -649,7 +425,13 @@ export default function ChartsWorkspace({
       cancelled = true;
       controller.abort();
     };
-  }, [selection.symbol, selection.timeframe, selection.rangePreset, reloadToken]);
+  }, [
+    workspaceReady,
+    selection.symbol,
+    selection.timeframe,
+    selection.rangePreset,
+    reloadToken,
+  ]);
 
   const retry = useCallback(() => {
     setReloadToken((token) => token + 1);
@@ -679,6 +461,30 @@ export default function ChartsWorkspace({
     [onNavigate],
   );
 
+  const selectSymbol = useCallback(
+    (nextSymbol: string) => {
+      const normalized = nextSymbol.trim().toUpperCase();
+      if (normalized.length === 0) {
+        return;
+      }
+      const current = selectionRef.current;
+      const nextInstrument = catalogInstrumentFor(normalized);
+      const nextTimeframe =
+        nextInstrument?.source === "alpaca" &&
+        !isAlpacaChartTimeframe(current.timeframe)
+          ? DEFAULT_CHART_TIMEFRAME
+          : current.timeframe;
+      if (
+        normalized === current.symbol &&
+        nextTimeframe === current.timeframe
+      ) {
+        return;
+      }
+      applySelection({ ...current, symbol: normalized, timeframe: nextTimeframe });
+    },
+    [applySelection],
+  );
+
   const controlsFor = (
     currentSnapshot: ChartHistoryResponse | null,
   ): ReactElement => {
@@ -700,20 +506,7 @@ export default function ChartsWorkspace({
           displayed?.coverage.rangePreset ?? selection.rangePreset
         }
         snapshot={displayed}
-        onSelectSymbol={(nextSymbol) => {
-          const normalized = nextSymbol.toUpperCase();
-          const nextInstrument = catalogInstrumentFor(normalized);
-          const nextTimeframe =
-            nextInstrument?.source === "alpaca" &&
-            !isAlpacaChartTimeframe(base.timeframe)
-              ? DEFAULT_CHART_TIMEFRAME
-              : base.timeframe;
-          applySelection({
-            ...base,
-            symbol: normalized,
-            timeframe: nextTimeframe,
-          });
-        }}
+        onSelectSymbol={(nextSymbol) => selectSymbol(nextSymbol)}
         onSelectTimeframe={(nextTimeframe) => {
           applySelection({ ...base, timeframe: nextTimeframe });
         }}
@@ -795,12 +588,36 @@ export default function ChartsWorkspace({
     );
   }
   const display = displaySnapshot ?? state.snapshot;
+  if (workspace === null) {
+    return (
+      <div
+        className="charts-workspace-shell"
+        data-testid="chart-workspace"
+        data-chart-state="loading"
+        data-symbol={selection.symbol}
+        data-timeframe={selection.timeframe}
+        data-range={selection.rangePreset}
+      >
+        {controlsFor(display)}
+        <ChartLoadingPanel
+          symbol={display.symbol}
+          timeframe={display.timeframe}
+          rangePreset={state.rangePreset}
+          provider={providerLabelForSymbol(display.symbol)}
+        />
+      </div>
+    );
+  }
+  const effectiveNotice: ChartWorkspacePersistenceNotice | null =
+    saveError !== null
+      ? { kind: "error", message: saveError }
+      : persistenceNotice;
   return (
     <div
       className="charts-workspace-shell"
       data-testid="chart-workspace-ready-shell"
     >
-      <VelaWorkspaceSurface
+      <ChartWorkspaceSurface
         key={`${state.snapshot.symbol}:${state.snapshot.timeframe}:${state.rangePreset}:${String(reloadToken)}`}
         initialSnapshot={state.snapshot}
         snapshot={display}
@@ -808,6 +625,13 @@ export default function ChartsWorkspace({
         theme={theme}
         streamState={streamState}
         controls={controlsFor(display)}
+        workspace={workspace}
+        saveState={saveState}
+        persistenceNotice={effectiveNotice}
+        {...(csrfToken === undefined ? {} : { csrfToken })}
+        {...(onRefreshSession === undefined ? {} : { onRefreshSession })}
+        onWorkspaceChange={updateWorkspace}
+        onSelectSymbolFromPanel={selectSymbol}
         onSnapshot={onSnapshot}
         onStreamState={onStreamState}
       />

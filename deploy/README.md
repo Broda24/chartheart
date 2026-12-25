@@ -275,12 +275,16 @@ other mutations.
 | `GET` | `/api/market/chart/bars?symbol=BTC-USD&timeframe=1h&range=1M` | Validated deep paginated Coinbase chart bars (`1D/1W/1M/3M` ranges; direct `5m/15m/1h/6h/1d` + aggregated `2h/4h/12h`) or Alpaca BYOK US equity/ETF bars (direct `5m/15m/1h/1d`, paginated, feed/delay labelled) with aggregation/coverage metadata, snapshot identity, explicit 409/423/429/400/502/503 errors and stale-labelled cached bars |
 | `GET` | `/api/market/chart/symbols?query=link&limit=12` | Coinbase product plus catalog US equity/ETF symbol search with per-symbol venue/asset-class/precision/tick-size/supported-timeframe metadata and provider status gaps |
 | `GET` | `/api/market/chart/stream?symbol=BTC-USD&timeframe=1h` | Authenticated SSE chart stream for Coinbase and Alpaca symbols emitting validated `status` (`live`/`delayed`/`stale` with safe error) and `bars` (forming candle/new bar) events with reconnect/backfill support |
+| `GET` | `/api/market/chart/workspace` | Persisted per-Operator chart workspace (layout, panels, indicators/configs, per-symbol drawings, tool modes, watchlist context); returns `empty`, `ok`, or an explicit `invalid` fallback for corrupted/unsupported state |
+| `PUT` | `/api/market/chart/workspace` | Replace the validated versioned chart workspace document; requires `Origin`, `Sec-Fetch-Site: same-origin` and `X-CSRF-Token`; audited as `chart.workspace.saved` without state content |
 | `GET` | `/api/macro/regime` | Deterministic Macro-Regime-Score snapshot with inputs, weights, scores, sources, timestamps, readings, releases and gaps |
 | `GET` | `/api/news/calendar` | Official Federal Reserve RSS news and validated Treasury/Fed H.10/BLS/BEA macro-release calendar with official allowlisted links, timestamps, release details and explicit BLS/BEA key-missing placeholders/gaps |
 
 Watchlist symbols persist in Postgres table `watchlist_symbols` (migrations
-`0008_expand_watchlist`, `0009_contract_watchlist`). Snapshot and watchlist
-values derive from the shared validation/freshness/display foundation: crypto
+`0008_expand_watchlist`, `0009_contract_watchlist`); chart workspace state
+persists per Operator in `chart_workspaces` (migrations
+`0010_expand_chart_workspace`, `0011_contract_chart_workspace`). Snapshot and
+watchlist values derive from the shared validation/freshness/display foundation: crypto
 values are validated hourly Coinbase candles, US equities/ETFs require decrypted
 Alpaca BYOK credentials inside the server, US 10Y comes from the official
 Treasury Daily Treasury Par Yield Curve CSV, and the DXY proxy comes from the
@@ -294,10 +298,14 @@ history (fixing the 299-bar stop), validated Alpaca BYOK US equity/ETF history
 (direct `5m/15m/1h/1d`, feed/delay/freshness labels, explicit credential/
 timeframe/rate-limit gaps and Settings link), deterministic aggregation labels,
 live forming/new bar SSE updates for both markets with reconnect/backfill,
-accessible legend labels, dark/light host tokens, visible Vela attribution plus
-shipped NOTICE/LICENSE files (`/third-party-notices.txt`, `/vela-LICENSE.txt`,
-`/vela-NOTICE.txt`, `licenses/vela/` in the image) and explicit
-loading/error/empty/unsupported states. Alpaca credentials are decrypted
+accessible legend labels, built-in Vela indicator picker/settings (14 native
+studies with validated data-window values/panes), drawing tools (trend line,
+horizontal line, rectangle, Fibonacci retracement, text, ruler plus magnet/stay,
+undo/redo, object tree selection/edit/hide/lock/delete/clear), Watchlist/Data
+Window/News panels around the chart, dark/light host tokens, visible Vela
+attribution plus shipped NOTICE/LICENSE files (`/third-party-notices.txt`,
+`/vela-LICENSE.txt`, `/vela-NOTICE.txt`, `licenses/vela/` in the image) and
+explicit loading/error/empty/unsupported states. Alpaca credentials are decrypted
 server-side from the Secret Vault only and never reach browser responses,
 DOM or logs; unsupported timeframes and unavailable feeds are explicit rather
 than substituted. Chart stream polling defaults to 3 s

@@ -84,3 +84,10 @@ export {
   type MacroCacheEntry,
   type MacroCacheStore,
 } from "./macro-cache.js";
+
+export {
+  createPostgresChartWorkspaceStore,
+  type ChartWorkspaceRecord,
+  type ChartWorkspaceStore,
+  type SaveChartWorkspaceInput,
+} from "./chart-workspace.js";

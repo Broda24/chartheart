@@ -14,6 +14,7 @@ export const AUDIT_ACTIONS = [
   "vault.locked_denied",
   "watchlist.symbol.added",
   "watchlist.symbol.removed",
+  "chart.workspace.saved",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

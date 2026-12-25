@@ -446,6 +446,86 @@ END
 $$;
 `,
   },
+  {
+    id: "0010_expand_chart_workspace",
+    phase: "expand",
+    sql: `
+CREATE TABLE IF NOT EXISTS chart_workspaces (
+  operator_email text PRIMARY KEY REFERENCES admin_users(email) ON DELETE CASCADE,
+  schema_version integer NOT NULL,
+  state jsonb NOT NULL,
+  updated_at timestamptz NOT NULL,
+  updated_by text NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS chart_workspaces_updated_at_idx
+  ON chart_workspaces (updated_at DESC);
+`,
+  },
+  {
+    id: "0011_contract_chart_workspace",
+    phase: "contract",
+    sql: `
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'chart_workspaces_operator_email_check'
+      AND conrelid = 'chart_workspaces'::regclass
+  ) THEN
+    ALTER TABLE chart_workspaces
+      ADD CONSTRAINT chart_workspaces_operator_email_check
+      CHECK (
+        length(operator_email) > 0
+        AND position('@' in operator_email) > 1
+      );
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'chart_workspaces_schema_version_check'
+      AND conrelid = 'chart_workspaces'::regclass
+  ) THEN
+    ALTER TABLE chart_workspaces
+      ADD CONSTRAINT chart_workspaces_schema_version_check
+      CHECK (schema_version >= 1);
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'chart_workspaces_state_check'
+      AND conrelid = 'chart_workspaces'::regclass
+  ) THEN
+    ALTER TABLE chart_workspaces
+      ADD CONSTRAINT chart_workspaces_state_check
+      CHECK (jsonb_typeof(state) = 'object');
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'chart_workspaces_updated_by_check'
+      AND conrelid = 'chart_workspaces'::regclass
+  ) THEN
+    ALTER TABLE chart_workspaces
+      ADD CONSTRAINT chart_workspaces_updated_by_check
+      CHECK (length(updated_by) > 0);
+  END IF;
+END
+$$;
+`,
+  },
 ];
 
 export function planMigrations(appliedIds: ReadonlySet<string>): readonly Migration[] {

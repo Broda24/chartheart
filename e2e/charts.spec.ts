@@ -501,10 +501,12 @@ test.beforeAll(async () => {
 test.beforeEach(async () => {
   await resetFixture();
   psql("DELETE FROM login_throttles");
+  psql("DELETE FROM chart_workspaces");
 });
 
 test.afterAll(() => {
   psql("DELETE FROM login_throttles");
+  psql("DELETE FROM chart_workspaces");
 });
 
 test("Charts lazy-loads Vela, renders validated deep BTC-USD history (>300 bars), legend, attribution and dark/light tokens", async ({

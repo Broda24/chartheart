@@ -222,6 +222,7 @@ function psql(query: string): string {
 
 function cleanupMarketState(): void {
   psql("DELETE FROM watchlist_symbols");
+  psql("DELETE FROM chart_workspaces");
   psql("DELETE FROM vault_secrets WHERE provider = 'alpaca'");
   psql("DELETE FROM provider_configs WHERE provider = 'alpaca'");
   psql("DELETE FROM login_throttles");
