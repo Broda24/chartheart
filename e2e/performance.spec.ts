@@ -168,7 +168,8 @@ async function measurePanZoomFps(
 ): Promise<{ fps: number; frames: number; durationMs: number; p95FrameMs: number }> {
   await expect(canvasLocator).toBeVisible({ timeout: 20_000 });
   const box = await canvasLocator.boundingBox();
-  if (box === null || box.width < 120 || box.height < 120) {
+  // A 2x2 grid cell at a 720p viewport has roughly 100 px of plot height.
+  if (box === null || box.width < 120 || box.height < 80) {
     throw new Error("Chart data canvas has no usable bounding box for FPS sampling");
   }
   await page.evaluate(() => {
