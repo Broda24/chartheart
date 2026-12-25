@@ -291,6 +291,47 @@ The quote updates live through the server stream without a page reload.
   code, reason, HTTP status, retryability, duration) and redact cookies/tokens/
   credentials; raw provider payloads are never logged or returned in errors.
 
+### Market-data validation, freshness and display foundation
+
+`@chartheart/shared` provides the pure data-quality building blocks used by
+providers, charts, widgets and the UI:
+
+- **Strict boundary validation** (`market-validation.ts`): Zod schemas plus
+  `normalizeProviderBars` / `normalizeProviderQuote` reject malformed payloads,
+  wrong symbols/currencies/timeframes, duplicate or out-of-order timestamps,
+  unaligned bars, impossible OHLC values (`high` below open/close, `low` above
+  open/close, non-positive prices), negative volume and precision overflow.
+  Every rejection throws an explicit `ProviderDataError` with safe
+  code/reason/message metadata. `mergeCanonicalBarSnapshots` deduplicates
+  identical merged bars and rejects conflicting duplicates.
+- **Canonical records and snapshot identity**: normalized bars and quotes
+  preserve source, venue, symbol, timeframe, currency, precision, tick size,
+  UTC-millisecond timestamps, fetch time, delay tier and data origin. Each
+  canonical bar and snapshot carries a deterministic SHA-256 `snapshotId` /
+  `snapshotHash` (`snapshot-hash.ts`, content-addressed, fetch-time
+  independent). `aggregateBarSnapshot` resamples only to higher exact-multiple
+  timeframes with deterministic OHLCV aggregation; `findBarGaps` records
+  missing-bar windows.
+- **Freshness and labelling** (`freshness.ts`): provider-specific stale
+  thresholds (`staleAfterMsForQuote`, `staleAfterMsForBar`) and
+  `evaluateFreshness` label `live`, `stale`, `delayed`/end-of-day, `cached` and
+  `missing` values. A provider error always forces old data to `stale`, never
+  `live`. The Coinbase quote feed uses the shared timestamp-order and freshness
+  helpers.
+- **Pure display helpers** (`@chartheart/shared/display`): exact decimal-string
+  half-up rounding, per-symbol precision/currency formatting
+  (`formatQuotePrice`, `formatInstrumentPrice`), tabular-number classes,
+  UTC/zoned timestamp formatting, percentages, stale thresholds and
+  freshness/delay labels. The Vite web view imports this browser-safe subpath
+  directly; there is no duplicate formatting logic in the SPA.
+- **Fixture and demo policy** (`market-data-policy.ts`): canonical records carry
+  `dataOrigin` (`provider`/`fixture`/`demo`). Production paths reject fixture
+  and demo data by default, and unlabelled fixture/demo data is rejected even
+  with explicit opt-in. Contract fixtures live only in `packages/shared/test`
+  (`support/market-fixture-harness.ts`) and cover valid, corrupt, duplicate,
+  out-of-order, stale and provenance cases; the Coinbase adapter also rejects
+  payloads carrying fixture/demo marker fields through its strict schema.
+
 See [`deploy/README.md`](deploy/README.md) for the service topology, memory
 caps, healthchecks, Postgres migrations, job queue CLI, secret-file setup,
 rotation, reverse-proxy/TLS configuration and `scripts/compose-smoke.mjs`. The

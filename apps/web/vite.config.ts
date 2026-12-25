@@ -1,8 +1,16 @@
+import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [react()],
+  resolve: {
+    alias: {
+      "@chartheart/shared/display": fileURLToPath(
+        new URL("../../packages/shared/src/display.ts", import.meta.url),
+      ),
+    },
+  },
   build: {
     outDir: "dist",
     sourcemap: true,
