@@ -501,11 +501,13 @@ test.beforeAll(async () => {
 test.beforeEach(async () => {
   await resetFixture();
   psql("DELETE FROM login_throttles");
+  psql("DELETE FROM chart_layouts");
   psql("DELETE FROM chart_workspaces");
 });
 
 test.afterAll(() => {
   psql("DELETE FROM login_throttles");
+  psql("DELETE FROM chart_layouts");
   psql("DELETE FROM chart_workspaces");
 });
 

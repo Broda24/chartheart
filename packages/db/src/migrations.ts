@@ -526,6 +526,117 @@ END
 $$;
 `,
   },
+  {
+    id: "0012_expand_chart_layouts",
+    phase: "expand",
+    sql: `
+CREATE TABLE IF NOT EXISTS chart_layouts (
+  operator_email text NOT NULL REFERENCES admin_users(email) ON DELETE CASCADE,
+  layout_id text NOT NULL,
+  schema_version integer NOT NULL,
+  state jsonb NOT NULL,
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  updated_by text NOT NULL,
+  PRIMARY KEY (operator_email, layout_id)
+);
+
+CREATE INDEX IF NOT EXISTS chart_layouts_operator_updated_idx
+  ON chart_layouts (operator_email, updated_at DESC);
+`,
+  },
+  {
+    id: "0013_contract_chart_layouts",
+    phase: "contract",
+    sql: `
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'chart_layouts_operator_email_check'
+      AND conrelid = 'chart_layouts'::regclass
+  ) THEN
+    ALTER TABLE chart_layouts
+      ADD CONSTRAINT chart_layouts_operator_email_check
+      CHECK (
+        length(operator_email) > 0
+        AND position('@' in operator_email) > 1
+      );
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'chart_layouts_layout_id_check'
+      AND conrelid = 'chart_layouts'::regclass
+  ) THEN
+    ALTER TABLE chart_layouts
+      ADD CONSTRAINT chart_layouts_layout_id_check
+      CHECK (layout_id ~ '^[A-Za-z0-9_-]{1,64}$');
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'chart_layouts_schema_version_check'
+      AND conrelid = 'chart_layouts'::regclass
+  ) THEN
+    ALTER TABLE chart_layouts
+      ADD CONSTRAINT chart_layouts_schema_version_check
+      CHECK (schema_version >= 1);
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'chart_layouts_state_check'
+      AND conrelid = 'chart_layouts'::regclass
+  ) THEN
+    ALTER TABLE chart_layouts
+      ADD CONSTRAINT chart_layouts_state_check
+      CHECK (jsonb_typeof(state) = 'object');
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'chart_layouts_timestamps_check'
+      AND conrelid = 'chart_layouts'::regclass
+  ) THEN
+    ALTER TABLE chart_layouts
+      ADD CONSTRAINT chart_layouts_timestamps_check
+      CHECK (updated_at >= created_at);
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'chart_layouts_updated_by_check'
+      AND conrelid = 'chart_layouts'::regclass
+  ) THEN
+    ALTER TABLE chart_layouts
+      ADD CONSTRAINT chart_layouts_updated_by_check
+      CHECK (length(updated_by) > 0);
+  END IF;
+END
+$$;
+`,
+  },
 ];
 
 export function planMigrations(appliedIds: ReadonlySet<string>): readonly Migration[] {

@@ -7,6 +7,7 @@ import Fastify from "fastify";
 import type { FastifyBaseLogger, FastifyError, FastifyInstance } from "fastify";
 import type {
   AuthStore,
+  ChartLayoutStore,
   ChartWorkspaceStore,
   SecretVaultStore,
   WatchlistStore,
@@ -26,6 +27,7 @@ import { registerMarketRoutes } from "./market/routes.js";
 import { registerMacroRoutes } from "./macro/routes.js";
 import type { MacroRegimeService } from "./macro/service.js";
 import { registerChartWorkspaceRoutes } from "./chart-workspace/routes.js";
+import { registerChartLayoutRoutes } from "./chart-layouts/routes.js";
 import { registerMarketDataRoutes } from "./marketdata/routes.js";
 import type { MarketDataService } from "./marketdata/service.js";
 import type { ProviderTransport } from "./providers.js";
@@ -110,6 +112,7 @@ export interface BuildServerOptions {
   readonly macroRegimeService?: MacroRegimeService;
   readonly watchlistStore?: WatchlistStore;
   readonly chartWorkspaceStore?: ChartWorkspaceStore;
+  readonly chartLayoutStore?: ChartLayoutStore;
   readonly marketDataService?: MarketDataService;
 }
 
@@ -208,6 +211,15 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
   if (options.chartWorkspaceStore !== undefined) {
     registerChartWorkspaceRoutes(app, {
       store: options.chartWorkspaceStore,
+      auditStore: options.auditStore,
+      clock,
+      logger,
+    });
+  }
+
+  if (options.chartLayoutStore !== undefined) {
+    registerChartLayoutRoutes(app, {
+      store: options.chartLayoutStore,
       auditStore: options.auditStore,
       clock,
       logger,

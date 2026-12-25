@@ -575,6 +575,7 @@ export function WorkspaceShell({
             symbol={searchParam(path, "symbol")}
             timeframe={searchParam(path, "timeframe")}
             range={searchParam(path, "range")}
+            layout={searchParam(path, "layout")}
             theme={theme}
             csrfToken={session.csrfToken}
             onRefreshSession={onRefreshSession}

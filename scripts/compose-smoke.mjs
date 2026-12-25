@@ -1557,6 +1557,111 @@ async function main(providerFixture) {
     stream.close();
     await fixturePost("/__fixture/reset", {});
   }
+  step("running live chart update soak and container memory check");
+  const readMemoryMiB = (id) => {
+    const raw = runOut("docker", [
+      "stats",
+      "--no-stream",
+      "--format",
+      "{{.MemUsage}}",
+      id,
+    ]);
+    const match = /^([0-9.]+)\s*([A-Za-z]+)/.exec(raw);
+    if (match === null) {
+      fail(`cannot parse container memory usage: ${raw}`);
+    }
+    const value = Number(match[1]);
+    const unit = match[2].toLowerCase();
+    if (!Number.isFinite(value)) {
+      fail(`invalid container memory usage: ${raw}`);
+    }
+    if (unit.startsWith("gi")) {
+      return value * 1024;
+    }
+    if (unit.startsWith("mi")) {
+      return value;
+    }
+    if (unit.startsWith("ki")) {
+      return value / 1024;
+    }
+    if (unit.startsWith("g")) {
+      return value * 1024;
+    }
+    if (unit.startsWith("m")) {
+      return value;
+    }
+    if (unit.startsWith("k")) {
+      return value / 1024;
+    }
+    return value / (1024 * 1024);
+  };
+  const soakSecondsValue = Number(
+    process.env.CHARTHEART_SMOKE_SOAK_SECONDS ?? "6",
+  );
+  const soakDurationMs =
+    Math.max(2, Number.isFinite(soakSecondsValue) ? soakSecondsValue : 6) * 1000;
+  const memoryBeforeMiB = readMemoryMiB(appId);
+  const soakStream = await openSseStream(
+    `${baseUrl}/api/market/chart/stream?symbol=BTC-USD&timeframe=1h`,
+    { cookie: activeCookie },
+  );
+  let soakUpdates = 0;
+  let lastSoakClose = null;
+  try {
+    await soakStream.next(
+      (block) =>
+        block.includes("event: status") && block.includes('"state":"live"'),
+    );
+    await soakStream.next((block) => block.includes("event: bars"));
+    const soakStartedAt = Date.now();
+    while (Date.now() - soakStartedAt < soakDurationMs) {
+      soakUpdates += 1;
+      const close = (96100 + soakUpdates).toFixed(2);
+      await fixturePost("/__fixture/chart/tick", {
+        symbol: "BTC-USD",
+        granularity: 3600,
+        close,
+      });
+      await soakStream.next(
+        (block) =>
+          block.includes("event: bars") && block.includes(`"close":"${close}"`),
+        15_000,
+      );
+      lastSoakClose = close;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  } finally {
+    soakStream.close();
+    await fixturePost("/__fixture/reset", {});
+  }
+  if (soakUpdates < 2 || lastSoakClose === null) {
+    fail("chart stream soak received too few live updates");
+  }
+  const memoryAfterMiB = readMemoryMiB(appId);
+  const soakProcessState = inspect(
+    appId,
+    "{{.State.OOMKilled}} {{.RestartCount}}",
+  );
+  const [oomKilled = "", restartCount = ""] = soakProcessState.split(/\s+/);
+  if (oomKilled !== "false" || restartCount !== "0") {
+    fail(
+      `app container state changed during soak: OOMKilled=${oomKilled} RestartCount=${restartCount}`,
+    );
+  }
+  if (memoryAfterMiB > 768 * 0.95) {
+    fail(
+      `app container memory approached the 768 MB cap during soak: ${memoryAfterMiB.toFixed(1)} MiB`,
+    );
+  }
+  if (memoryAfterMiB - memoryBeforeMiB > 128) {
+    fail(
+      `app container memory grew unexpectedly during soak: ${memoryBeforeMiB.toFixed(1)} MiB -> ${memoryAfterMiB.toFixed(1)} MiB`,
+    );
+  }
+  process.stdout.write(
+    `compose-smoke: soak PASS updates=${soakUpdates} durationMs=${soakDurationMs} appMemMiB=${memoryBeforeMiB.toFixed(1)}->${memoryAfterMiB.toFixed(1)} capMiB=768\n`,
+  );
+
   const alpacaMissingChart = await fetchText(
     `${baseUrl}/api/market/chart/bars?symbol=AAPL&timeframe=1h&range=1M`,
     { headers: { cookie: activeCookie } },
@@ -1766,14 +1871,39 @@ async function main(providerFixture) {
   ) {
     fail("fresh chart workspace was not empty");
   }
+  const chartWorkspaceIndicators = [
+    { id: "ind-1", type: "sma", inputs: { length: 20 }, hidden: false },
+  ];
+  const chartWorkspaceCells = [
+    {
+      id: "cell-1",
+      selection: { symbol: "BTC-USD", timeframe: "1h", rangePreset: "1M" },
+      indicators: chartWorkspaceIndicators,
+    },
+    {
+      id: "cell-2",
+      selection: { symbol: "ETH-USD", timeframe: "1h", rangePreset: "1M" },
+      indicators: [],
+    },
+    {
+      id: "cell-3",
+      selection: { symbol: "SOL-USD", timeframe: "1h", rangePreset: "1M" },
+      indicators: [],
+    },
+    {
+      id: "cell-4",
+      selection: { symbol: "BTC-USD", timeframe: "4h", rangePreset: "1M" },
+      indicators: [],
+    },
+  ];
   const chartWorkspaceState = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     layout: "single",
+    activeCellId: "cell-1",
+    cells: chartWorkspaceCells,
     selection: { symbol: "BTC-USD", timeframe: "1h", rangePreset: "1M" },
     panel: "data",
-    indicators: [
-      { id: "ind-1", type: "sma", inputs: { length: 20 }, hidden: false },
-    ],
+    indicators: chartWorkspaceIndicators,
     drawingsBySymbol: { "BTC-USD": { version: 1, drawings: [] } },
     drawingTools: { magnet: "weak", stay: false },
     watchlist: { selectedSymbol: "BTC-USD" },
@@ -1811,7 +1941,7 @@ async function main(providerFixture) {
   }
   if (
     psql(
-      "SELECT count(*) FROM chart_workspaces WHERE schema_version = 1",
+      "SELECT count(*) FROM chart_workspaces WHERE schema_version = 2",
     ) !== "1" ||
     Number(
       psql(
@@ -1820,6 +1950,67 @@ async function main(providerFixture) {
     ) !== 1
   ) {
     fail("chart workspace persistence and audit event were not recorded");
+  }
+  const savedLayoutDocument = {
+    schemaVersion: 1,
+    id: "layout-smoke-grid",
+    name: "Smoke 2x2 grid",
+    layout: "grid",
+    activeCellId: "cell-2",
+    cells: chartWorkspaceCells,
+  };
+  const layoutUnauth = await fetchText(`${baseUrl}/api/market/chart/layouts`);
+  if (layoutUnauth.status !== 401) {
+    fail("chart layouts endpoint was accessible without a session");
+  }
+  const savedLayoutResponse = await fetchText(
+    `${baseUrl}/api/market/chart/layouts/${savedLayoutDocument.id}`,
+    {
+      method: "PUT",
+      headers: settingsHeaders,
+      body: JSON.stringify(savedLayoutDocument),
+    },
+  );
+  if (savedLayoutResponse.status !== 200) {
+    fail(
+      `chart layout save failed with status ${savedLayoutResponse.status}`,
+    );
+  }
+  const savedLayoutBody = parseJson(
+    savedLayoutResponse.body,
+    "chart layout save",
+  );
+  if (
+    savedLayoutBody.status !== "saved" ||
+    savedLayoutBody.layout?.id !== savedLayoutDocument.id ||
+    savedLayoutBody.layout?.layout !== "grid" ||
+    JSON.stringify(savedLayoutBody.layout?.cells) !==
+      JSON.stringify(savedLayoutDocument.cells) ||
+    typeof savedLayoutBody.layout?.createdAt !== "string" ||
+    typeof savedLayoutBody.layout?.updatedAt !== "string"
+  ) {
+    fail("chart layout save did not return the validated saved layout");
+  }
+  const loadedLayouts = await chartGet("/api/market/chart/layouts");
+  if (
+    loadedLayouts.schemaVersion !== 1 ||
+    loadedLayouts.invalidCount !== 0 ||
+    !Array.isArray(loadedLayouts.layouts) ||
+    loadedLayouts.layouts.length !== 1 ||
+    loadedLayouts.layouts[0]?.id !== savedLayoutDocument.id ||
+    loadedLayouts.layouts[0]?.name !== savedLayoutDocument.name
+  ) {
+    fail("saved chart layouts did not round-trip from Postgres");
+  }
+  if (
+    psql("SELECT count(*) FROM chart_layouts WHERE schema_version = 1") !== "1" ||
+    Number(
+      psql(
+        "SELECT count(*) FROM audit_events WHERE action = 'chart.layout.saved'",
+      ),
+    ) !== 1
+  ) {
+    fail("saved chart layout persistence and audit event were not recorded");
   }
   const emptyWatchlist = await marketGet("/api/market/watchlist");
   if (!Array.isArray(emptyWatchlist.items) || emptyWatchlist.items.length !== 0) {
@@ -1876,6 +2067,35 @@ async function main(providerFixture) {
     ) {
       fail(`audit log is missing ${action}`);
     }
+  }
+
+  const deletedLayoutResponse = await fetchText(
+    `${baseUrl}/api/market/chart/layouts/${savedLayoutDocument.id}`,
+    {
+      method: "DELETE",
+      headers: settingsBaseHeaders,
+    },
+  );
+  if (deletedLayoutResponse.status !== 200) {
+    fail(
+      `chart layout delete failed with status ${deletedLayoutResponse.status}`,
+    );
+  }
+  if (
+    parseJson(deletedLayoutResponse.body, "chart layout delete").status !==
+      "deleted"
+  ) {
+    fail("chart layout delete did not return a deleted response");
+  }
+  if (
+    psql("SELECT count(*) FROM chart_layouts") !== "0" ||
+    Number(
+      psql(
+        "SELECT count(*) FROM audit_events WHERE action = 'chart.layout.deleted'",
+      ),
+    ) !== 1
+  ) {
+    fail("saved chart layout deletion was not persisted or audited");
   }
 
   step("checking structured logs contain no secrets");
@@ -1988,6 +2208,18 @@ async function main(providerFixture) {
   ) {
     fail("chart workspace state did not persist across shutdown/restart");
   }
+  const persistedLayoutsResponse = await fetchText(
+    `${baseUrl}/api/market/chart/layouts`,
+    { headers: { cookie: newLoginCookie } },
+  );
+  if (
+    persistedLayoutsResponse.status !== 200 ||
+    !Array.isArray(
+      parseJson(persistedLayoutsResponse.body, "persisted chart layouts").layouts,
+    )
+  ) {
+    fail("saved chart layouts endpoint failed after restart");
+  }
   const persistedAuditCount = Number(psql("SELECT count(*) FROM audit_events"));
   if (persistedAuditCount < auditCountAfterMutationAttempts) {
     fail("audit log rows did not persist across shutdown/restart");
@@ -2007,7 +2239,7 @@ async function main(providerFixture) {
   compose(["down", "--timeout", "15"]);
 
   process.stdout.write(
-    "compose-smoke: PASS (health, SPA, DB, migrations, vault/providers/audit, Coinbase quote feed/validation/stale/recovery, Alpaca BYOK chart history/search/stream/errors, chart workspace persistence, macro regime fixture/score/gaps, queue/worker, caps, logs, shutdown, volume)\n",
+    "compose-smoke: PASS (health, SPA, DB, migrations, vault/providers/audit, Coinbase quote feed/validation/stale/recovery, Alpaca BYOK chart history/search/stream/errors, chart workspace + saved layout persistence, chart stream live-update soak, macro regime fixture/score/gaps, queue/worker, caps, logs, shutdown, volume)\n",
   );
 }
 

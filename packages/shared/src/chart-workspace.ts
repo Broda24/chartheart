@@ -6,10 +6,21 @@ import {
 } from "./chart.js";
 
 export const CHART_WORKSPACE_PATH = "/api/market/chart/workspace";
-export const CHART_WORKSPACE_SCHEMA_VERSION = 1 as const;
+export const CHART_WORKSPACE_SCHEMA_VERSION = 2 as const;
+export const CHART_WORKSPACE_SCHEMA_VERSION_V1 = 1 as const;
+export const CHART_SAVED_LAYOUT_PATH = "/api/market/chart/layouts";
+export const CHART_SAVED_LAYOUT_SCHEMA_VERSION = 1 as const;
 
-export const CHART_WORKSPACE_LAYOUTS = ["single"] as const;
+export const CHART_WORKSPACE_LAYOUTS = ["single", "grid"] as const;
 export type ChartWorkspaceLayout = (typeof CHART_WORKSPACE_LAYOUTS)[number];
+
+export const CHART_WORKSPACE_CELL_IDS = [
+  "cell-1",
+  "cell-2",
+  "cell-3",
+  "cell-4",
+] as const;
+export type ChartWorkspaceCellId = (typeof CHART_WORKSPACE_CELL_IDS)[number];
 
 export const CHART_WORKSPACE_PANEL_IDS = [
   "watchlist",
@@ -263,10 +274,97 @@ export type ChartWorkspaceWatchlistContext = z.infer<
   typeof chartWorkspaceWatchlistContextSchema
 >;
 
+export const chartWorkspaceCellSchema = z
+  .object({
+    id: z.enum(CHART_WORKSPACE_CELL_IDS),
+    selection: chartWorkspaceSelectionSchema,
+    indicators: chartWorkspaceIndicatorsSchema,
+  })
+  .strict();
+export type ChartWorkspaceCell = z.infer<typeof chartWorkspaceCellSchema>;
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((entry) => stableJson(entry)).join(",")}]`;
+  }
+  if (typeof value === "object" && value !== null) {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableJson(record[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+export const chartWorkspaceCellsSchema = z
+  .array(chartWorkspaceCellSchema)
+  .length(CHART_WORKSPACE_CELL_IDS.length)
+  .superRefine((cells, context) => {
+    const ids = cells.map((cell) => cell.id);
+    for (const [index, expected] of CHART_WORKSPACE_CELL_IDS.entries()) {
+      if (ids[index] !== expected) {
+        context.addIssue({
+          code: "custom",
+          path: [index, "id"],
+          message: `Chart workspace cells must be ordered ${CHART_WORKSPACE_CELL_IDS.join(", ")}`,
+        });
+      }
+    }
+    if (new Set(ids).size !== ids.length) {
+      context.addIssue({
+        code: "custom",
+        path: [],
+        message: "Chart workspace cell ids must be unique",
+      });
+    }
+  });
+
 export const chartWorkspaceStateSchema = z
   .object({
     schemaVersion: z.literal(CHART_WORKSPACE_SCHEMA_VERSION),
     layout: z.enum(CHART_WORKSPACE_LAYOUTS),
+    activeCellId: z.enum(CHART_WORKSPACE_CELL_IDS),
+    cells: chartWorkspaceCellsSchema,
+    selection: chartWorkspaceSelectionSchema,
+    panel: z.enum(CHART_WORKSPACE_PANEL_IDS).nullable(),
+    indicators: chartWorkspaceIndicatorsSchema,
+    drawingsBySymbol: chartWorkspaceDrawingsBySymbolSchema,
+    drawingTools: chartWorkspaceDrawingToolsSchema,
+    watchlist: chartWorkspaceWatchlistContextSchema,
+  })
+  .strict()
+  .superRefine((state, context) => {
+    const active = state.cells.find((cell) => cell.id === state.activeCellId);
+    if (active === undefined) {
+      context.addIssue({
+        code: "custom",
+        path: ["activeCellId"],
+        message: "Active chart cell must exist in cells",
+      });
+      return;
+    }
+    if (stableJson(active.selection) !== stableJson(state.selection)) {
+      context.addIssue({
+        code: "custom",
+        path: ["selection"],
+        message: "Top-level selection must mirror the active cell selection",
+      });
+    }
+    if (stableJson(active.indicators) !== stableJson(state.indicators)) {
+      context.addIssue({
+        code: "custom",
+        path: ["indicators"],
+        message: "Top-level indicators must mirror the active cell indicators",
+      });
+    }
+  });
+export type ChartWorkspaceState = z.infer<typeof chartWorkspaceStateSchema>;
+
+export const chartWorkspaceStateV1Schema = z
+  .object({
+    schemaVersion: z.literal(CHART_WORKSPACE_SCHEMA_VERSION_V1),
+    layout: z.literal("single"),
     selection: chartWorkspaceSelectionSchema,
     panel: z.enum(CHART_WORKSPACE_PANEL_IDS).nullable(),
     indicators: chartWorkspaceIndicatorsSchema,
@@ -275,7 +373,132 @@ export const chartWorkspaceStateSchema = z
     watchlist: chartWorkspaceWatchlistContextSchema,
   })
   .strict();
-export type ChartWorkspaceState = z.infer<typeof chartWorkspaceStateSchema>;
+export type ChartWorkspaceStateV1 = z.infer<
+  typeof chartWorkspaceStateV1Schema
+>;
+
+export function createDefaultChartWorkspaceCells(
+  primary: ChartWorkspaceSelection,
+): ChartWorkspaceCell[] {
+  return [
+    {
+      id: "cell-1",
+      selection: { ...primary },
+      indicators: [],
+    },
+    {
+      id: "cell-2",
+      selection: { symbol: "ETH-USD", timeframe: "1h", rangePreset: "1M" },
+      indicators: [],
+    },
+    {
+      id: "cell-3",
+      selection: { symbol: "SOL-USD", timeframe: "1h", rangePreset: "1M" },
+      indicators: [],
+    },
+    {
+      id: "cell-4",
+      selection: { symbol: "BTC-USD", timeframe: "4h", rangePreset: "1M" },
+      indicators: [],
+    },
+  ];
+}
+
+export function migrateChartWorkspaceStateV1ToV2(
+  state: ChartWorkspaceStateV1,
+): ChartWorkspaceState {
+  const cells = createDefaultChartWorkspaceCells(state.selection);
+  cells[0] = {
+    id: "cell-1",
+    selection: { ...state.selection },
+    indicators: state.indicators,
+  };
+  return {
+    schemaVersion: CHART_WORKSPACE_SCHEMA_VERSION,
+    layout: "single",
+    activeCellId: "cell-1",
+    cells,
+    selection: { ...state.selection },
+    panel: state.panel,
+    indicators: state.indicators,
+    drawingsBySymbol: state.drawingsBySymbol,
+    drawingTools: state.drawingTools,
+    watchlist: state.watchlist,
+  };
+}
+
+const savedLayoutIdSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[A-Za-z0-9_-]+$/, "Expected a saved layout id");
+
+const savedLayoutNameSchema = z
+  .string()
+  .min(1)
+  .max(80)
+  .refine((name) => name.trim().length > 0, "Saved layout name must not be blank");
+
+export const chartSavedLayoutDocumentSchema = z
+  .object({
+    schemaVersion: z.literal(CHART_SAVED_LAYOUT_SCHEMA_VERSION),
+    id: savedLayoutIdSchema,
+    name: savedLayoutNameSchema,
+    layout: z.enum(CHART_WORKSPACE_LAYOUTS),
+    activeCellId: z.enum(CHART_WORKSPACE_CELL_IDS),
+    cells: chartWorkspaceCellsSchema,
+  })
+  .strict();
+export type ChartSavedLayoutDocument = z.infer<
+  typeof chartSavedLayoutDocumentSchema
+>;
+
+export const chartSavedLayoutSchema = z
+  .object({
+    schemaVersion: z.literal(CHART_SAVED_LAYOUT_SCHEMA_VERSION),
+    id: savedLayoutIdSchema,
+    name: savedLayoutNameSchema,
+    layout: z.enum(CHART_WORKSPACE_LAYOUTS),
+    activeCellId: z.enum(CHART_WORKSPACE_CELL_IDS),
+    cells: chartWorkspaceCellsSchema,
+    createdAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime(),
+  })
+  .strict();
+export type ChartSavedLayout = z.infer<typeof chartSavedLayoutSchema>;
+
+export const chartSavedLayoutListResponseSchema = z
+  .object({
+    schemaVersion: z.literal(CHART_SAVED_LAYOUT_SCHEMA_VERSION),
+    layouts: z.array(chartSavedLayoutSchema).max(64),
+    invalidCount: z.number().int().min(0).max(1_000),
+  })
+  .strict();
+export type ChartSavedLayoutListResponse = z.infer<
+  typeof chartSavedLayoutListResponseSchema
+>;
+
+export const chartSavedLayoutSaveResponseSchema = z
+  .object({
+    schemaVersion: z.literal(CHART_SAVED_LAYOUT_SCHEMA_VERSION),
+    status: z.literal("saved"),
+    layout: chartSavedLayoutSchema,
+  })
+  .strict();
+export type ChartSavedLayoutSaveResponse = z.infer<
+  typeof chartSavedLayoutSaveResponseSchema
+>;
+
+export const chartSavedLayoutDeleteResponseSchema = z
+  .object({
+    schemaVersion: z.literal(CHART_SAVED_LAYOUT_SCHEMA_VERSION),
+    status: z.literal("deleted"),
+    id: savedLayoutIdSchema,
+  })
+  .strict();
+export type ChartSavedLayoutDeleteResponse = z.infer<
+  typeof chartSavedLayoutDeleteResponseSchema
+>;
 
 export const chartWorkspaceResponseSchema = z
   .object({

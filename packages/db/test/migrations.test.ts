@@ -78,6 +78,22 @@ describe("expand/contract migration plan", () => {
     expect(expand?.sql).toMatch(/CREATE INDEX IF NOT EXISTS macro_cache_fetched_at_idx/);
   });
 
+  it("describes the versioned 0012/0013 chart layout migrations", () => {
+    const expand = MIGRATIONS.find(
+      (migration) => migration.id === "0012_expand_chart_layouts",
+    );
+    const contract = MIGRATIONS.find(
+      (migration) => migration.id === "0013_contract_chart_layouts",
+    );
+    expect(expand?.phase).toBe("expand");
+    expect(expand?.sql).toMatch(/CREATE TABLE IF NOT EXISTS chart_layouts/);
+    expect(expand?.sql).toMatch(/layout_id text NOT NULL/);
+    expect(expand?.sql).toMatch(/PRIMARY KEY \(operator_email, layout_id\)/);
+    expect(contract?.phase).toBe("contract");
+    expect(contract?.sql).toMatch(/chart_layouts_layout_id_check/);
+    expect(contract?.sql).toMatch(/chart_layouts_timestamps_check/);
+  });
+
   it("plans only migrations that are not yet recorded", () => {
     const allIds = MIGRATIONS.map((migration) => migration.id);
     expect(planMigrations(new Set()).map((migration) => migration.id)).toEqual(allIds);

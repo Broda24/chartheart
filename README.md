@@ -560,12 +560,29 @@ validation/display foundation (`packages/shared/src/market-snapshot.ts`,
   snapshot data (BYOK). Without Alpaca credentials the US group is an explicit
   gap with no rows; sparse valid provider payloads report partial coverage and
   missing symbols without fabricating missing rows.
-- **Chart Workspace** (`/charts`, `/charts?symbol=...&timeframe=...&range=...`):
+- **Chart Workspace** (`/charts`, `/charts?symbol=...&timeframe=...&range=...`,
+  grid `/charts?layout=grid&symbol=...&timeframe=...&range=...`):
   the Charts route lazy-loads the Vela workspace chunk only when opened, so
   Market Pulse does not load the chart bundle. The default symbol is `BTC-USD`,
   default timeframe `1h` and default range `1M`; Watchlist and Top Movers link
   to the route with their symbol context. The browser never calls providers: a
   Vela `DataProvider` reads the authenticated Chartheart bridge.
+  - **2×2 multi-chart grid & saved layouts**: the layout bar switches between
+    the single chart and a responsive 2×2 grid of four Vela chart cells. Every
+    cell keeps its own symbol, timeframe, range, indicator configuration,
+    drawings and legend/source/venue/freshness/delay state; controls are scoped
+    per cell (`chart-cell-N-*`), while the toolbar, drawing tools and side
+    panels act on the active cell (clicking or focusing a cell activates it).
+    Watchlist/symbol switching from a grid cell updates that cell and the URL
+    without a page reload; failures remain isolated per cell. A shared
+    `ChartFeedHub` coalesces history requests by symbol/timeframe/range and
+    shares one validated SSE live stream per symbol/timeframe across all cells
+    (duplicate BTC-USD 1h cells reuse one history request and one stream). The
+    layout bar saves/loads/deletes named layouts (arrangement, active cell,
+    symbols, timeframes, ranges and indicators) through
+    `GET/PUT/DELETE /api/market/chart/layouts`; invalid saved layout rows are
+    skipped and reported without crashing or overwriting them, and the current
+    layout/cells/indicators persist across reload.
   - **Paginating Coinbase adapter**: `GET /api/market/chart/bars?symbol=...&timeframe=...&range=...`
     (session required, `Cache-Control: no-store`) serves Chartheart's own
     paginated Coinbase Exchange candles adapter. It requests bounded provider
@@ -638,13 +655,23 @@ validation/display foundation (`packages/shared/src/market-snapshot.ts`,
     host legend/status renders accessible DOM labels for symbol, timeframe,
     venue, source, aggregation label, range/coverage, freshness, delay, last
     price, OHLC, bar count and timestamps; Vela renders candles on canvas with
-    its default attribution mark visible, plus host
-    “Vela™”/Apache-2.0/license-notice footer links. The host theme switch
+    its default attribution mark visible in every grid cell, plus host
+    “Vela™”/Apache-2.0/license-notice footer links (a global multi-chart
+    footer plus per-cell data attribution in 2×2 view). The host theme switch
     calls `ws.setTheme` with Chartheart dark/light tokens (`#131722` /
-    `#ffffff`). Loading, provider error and empty states preserve the
-    workspace panel and controls and name the missing dependency (Chartheart
-    API, Coinbase/Alpaca provider, credentials in Settings, timeframe support,
-    empty bar series or unsupported catalog symbol).
+    `#ffffff`) for every cell. Loading, provider error and empty states
+    preserve the workspace panel and controls and name the missing dependency
+    (Chartheart API, Coinbase/Alpaca provider, credentials in Settings,
+    timeframe support, empty bar series or unsupported catalog symbol).
+  - **Performance gates & soak**: `e2e/performance.spec.ts` measures the
+    warm-cache Chart route first interactive median ≤3.0 s for single chart and
+    2×2 grid, and samples `requestAnimationFrame` frames during mouse pan/wheel
+    zoom on both layouts with a documented ≥55 fps gate (annotations print
+    samples, rAF frame count, duration and p95 frame time). `compose-smoke`
+    runs a bounded live-update soak loop over the authenticated SSE stream,
+    checking OOM/restart state, container memory against the 768 MB app cap and
+    bounded growth, then reports the measured values; existing 2 vCPU / 4 GB
+    container caps are enforced.
 - **Vela attribution and license shipment**: `@luxalgo/vela` 0.11.7 and
   `@luxalgo/vela-ui` 0.4.7 are pinned exact versions (Apache-2.0, no
   `pinets`/`@luxalgo/vela-pinets`). `THIRD-PARTY-NOTICES.md`,
@@ -663,8 +690,11 @@ validation/display foundation (`packages/shared/src/market-snapshot.ts`,
   unsupported timeframe). `apps/server/test/chart-history.test.ts`,
   `chart-stream.test.ts`, `alpaca-chart.test.ts`,
   `coinbase-fixture-server.test.ts`, `apps/web/test/chart-workspace.test.tsx`,
-  `packages/shared/test/chart.test.ts`, `e2e/charts.spec.ts` and
-  `e2e/charts-alpaca.spec.ts` cover auth/validation, Coinbase pagination
+  `apps/web/test/charts-grid.test.tsx`, `apps/web/test/chart-feed-hub.test.ts`,
+  `packages/shared/test/chart.test.ts`, `e2e/charts.spec.ts`,
+  `e2e/charts-grid.spec.ts` and `e2e/charts-alpaca.spec.ts` cover
+  auth/validation, grid/saved-layout schema/API/hub/component behavior and
+  Coinbase pagination
   beyond 299/300 bars (1M and 3M), Alpaca pagination across pages with
   deduplication/ordering/OHLC/precision corruption rejection, unsupported
   timeframes, feed tiers/labels, deterministic aggregation labels, coverage
@@ -750,34 +780,52 @@ in the object tree, Watchlist/Data Window/News panels, selecting a Watchlist
 symbol switching the chart in place, persisted layout/drawings/indicators
 restoring after reload, corrupted/unsupported Postgres workspace state falling
 back safely, keyboard/focus/ARIA checks and dark/light themes at 1366×768 and
-1920×1080 with zero console errors and no external network); the compact design gate in
+1920×1080 with zero console errors and no external network);
+`e2e/charts-grid.spec.ts` (single ↔ 2×2 layout switch, four independently
+configured cells with live updates and per-cell indicators, shared history/SSE
+deduplication for duplicate BTC-USD 1h cells, Watchlist symbol switching from a
+grid cell, saved layout save/load/delete + reload persistence, corrupt saved
+layout fallback, multi-chart attribution presence, responsive dark/light themes
+at 1366×768 and 1920×1080, keyboard layout switching/focus and zero console or
+external network errors); the compact design gate in
 `e2e/design-gate.spec.ts` checking login, Settings and the complete Market
 Pulse at 1366×768 and 1920×1080 in dark/light themes for overflow, accessible
 controls/names/labels, theme switching, WCAG contrast tokens and keyboard
-focus indicators; and the warm-cache startpage performance budget
-`e2e/performance.spec.ts` ≤2.5 s) in the `e2e` job. The `compose-smoke` job also
+focus indicators; and the warm-cache performance gates in
+`e2e/performance.spec.ts` (Market Pulse ≤2.5 s; Chart single and 2×2 grid
+first interactive ≤3.0 s warm cache; pan/zoom ≥55 fps by rAF sampling during
+mouse drag/wheel) in the `e2e` job. The `compose-smoke` job also
 exercises the authenticated quote REST snapshot, validation, stale error and
 recovery path, the authenticated Coinbase and Alpaca chart history/search/
 stream fixture values, rate-limit/unsupported/error states, the authenticated
-chart workspace save/load round-trip and restart persistence, the authenticated
-macro regime snapshot/score/gaps and the news/release calendar
+chart workspace save/load round-trip and restart persistence, saved layout
+save/list/delete and audit events, a live-update SSE soak with container
+OOM/restart/memory cap and bounded-growth assertions (printing measured
+`appMemMiB` before/after and update count), the authenticated macro regime
+snapshot/score/gaps and the news/release calendar
 snapshot/placeholders/gaps against the same test fixture override. The `build`
 job additionally runs `pnpm bundle-budget` (shell + Market Pulse ≤300 kB gzip
 and lazy Chart route ≤650 kB gzip; v0.2.0 shell measured 95,917 B gzip in CI
-run `51801069392`, v0.1.0 was 79,044 B; the current M2 build measures
-**97,769 B** shell and **531,324 B** Chart route gzip in this worktree) and
-`pnpm license-boundary` (core manifests/lockfile exclude
+run `51801069392`, v0.1.0 was 79,044 B; the ticket-38 build measures
+**97,834 B** shell and **537,030 B** Chart route gzip via `pnpm bundle-budget`)
+and `pnpm license-boundary` (core manifests/lockfile exclude
 `pinets`/`@luxalgo/vela-pinets` and Vela notices/license files ship).
 
-Chart workspace indicators, drawings, panel layout, drawing-tool modes and
-watchlist context persist per Operator in Postgres via
-`0010_expand_chart_workspace` / `0011_contract_chart_workspace`
-(`chart_workspaces`, schema-versioned JSONB validated by strict Zod schemas at
+Chart workspace indicators, drawings, panel layout, drawing-tool modes,
+watchlist context and the single/2×2 grid cell state persist per Operator in
+Postgres via `0010_expand_chart_workspace` / `0011_contract_chart_workspace`
+(`chart_workspaces`, schema version 2 JSONB validated by strict Zod schemas at
 `GET/PUT /api/market/chart/workspace`, which requires the Admin session,
 Origin/`Sec-Fetch-Site`, CSRF and writes the `chart.workspace.saved` audit
-event without state content). Corrupted or unsupported future state returns an
-explicit invalid response and the UI falls back to safe defaults with a visible
-notice instead of crashing.
+event without state content); valid version 1 single-chart documents are
+migrated on read/save into the four-cell v2 shape. Named saved layouts persist
+in `chart_layouts` via `0012_expand_chart_layouts` /
+`0013_contract_chart_layouts` and `GET/PUT/DELETE /api/market/chart/layouts`
+with `chart.layout.saved`/`chart.layout.deleted` audit events; invalid stored
+layout rows are skipped with a visible warning and bounded by strict schemas.
+Corrupted or unsupported future workspace state returns an explicit invalid
+response and the UI falls back to safe defaults with a visible notice instead
+of crashing.
 
 The secret scan exits non-zero on detected credentials or forbidden tracked
 paths (for example `.env` or private key files) and never prints the detected

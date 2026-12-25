@@ -9,6 +9,7 @@ export type ChartWorkspaceSaveState =
   | "unavailable";
 
 export interface ChartWorkspaceToolbarProps {
+  readonly layout?: "single" | "grid";
   readonly chartReady: boolean;
   readonly activeTool: string | null;
   readonly drawingMode: "measure" | "eraser" | null;
@@ -66,6 +67,7 @@ function saveStateLabel(state: ChartWorkspaceSaveState): string {
 }
 
 export function ChartWorkspaceToolbar({
+  layout = "single",
   chartReady,
   activeTool,
   drawingMode,
@@ -109,10 +111,10 @@ export function ChartWorkspaceToolbar({
         <span
           className="badge"
           data-testid="chart-layout-label"
-          data-layout="single"
+          data-layout={layout}
           title="Persisted chart layout"
         >
-          Single chart layout
+          {layout === "grid" ? "2×2 grid layout" : "Single chart layout"}
         </span>
       </div>
 

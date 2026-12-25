@@ -10,23 +10,51 @@ import {
 import type { ChartWorkspaceState } from "@chartheart/shared";
 
 function validState(symbol = "BTC-USD"): ChartWorkspaceState {
+  const indicators = [
+    {
+      id: "ind-1",
+      type: "sma" as const,
+      inputs: { length: 20 },
+      hidden: false,
+    },
+  ];
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     layout: "single",
+    activeCellId: "cell-1",
+    cells: [
+      {
+        id: "cell-1",
+        selection: {
+          symbol,
+          timeframe: "1h",
+          rangePreset: "1M",
+        },
+        indicators,
+      },
+      {
+        id: "cell-2",
+        selection: { symbol: "ETH-USD", timeframe: "1h", rangePreset: "1M" },
+        indicators: [],
+      },
+      {
+        id: "cell-3",
+        selection: { symbol: "SOL-USD", timeframe: "1h", rangePreset: "1M" },
+        indicators: [],
+      },
+      {
+        id: "cell-4",
+        selection: { symbol: "BTC-USD", timeframe: "4h", rangePreset: "1M" },
+        indicators: [],
+      },
+    ],
     selection: {
       symbol,
       timeframe: "1h",
       rangePreset: "1M",
     },
     panel: "objects",
-    indicators: [
-      {
-        id: "ind-1",
-        type: "sma",
-        inputs: { length: 20 },
-        hidden: false,
-      },
-    ],
+    indicators,
     drawingsBySymbol: {
       [symbol]: {
         version: 1,
@@ -43,8 +71,13 @@ describe("chart workspace migrations and Postgres store", () => {
     const ids = MIGRATIONS.map((migration) => migration.id);
     expect(ids).toContain("0010_expand_chart_workspace");
     expect(ids).toContain("0011_contract_chart_workspace");
+    expect(ids).toContain("0012_expand_chart_layouts");
+    expect(ids).toContain("0013_contract_chart_layouts");
     expect(ids.indexOf("0010_expand_chart_workspace")).toBeLessThan(
       ids.indexOf("0011_contract_chart_workspace"),
+    );
+    expect(ids.indexOf("0012_expand_chart_layouts")).toBeLessThan(
+      ids.indexOf("0013_contract_chart_layouts"),
     );
     expect(planMigrations(new Set(ids))).toEqual([]);
 
@@ -70,6 +103,28 @@ describe("chart workspace migrations and Postgres store", () => {
     expect(contract?.sql).toMatch(/chart_workspaces_state_check/);
     expect(contract?.sql).toMatch(/jsonb_typeof\(state\) = 'object'/);
     expect(contract?.sql).toMatch(/chart_workspaces_updated_by_check/);
+    expect(contract?.sql).toMatch(/IF NOT EXISTS/);
+  });
+
+  it("publishes saved chart layout migrations with strict constraints", () => {
+    const expand = MIGRATIONS.find(
+      (migration) => migration.id === "0012_expand_chart_layouts",
+    );
+    const contract = MIGRATIONS.find(
+      (migration) => migration.id === "0013_contract_chart_layouts",
+    );
+    expect(expand?.phase).toBe("expand");
+    expect(expand?.sql).toMatch(/CREATE TABLE IF NOT EXISTS chart_layouts/);
+    expect(expand?.sql).toMatch(/PRIMARY KEY \(operator_email, layout_id\)/);
+    expect(expand?.sql).toMatch(/REFERENCES admin_users\(email\) ON DELETE CASCADE/);
+    expect(expand?.sql).toMatch(/CREATE INDEX IF NOT EXISTS chart_layouts_operator_updated_idx/);
+    expect(contract?.phase).toBe("contract");
+    expect(contract?.sql).toMatch(/chart_layouts_operator_email_check/);
+    expect(contract?.sql).toMatch(/chart_layouts_layout_id_check/);
+    expect(contract?.sql).toMatch(/chart_layouts_schema_version_check/);
+    expect(contract?.sql).toMatch(/chart_layouts_state_check/);
+    expect(contract?.sql).toMatch(/chart_layouts_timestamps_check/);
+    expect(contract?.sql).toMatch(/chart_layouts_updated_by_check/);
     expect(contract?.sql).toMatch(/IF NOT EXISTS/);
   });
 
@@ -143,5 +198,72 @@ describe("chart workspace migrations and Postgres store", () => {
       updatedBy: "admin:operator@example.test",
     });
     expect(calls[1]?.values).toEqual(["operator@example.test"]);
+  });
+
+  it("maps saved chart layout rows and issues list/upsert/delete queries", async () => {
+    const calls: Array<{ readonly text: string; readonly values: readonly unknown[] }> = [];
+    const recordRow = {
+      operator_email: "operator@example.test",
+      layout_id: "layout-majors",
+      schema_version: 1,
+      state: { schemaVersion: 1, id: "layout-majors" },
+      created_at: new Date("2026-12-25T10:00:00.000Z"),
+      updated_at: new Date("2026-12-25T10:05:00.000Z"),
+      updated_by: "admin:operator@example.test",
+    };
+    const pool = {
+      async query(text: string, values: readonly unknown[]) {
+        calls.push({ text, values });
+        if (text.includes("SELECT operator_email")) {
+          return { rows: [recordRow] };
+        }
+        if (text.includes("INSERT INTO chart_layouts")) {
+          return { rows: [recordRow] };
+        }
+        if (text.includes("DELETE FROM chart_layouts")) {
+          return { rows: [], rowCount: 1 };
+        }
+        return { rows: [] };
+      },
+    } as unknown as Pool;
+    const { createPostgresChartLayoutStore } = await import("@chartheart/db");
+    const store = createPostgresChartLayoutStore(pool);
+    const listed = await store.listLayouts("operator@example.test");
+    expect(listed).toEqual([
+      {
+        operatorEmail: "operator@example.test",
+        layoutId: "layout-majors",
+        schemaVersion: 1,
+        state: { schemaVersion: 1, id: "layout-majors" },
+        createdAt: "2026-12-25T10:00:00.000Z",
+        updatedAt: "2026-12-25T10:05:00.000Z",
+        updatedBy: "admin:operator@example.test",
+      },
+    ]);
+    expect(calls[0]?.values).toEqual(["operator@example.test"]);
+
+    const state = {
+      schemaVersion: 1 as const,
+      id: "layout-majors",
+      name: "Majors",
+      layout: "grid" as const,
+      activeCellId: "cell-1" as const,
+      cells: [],
+    };
+    const saved = await store.saveLayout({
+      operatorEmail: "operator@example.test",
+      layoutId: "layout-majors",
+      schemaVersion: 1,
+      state,
+      createdAt: "2026-12-25T10:00:00.000Z",
+      updatedAt: "2026-12-25T10:05:00.000Z",
+      updatedBy: "admin:operator@example.test",
+    });
+    expect(saved.layoutId).toBe("layout-majors");
+    expect(calls[1]?.text).toContain("$4::jsonb");
+    expect(calls[1]?.values[3]).toBe(JSON.stringify(state));
+    expect(calls[1]?.values[4]).toBe("2026-12-25T10:00:00.000Z");
+    await expect(store.deleteLayout("operator@example.test", "layout-majors")).resolves.toBe(true);
+    expect(calls[2]?.values).toEqual(["operator@example.test", "layout-majors"]);
   });
 });

@@ -6,23 +6,26 @@ run in `pnpm verify` and the CI workflow on every pull request and push to
 adds image publication, signing, SBOM and clean-install verification before a
 GitHub Release is created.
 
-## M2 Chart Workspace (v0.3.0) — tickets 34–37 foundation
+## M2 Chart Workspace (v0.3.0) — tickets 34–38 core
 
 Tickets 34–37 land the lazy-loaded Vela single-chart workspace, own
 paginating Coinbase and Alpaca BYOK US equities/ETFs chart bridge, live chart
 SSE stream, cross-market symbol search and timeframe/range/market switching,
 built-in indicator picker/settings, drawing tools/object tree, Watchlist/Data
-Window/News panels and per-Operator Postgres workspace persistence; the
-remaining M2 items (2×2 grid, Pine add-on) are still open for the M2 exit.
+Window/News panels and per-Operator Postgres workspace persistence. Ticket 38
+adds the 2×2 grid, shared feed/SSE cache, named saved layouts, workspace
+schema v2 with v1 migration, performance gates and the live-update soak; the
+remaining M2 item (optional Pine add-on) continues in its own ticket.
 
 - [x] **Lazy route + budgets**: the Charts route dynamically imports
   `ChartsWorkspace` (Vela core + adapter); `e2e/charts.spec.ts` verifies the
   `ChartsWorkspace-*.js` chunk is not requested on Market Pulse and is loaded
   after navigating to Charts. `pnpm bundle-budget` enforces shell + Market
   Pulse ≤300,000 B gzip and lazy Chart route ≤650,000 B gzip and rejects any
-  Chart chunk referenced by `index.html`. Measured local M2 build:
-  **97,769 B** shell (`apps/web/dist/assets/index-*.js`) and **531,324 B**
-  Chart route (`ChartsWorkspace-*.js`, Vela 0.11.7 + adapter).
+  Chart chunk referenced by `index.html`. Ticket 38 local `pnpm bundle-budget`
+  measurement: **97,834 B** shell (`apps/web/dist/assets/index-*.js`) and
+  **537,030 B** lazy Chart route (`ChartsWorkspace-*.js`, Vela 0.11.7 +
+  adapter), both within budget.
 - [x] **Validated provider bridge**: `GET /api/market/chart/bars?symbol=...&timeframe=...&range=...`
   (Admin session, no-store) serves own paginated Coinbase Exchange candles
   (bounded 300-row `start`/`end` windows, advancing by earliest returned
@@ -114,14 +117,18 @@ remaining M2 items (2×2 grid, Pine add-on) are still open for the M2 exit.
   migrations `0010_expand_chart_workspace` / `0011_contract_chart_workspace`
   add `chart_workspaces` keyed by the Admin email with schema version and
   JSONB state; strict Zod state/response schemas version indicators, drawings,
-  layout/panel, tool modes and watchlist context (bounded drawings/anchors/
-  inputs/symbols). Authenticated `GET/PUT /api/market/chart/workspace`
-  (`no-store`, Origin/`Sec-Fetch-Site`/CSRF, 256 KB body limit, audit event
+  layout/panel, tool modes, watchlist context and (schema v2, ticket 38) the
+  single/2×2 layout, active cell and four cell selections/indicator ledgers
+  (bounded drawings/anchors/inputs/symbols). Authenticated
+  `GET/PUT /api/market/chart/workspace` (`no-store`,
+  Origin/`Sec-Fetch-Site`/CSRF, 256 KB body limit, audit event
   `chart.workspace.saved` without state/secrets) saves debounced changes and
-  reloads layouts, indicators, drawings and panels; corrupted JSON, invalid
-  state or unknown future schema versions return an explicit safe fallback
-  without crashing or overwriting the invalid row until the next edit, and the
-  UI surfaces the recovery notice.
+  reloads layouts, indicators, drawings and panels; valid v1 state migrates to
+  v2 on read/save; corrupted JSON, invalid state or unknown future schema
+  versions return an explicit safe fallback without crashing or overwriting
+  the invalid row until the next edit, and the UI surfaces the recovery
+  notice. Named saved layouts use `chart_layouts` (`0012`/`0013`) and audited
+  `GET/PUT/DELETE /api/market/chart/layouts`.
 - [x] **Workspace tests/E2E/docs**: shared schema tests
   (`packages/shared/test/chart-workspace.test.ts`), DB store/migration unit +
   Postgres integration tests (`packages/db/test/chart-workspace*.test.ts`),
@@ -134,7 +141,48 @@ remaining M2 items (2×2 grid, Pine add-on) are still open for the M2 exit.
   keyboard/focus/ARIA states, themes/viewports and zero console errors.
   `compose-smoke` and `verify-release-install` verify the workspace endpoint
   round-trip; release notes/README document the new migrations and budget.
-- [ ] Remaining M2 exit items (2×2 grid, optional Pine add-on) continue in subsequent tickets.
+- [x] **2×2 multi-chart grid and shared feed (ticket 38)**: the layout bar
+  switches single chart ↔ 2×2 grid; each of four cells keeps its own
+  symbol/timeframe/range, indicator ledger, drawings and legend with
+  source/venue/freshness/delay labels; toolbar/panels act on the active cell;
+  per-cell search and Watchlist switching update the active cell and URL
+  without reload; cell failures are isolated. `ChartFeedHub` coalesces history
+  requests by symbol/timeframe/range and shares one validated SSE stream per
+  symbol/timeframe (verified in `chart-feed-hub.test.ts` and
+  `e2e/charts-grid.spec.ts` duplicate BTC-USD 1h cells: one history request
+  and one stream).
+- [x] **Saved layouts, schema v2 and safe fallback**: strict versioned Zod
+  workspace schema v2 stores layout, active cell, four cells and indicator
+  ledgers (with top-level active-cell mirrors); valid v1 documents migrate on
+  read/save and corrupt/unknown versions fall back with the existing notice.
+  Named saved layouts persist in `chart_layouts` via
+  `0012_expand_chart_layouts` / `0013_contract_chart_layouts` and
+  authenticated Origin/CSRF-protected `GET/PUT/DELETE /api/market/chart/layouts`
+  with `chart.layout.saved`/`chart.layout.deleted` audits; corrupt stored
+  layout rows are skipped (`invalidCount`) with a visible warning and never
+  overwritten. UI save/load/delete, reload persistence and corrupt-layout
+  fallback are covered by `e2e/charts-grid.spec.ts`, server/DB/shared tests
+  and compose-smoke/release-install round-trips.
+- [x] **Performance and soak gates**: `e2e/performance.spec.ts` measures
+  warm-cache Chart route first interactive median ≤3.0 s (single and 2×2 grid)
+  and samples `requestAnimationFrame` frame timestamps during mouse pan/wheel
+  on both layouts for the ≥55 fps gate, annotating actual samples/frame count/
+  p95 frame time. Bundle budgets remain shell ≤300 kB and lazy Chart route
+  ≤650 kB gzip (measured in local verification below). `compose-smoke.mjs`
+  runs a bounded live SSE soak (default 6 s, configurable via
+  `CHARTHEART_SMOKE_SOAK_SECONDS`) asserting `OOMKilled=false`,
+  `RestartCount=0`, app memory <95% of the 768 MB cap and growth ≤128 MiB,
+  printing measured `appMemMiB=before->after` and update count under the
+  enforced 2 vCPU / 4 GB stack caps.
+- [x] **Grid/saved-layout E2E and docs**: `e2e/charts-grid.spec.ts` covers
+  layout switch, per-cell symbol/timeframe/range/indicator updates, live tick
+  updates across shared cells, watchlist switching from a grid cell, saved
+  layout save/load/delete + reload persistence, corrupt saved layout fallback,
+  attribution presence in multi-chart view, dark/light themes at 1366×768 and
+  1920×1080, keyboard layout switching/focus and zero console/external network
+  errors. README, deploy README and release-gates document routes, migrations,
+  budgets, soak output and fallback semantics.
+- [ ] Remaining M2 exit item (optional Pine add-on) continues in its own ticket.
 
 ## M1 Market Pulse (v0.2.0) exit gates
 

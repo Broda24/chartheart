@@ -92,6 +92,7 @@ function psql(query: string): string {
 function cleanupAlpacaState(): void {
   psql("DELETE FROM vault_secrets WHERE provider = 'alpaca'");
   psql("DELETE FROM provider_configs WHERE provider = 'alpaca'");
+  psql("DELETE FROM chart_layouts");
   psql("DELETE FROM chart_workspaces");
   psql("DELETE FROM login_throttles");
 }

@@ -92,6 +92,7 @@ export function ChartsPage({
   symbol,
   timeframe: rawTimeframe = null,
   range: rawRange = null,
+  layout: rawLayout = null,
   theme = "dark",
   onNavigate,
   csrfToken,
@@ -100,6 +101,7 @@ export function ChartsPage({
   readonly symbol: string | null;
   readonly timeframe?: string | null;
   readonly range?: string | null;
+  readonly layout?: string | null;
   readonly theme?: ChartTheme;
   readonly onNavigate?: (to: string) => void;
   readonly csrfToken?: string;
@@ -113,6 +115,8 @@ export function ChartsPage({
   const displaySymbol = normalized ?? trimmed ?? DEFAULT_SYMBOL;
   const timeframe = resolveTimeframe(rawTimeframe);
   const rangePreset = resolveRange(rawRange);
+  const initialLayout: "single" | "grid" =
+    rawLayout?.trim().toLowerCase() === "grid" ? "grid" : "single";
 
   const handleBack =
     (to: string) =>
@@ -164,8 +168,10 @@ export function ChartsPage({
           timeframe={timeframe}
           rangePreset={rangePreset}
           theme={theme}
+          initialLayout={initialLayout}
           preferSavedSelection={
-            symbol === null && rawTimeframe === null && rawRange === null
+            initialLayout === "grid" ||
+            (symbol === null && rawTimeframe === null && rawRange === null)
           }
           {...(onNavigate === undefined ? {} : { onNavigate })}
           {...(csrfToken === undefined ? {} : { csrfToken })}
@@ -188,6 +194,7 @@ export function ChartsPage({
       data-symbol={displaySymbol}
       data-timeframe={timeframe}
       data-range={rangePreset}
+      data-layout={initialLayout}
       data-chart-theme={theme}
     >
       <header className="market-head charts-head">

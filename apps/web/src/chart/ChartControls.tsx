@@ -87,6 +87,9 @@ export interface ChartControlsProps {
   readonly rangePreset: ChartRangePreset;
   readonly snapshot?: ChartHistoryResponse | null;
   readonly disabled?: boolean;
+  readonly idPrefix?: string;
+  readonly testIdPrefix?: string;
+  readonly compact?: boolean;
   readonly onSelectSymbol: (symbol: string) => void;
   readonly onSelectTimeframe: (timeframe: ChartHistoryTimeframe) => void;
   readonly onSelectRange: (rangePreset: ChartRangePreset) => void;
@@ -98,10 +101,21 @@ export function ChartControls({
   rangePreset,
   snapshot = null,
   disabled = false,
+  idPrefix = "chart",
+  testIdPrefix = "chart",
+  compact = false,
   onSelectSymbol,
   onSelectTimeframe,
   onSelectRange,
 }: ChartControlsProps): ReactElement {
+  const testId = (suffix: string): string =>
+    testIdPrefix === "chart" ? `chart-${suffix}` : `${testIdPrefix}-${suffix}`;
+  const symbolSearchId = `${idPrefix}-symbol-search`;
+  const symbolResultsId = `${idPrefix}-symbol-results`;
+  const symbolOptionId = (index: number): string =>
+    `${idPrefix}-symbol-option-${String(index)}`;
+  const timeframeSelectId = `${idPrefix}-timeframe-select`;
+  const rangeLabelId = `${idPrefix}-range-label`;
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<readonly ChartSymbol[]>([]);
   const [searching, setSearching] = useState(false);
@@ -220,8 +234,8 @@ export function ChartControls({
 
   return (
     <div
-      className="charts-controls"
-      data-testid="chart-controls"
+      className={compact ? "charts-controls charts-controls-compact" : "charts-controls"}
+      data-testid={testIdPrefix === "chart" ? "chart-controls" : `${testIdPrefix}-controls`}
       role="group"
       aria-label="Chart symbol, timeframe and range controls"
     >
@@ -230,12 +244,12 @@ export function ChartControls({
         role="search"
         onSubmit={handleSubmit}
       >
-        <label htmlFor="chart-symbol-search" className="charts-control-label">
+        <label htmlFor={symbolSearchId} className="charts-control-label">
           Search markets and symbols
         </label>
         <div className="charts-symbol-search-row">
           <input
-            id="chart-symbol-search"
+            id={symbolSearchId}
             name="symbol-search"
             type="search"
             className="charts-input"
@@ -247,19 +261,19 @@ export function ChartControls({
             onKeyDown={handleSearchKeyDown}
             role="combobox"
             aria-autocomplete="list"
-            aria-controls="chart-symbol-results"
+            aria-controls={symbolResultsId}
             aria-expanded={results.length > 0}
             aria-activedescendant={
-              activeIndex >= 0 ? `chart-symbol-option-${String(activeIndex)}` : undefined
+              activeIndex >= 0 ? symbolOptionId(activeIndex) : undefined
             }
             aria-busy={searching}
-            data-testid="chart-symbol-search-input"
+            data-testid={testId("symbol-search-input")}
             disabled={disabled}
           />
           <button
             type="submit"
             className="btn btn-sm"
-            data-testid="chart-symbol-search-submit"
+            data-testid={testId("symbol-search-submit")}
             disabled={disabled || results.length === 0}
           >
             Open
@@ -275,7 +289,7 @@ export function ChartControls({
             key={gap}
             className="charts-search-status small"
             role="status"
-            data-testid="chart-symbol-search-gap"
+            data-testid={testId("symbol-search-gap")}
           >
             {gap}
           </p>
@@ -284,14 +298,14 @@ export function ChartControls({
           <p
             className="charts-search-error small"
             role="alert"
-            data-testid="chart-symbol-search-error"
+            data-testid={testId("symbol-search-error")}
           >
             {searchError}
           </p>
         )}
         {results.length > 0 ? (
           <ul
-            id="chart-symbol-results"
+            id={symbolResultsId}
             className="charts-symbol-results"
             role="listbox"
             aria-label="Market symbol results"
@@ -299,7 +313,7 @@ export function ChartControls({
             {results.map((result, index) => (
               <li key={result.symbol} role="presentation">
                 <button
-                  id={`chart-symbol-option-${String(index)}`}
+                  id={symbolOptionId(index)}
                   type="button"
                   role="option"
                   aria-selected={result.symbol === symbol}
@@ -308,7 +322,7 @@ export function ChartControls({
                       ? "charts-symbol-option active"
                       : "charts-symbol-option"
                   }
-                  data-testid="chart-symbol-result"
+                  data-testid={testId("symbol-result")}
                   data-symbol={result.symbol}
                   data-venue={result.venue}
                   data-source={result.source}
@@ -337,7 +351,7 @@ export function ChartControls({
           <p
             className="charts-search-status small muted"
             role="status"
-            data-testid="chart-symbol-search-empty"
+            data-testid={testId("symbol-search-empty")}
           >
             No validated market symbols match “{query.trim()}”.
           </p>
@@ -350,13 +364,13 @@ export function ChartControls({
       </form>
 
       <div className="charts-control-field">
-        <label htmlFor="chart-timeframe-select" className="charts-control-label">
+        <label htmlFor={timeframeSelectId} className="charts-control-label">
           Timeframe
         </label>
         <select
-          id="chart-timeframe-select"
+          id={timeframeSelectId}
           className="charts-select"
-          data-testid="chart-timeframe-select"
+          data-testid={testId("timeframe-select")}
           data-provider={source}
           value={timeframe}
           disabled={disabled}
@@ -384,13 +398,13 @@ export function ChartControls({
       </div>
 
       <div className="charts-control-field">
-        <span id="chart-range-label" className="charts-control-label">
+        <span id={rangeLabelId} className="charts-control-label">
           Range
         </span>
         <div
           className="charts-range-group"
           role="group"
-          aria-labelledby="chart-range-label"
+          aria-labelledby={rangeLabelId}
         >
           {CHART_RANGE_PRESETS.map((entry) => (
             <button
@@ -402,7 +416,7 @@ export function ChartControls({
                   : "btn btn-sm charts-range-button"
               }
               aria-pressed={entry === rangePreset}
-              data-testid={`chart-range-${entry}`}
+              data-testid={testId(`range-${entry}`)}
               disabled={disabled}
               onClick={() => {
                 if (isChartRangePreset(entry)) {
@@ -417,7 +431,7 @@ export function ChartControls({
         {snapshot === null ? null : (
           <span
             className="charts-range-coverage small muted mono"
-            data-testid="chart-range-coverage"
+            data-testid={testId("range-coverage")}
           >
             {rangeCoverage}
           </span>

@@ -493,14 +493,39 @@ async function main() {
   ) {
     fail("release chart workspace endpoint did not start empty");
   }
+  const releaseWorkspaceIndicators = [
+    { id: "ind-1", type: "ema", inputs: { length: 20 }, hidden: false },
+  ];
+  const releaseWorkspaceCells = [
+    {
+      id: "cell-1",
+      selection: { symbol: "BTC-USD", timeframe: "1h", rangePreset: "1M" },
+      indicators: releaseWorkspaceIndicators,
+    },
+    {
+      id: "cell-2",
+      selection: { symbol: "ETH-USD", timeframe: "1h", rangePreset: "1M" },
+      indicators: [],
+    },
+    {
+      id: "cell-3",
+      selection: { symbol: "SOL-USD", timeframe: "1h", rangePreset: "1M" },
+      indicators: [],
+    },
+    {
+      id: "cell-4",
+      selection: { symbol: "BTC-USD", timeframe: "4h", rangePreset: "1M" },
+      indicators: [],
+    },
+  ];
   const releaseWorkspaceState = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     layout: "single",
+    activeCellId: "cell-1",
+    cells: releaseWorkspaceCells,
     selection: { symbol: "BTC-USD", timeframe: "1h", rangePreset: "1M" },
     panel: "objects",
-    indicators: [
-      { id: "ind-1", type: "ema", inputs: { length: 20 }, hidden: false },
-    ],
+    indicators: releaseWorkspaceIndicators,
     drawingsBySymbol: { "BTC-USD": { version: 1, drawings: [] } },
     drawingTools: { magnet: "off", stay: false },
     watchlist: { selectedSymbol: "BTC-USD" },
@@ -538,6 +563,42 @@ async function main() {
       ?.indicators?.[0]?.type !== "ema"
   ) {
     fail("release chart workspace did not persist in Postgres");
+  }
+  const releaseSavedLayout = {
+    schemaVersion: 1,
+    id: "release-layout-grid",
+    name: "Release 2x2 grid",
+    layout: "grid",
+    activeCellId: "cell-2",
+    cells: releaseWorkspaceCells,
+  };
+  const releaseLayoutSave = await fetchText(
+    `${baseUrl}/api/market/chart/layouts/${releaseSavedLayout.id}`,
+    {
+      method: "PUT",
+      headers: {
+        ...mutationHeaders,
+        cookie: loginCookie,
+        "x-csrf-token": csrfToken,
+      },
+      body: JSON.stringify(releaseSavedLayout),
+    },
+  );
+  if (releaseLayoutSave.status !== 200) {
+    fail(
+      `release chart layout save failed with status ${releaseLayoutSave.status}`,
+    );
+  }
+  const releaseLayoutList = await fetchText(
+    `${baseUrl}/api/market/chart/layouts`,
+    { headers: { cookie: loginCookie } },
+  );
+  if (
+    releaseLayoutList.status !== 200 ||
+    parseJson(releaseLayoutList.body, "release chart layouts").layouts?.[0]?.id !==
+      releaseSavedLayout.id
+  ) {
+    fail("release chart layouts did not persist in Postgres");
   }
   const noticesResponse = await fetchText(`${baseUrl}/third-party-notices.txt`);
   if (

@@ -91,3 +91,10 @@ export {
   type ChartWorkspaceStore,
   type SaveChartWorkspaceInput,
 } from "./chart-workspace.js";
+
+export {
+  createPostgresChartLayoutStore,
+  type ChartLayoutRecord,
+  type ChartLayoutStore,
+  type SaveChartLayoutInput,
+} from "./chart-layouts.js";
