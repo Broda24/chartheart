@@ -275,15 +275,20 @@ other mutations.
 | `GET` | `/api/market/chart/bars?symbol=BTC-USD&timeframe=1h&range=1M` | Validated deep paginated Coinbase chart bars (`1D/1W/1M/3M` ranges; direct `5m/15m/1h/6h/1d` + aggregated `2h/4h/12h`) or Alpaca BYOK US equity/ETF bars (direct `5m/15m/1h/1d`, paginated, feed/delay labelled) with aggregation/coverage metadata, snapshot identity, explicit 409/423/429/400/502/503 errors and stale-labelled cached bars |
 | `GET` | `/api/market/chart/symbols?query=link&limit=12` | Coinbase product plus catalog US equity/ETF symbol search with per-symbol venue/asset-class/precision/tick-size/supported-timeframe metadata and provider status gaps |
 | `GET` | `/api/market/chart/stream?symbol=BTC-USD&timeframe=1h` | Authenticated SSE chart stream for Coinbase and Alpaca symbols emitting validated `status` (`live`/`delayed`/`stale` with safe error) and `bars` (forming candle/new bar) events with reconnect/backfill support |
-| `GET` | `/api/market/chart/workspace` | Persisted per-Operator chart workspace (layout, panels, indicators/configs, per-symbol drawings, tool modes, watchlist context); returns `empty`, `ok`, or an explicit `invalid` fallback for corrupted/unsupported state |
-| `PUT` | `/api/market/chart/workspace` | Replace the validated versioned chart workspace document; requires `Origin`, `Sec-Fetch-Site: same-origin` and `X-CSRF-Token`; audited as `chart.workspace.saved` without state content |
+| `GET` | `/api/market/chart/workspace` | Persisted per-Operator v2 chart workspace (single/2×2 grid layout, four cells with symbols/timeframes/ranges/indicators, panels, per-symbol drawings, tool modes, watchlist context); valid v1 documents migrate on read; returns `empty`, `ok`, or an explicit `invalid` fallback for corrupted/unsupported state |
+| `PUT` | `/api/market/chart/workspace` | Replace the validated versioned chart workspace document (v2, or legacy v1 migrated to v2); requires `Origin`, `Sec-Fetch-Site: same-origin` and `X-CSRF-Token`; audited as `chart.workspace.saved` without state content |
+| `GET` | `/api/market/chart/layouts` | List named saved chart layouts for the Operator with strict validation; invalid/unsupported rows are skipped and counted in `invalidCount` without leaking content |
+| `PUT` | `/api/market/chart/layouts/:id` | Save/replace a named layout document (arrangement, active cell, four cells with symbols/timeframes/ranges/indicators; bounded count); requires Origin/`Sec-Fetch-Site`/CSRF; audited as `chart.layout.saved` |
+| `DELETE` | `/api/market/chart/layouts/:id` | Delete a named saved layout; requires Origin/`Sec-Fetch-Site`/CSRF; audited as `chart.layout.deleted` |
 | `GET` | `/api/macro/regime` | Deterministic Macro-Regime-Score snapshot with inputs, weights, scores, sources, timestamps, readings, releases and gaps |
 | `GET` | `/api/news/calendar` | Official Federal Reserve RSS news and validated Treasury/Fed H.10/BLS/BEA macro-release calendar with official allowlisted links, timestamps, release details and explicit BLS/BEA key-missing placeholders/gaps |
 
 Watchlist symbols persist in Postgres table `watchlist_symbols` (migrations
 `0008_expand_watchlist`, `0009_contract_watchlist`); chart workspace state
 persists per Operator in `chart_workspaces` (migrations
-`0010_expand_chart_workspace`, `0011_contract_chart_workspace`). Snapshot and
+`0010_expand_chart_workspace`, `0011_contract_chart_workspace`) and named
+saved layouts persist in `chart_layouts` (migrations
+`0012_expand_chart_layouts`, `0013_contract_chart_layouts`). Snapshot and
 watchlist values derive from the shared validation/freshness/display foundation: crypto
 values are validated hourly Coinbase candles, US equities/ETFs require decrypted
 Alpaca BYOK credentials inside the server, US 10Y comes from the official
@@ -302,10 +307,13 @@ accessible legend labels, built-in Vela indicator picker/settings (14 native
 studies with validated data-window values/panes), drawing tools (trend line,
 horizontal line, rectangle, Fibonacci retracement, text, ruler plus magnet/stay,
 undo/redo, object tree selection/edit/hide/lock/delete/clear), Watchlist/Data
-Window/News panels around the chart, dark/light host tokens, visible Vela
-attribution plus shipped NOTICE/LICENSE files (`/third-party-notices.txt`,
-`/vela-LICENSE.txt`, `/vela-NOTICE.txt`, `licenses/vela/` in the image) and
-explicit loading/error/empty/unsupported states. Alpaca credentials are decrypted
+Window/News panels around the chart, single-chart ↔ 2×2 grid switching with
+four independently configured live cells sharing one feed/SSE cache, named
+saved layouts with strict validation and corrupt-row fallback, dark/light host
+tokens, visible Vela attribution in multi-chart view plus shipped
+NOTICE/LICENSE files (`/third-party-notices.txt`, `/vela-LICENSE.txt`,
+`/vela-NOTICE.txt`, `licenses/vela/` in the image) and explicit
+loading/error/empty/unsupported states. Alpaca credentials are decrypted
 server-side from the Secret Vault only and never reach browser responses,
 DOM or logs; unsupported timeframes and unavailable feeds are explicit rather
 than substituted. Chart stream polling defaults to 3 s
@@ -459,10 +467,13 @@ verifies append-only audit rows and trigger rejection of UPDATE/DELETE, checks
 the authenticated Coinbase quote REST snapshot (401 without a session, live
 fixture match, stale provider error, rejected invalid payload marker, recovery
 to a new live value), Alpaca BYOK chart history/search/stream values and error
-modes using the test-only `compose.e2e.yaml` fixture service, inspects
-structured logs for secret and payload-marker leakage, shuts the stack
-down, and restarts it to confirm the Postgres volume preserves job, Admin,
-session, provider settings and audit state. Test fixtures run only inside the
+modes using the test-only `compose.e2e.yaml` fixture service, saves/loads the
+v2 chart workspace and round-trips/deletes a named saved layout with audit
+events, runs a bounded live-update SSE soak checking container OOM/restart
+state, the 768 MB app memory cap and bounded memory growth (printing measured
+MiB before/after), inspects structured logs for secret and payload-marker
+leakage, shuts the stack down, and restarts it to confirm the Postgres volume
+preserves job, Admin, session, provider settings and audit state. Test fixtures run only inside the
 smoke/E2E harness; the production application always performs real HTTP calls
 to the official Coinbase endpoint or the operator-configured provider endpoints.
 

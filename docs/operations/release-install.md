@@ -152,11 +152,14 @@ docker compose -f compose.release.yaml exec -T worker \
 
 Open the configured public origin, create the single Admin with the setup
 token, sign in, open **Settings** to confirm the Secret Vault is unlocked, and
-check the Market Pulse home view. After the Admin exists, setup is permanently
-closed; remove `CHARTHEART_SETUP_TOKEN`/the setup-token secret override from
-the deployment and recreate `app` if needed. Provider API keys are entered
-only in Settings and stored encrypted in Postgres; never put them in `.env` or
-Compose environment.
+check the Market Pulse home view and the Charts route (single chart ↔ 2×2
+grid, named saved layouts surviving reload, attribution visible). The
+`verify-release-install.mjs` check also verifies the v2 chart workspace and
+saved layout API round-trip against Postgres. After the Admin exists, setup is
+permanently closed; remove `CHARTHEART_SETUP_TOKEN`/the setup-token secret
+override from the deployment and recreate `app` if needed. Provider API keys
+are entered only in Settings and stored encrypted in Postgres; never put them
+in `.env` or Compose environment.
 
 The release workflow exercises this same path on a fresh runner using the
 published digest: `scripts/verify-release-install.mjs` checks health, SPA

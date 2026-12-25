@@ -1,9 +1,17 @@
 import type {
+  ChartSavedLayout,
+  ChartSavedLayoutDeleteResponse,
+  ChartSavedLayoutDocument,
+  ChartSavedLayoutListResponse,
+  ChartSavedLayoutSaveResponse,
   ChartSymbolSource,
+  ChartWorkspaceCell,
+  ChartWorkspaceCellId,
   ChartWorkspaceDrawing,
   ChartWorkspaceDrawingsDocument,
   ChartWorkspaceIndicatorConfig,
   ChartWorkspaceIndicatorInputs,
+  ChartWorkspaceLayout,
   ChartWorkspacePanelId,
   ChartWorkspaceResponse,
   ChartWorkspaceSelection,
@@ -19,8 +27,16 @@ import {
 import { isChartWorkspaceIndicatorType } from "./indicator-catalog";
 
 export const CHART_WORKSPACE_API_PATH = "/api/market/chart/workspace";
-export const CHART_WORKSPACE_SCHEMA_VERSION = 1 as const;
-export const CHART_WORKSPACE_LAYOUTS = ["single"] as const;
+export const CHART_SAVED_LAYOUT_API_PATH = "/api/market/chart/layouts";
+export const CHART_WORKSPACE_SCHEMA_VERSION = 2 as const;
+export const CHART_SAVED_LAYOUT_SCHEMA_VERSION = 1 as const;
+export const CHART_WORKSPACE_LAYOUTS = ["single", "grid"] as const;
+export const CHART_WORKSPACE_CELL_IDS = [
+  "cell-1",
+  "cell-2",
+  "cell-3",
+  "cell-4",
+] as const satisfies readonly ChartWorkspaceCellId[];
 export const CHART_WORKSPACE_PANEL_IDS = [
   "watchlist",
   "data",
@@ -469,6 +485,76 @@ function parseDrawingsDocument(
   return document;
 }
 
+function parseCell(value: unknown): ChartWorkspaceCell | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ["id", "selection", "indicators"]) ||
+    typeof value.id !== "string" ||
+    !(CHART_WORKSPACE_CELL_IDS as readonly string[]).includes(value.id) ||
+    !Array.isArray(value.indicators) ||
+    value.indicators.length > 24
+  ) {
+    return null;
+  }
+  const selection = parseSelection(value.selection);
+  if (selection === null) {
+    return null;
+  }
+  const indicators: ChartWorkspaceIndicatorConfig[] = [];
+  const indicatorIds = new Set<string>();
+  const indicatorTypes = new Set<string>();
+  for (const rawIndicator of value.indicators) {
+    const indicator = parseIndicator(rawIndicator);
+    if (
+      indicator === null ||
+      indicatorIds.has(indicator.id) ||
+      indicatorTypes.has(indicator.type)
+    ) {
+      return null;
+    }
+    indicatorIds.add(indicator.id);
+    indicatorTypes.add(indicator.type);
+    indicators.push(indicator);
+  }
+  return {
+    id: value.id as ChartWorkspaceCellId,
+    selection,
+    indicators,
+  };
+}
+
+function parseCells(value: unknown): ChartWorkspaceCell[] | null {
+  if (
+    !Array.isArray(value) ||
+    value.length !== CHART_WORKSPACE_CELL_IDS.length
+  ) {
+    return null;
+  }
+  const cells: ChartWorkspaceCell[] = [];
+  for (const [index, rawCell] of value.entries()) {
+    const cell = parseCell(rawCell);
+    if (cell === null || cell.id !== CHART_WORKSPACE_CELL_IDS[index]) {
+      return null;
+    }
+    cells.push(cell);
+  }
+  return cells;
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((entry) => stableJson(entry)).join(",")}]`;
+  }
+  if (typeof value === "object" && value !== null) {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableJson(record[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
 export function parseChartWorkspaceState(
   value: unknown,
 ): ChartWorkspaceState | null {
@@ -477,6 +563,8 @@ export function parseChartWorkspaceState(
     !hasOnlyKeys(value, [
       "schemaVersion",
       "layout",
+      "activeCellId",
+      "cells",
       "selection",
       "panel",
       "indicators",
@@ -485,7 +573,10 @@ export function parseChartWorkspaceState(
       "watchlist",
     ]) ||
     value.schemaVersion !== CHART_WORKSPACE_SCHEMA_VERSION ||
-    value.layout !== "single" ||
+    typeof value.layout !== "string" ||
+    !(CHART_WORKSPACE_LAYOUTS as readonly string[]).includes(value.layout) ||
+    typeof value.activeCellId !== "string" ||
+    !(CHART_WORKSPACE_CELL_IDS as readonly string[]).includes(value.activeCellId) ||
     !Array.isArray(value.indicators) ||
     value.indicators.length > 24 ||
     !isRecord(value.drawingsBySymbol) ||
@@ -500,6 +591,10 @@ export function parseChartWorkspaceState(
       (typeof value.watchlist.selectedSymbol === "string" &&
         SYMBOL_PATTERN.test(value.watchlist.selectedSymbol)))
   ) {
+    return null;
+  }
+  const cells = parseCells(value.cells);
+  if (cells === null) {
     return null;
   }
   const selection = parseSelection(value.selection);
@@ -531,6 +626,15 @@ export function parseChartWorkspaceState(
     indicatorTypes.add(indicator.type);
     indicators.push(indicator);
   }
+  const activeCellId = value.activeCellId as ChartWorkspaceCellId;
+  const activeCell = cells.find((cell) => cell.id === activeCellId);
+  if (
+    activeCell === undefined ||
+    stableJson(activeCell.selection) !== stableJson(selection) ||
+    stableJson(activeCell.indicators) !== stableJson(indicators)
+  ) {
+    return null;
+  }
   const drawingsBySymbol: Record<string, ChartWorkspaceDrawingsDocument> = {};
   for (const [symbol, rawDocument] of Object.entries(value.drawingsBySymbol)) {
     if (!SYMBOL_PATTERN.test(symbol)) {
@@ -543,8 +647,10 @@ export function parseChartWorkspaceState(
     drawingsBySymbol[symbol] = document;
   }
   return {
-    schemaVersion: 1,
-    layout: "single",
+    schemaVersion: 2,
+    layout: value.layout as ChartWorkspaceLayout,
+    activeCellId,
+    cells,
     selection,
     panel,
     indicators,
@@ -590,7 +696,7 @@ export function parseChartWorkspaceResponse(
       return null;
     }
     return {
-      schemaVersion: 1,
+      schemaVersion: 2,
       status: "ok",
       state,
       updatedAt: value.updatedAt,
@@ -608,7 +714,7 @@ export function parseChartWorkspaceResponse(
       return null;
     }
     return {
-      schemaVersion: 1,
+      schemaVersion: 2,
       status: "empty",
       state: null,
       updatedAt: null,
@@ -634,7 +740,7 @@ export function parseChartWorkspaceResponse(
       return null;
     }
     return {
-      schemaVersion: 1,
+      schemaVersion: 2,
       status: "invalid",
       state: null,
       updatedAt: value.updatedAt,
@@ -664,12 +770,43 @@ function parseSaveResponse(
   return { state, updatedAt: value.updatedAt };
 }
 
+export function createDefaultChartWorkspaceCells(
+  primary: ChartWorkspaceSelection,
+): ChartWorkspaceCell[] {
+  return [
+    {
+      id: "cell-1",
+      selection: { ...primary },
+      indicators: [],
+    },
+    {
+      id: "cell-2",
+      selection: { symbol: "ETH-USD", timeframe: "1h", rangePreset: "1M" },
+      indicators: [],
+    },
+    {
+      id: "cell-3",
+      selection: { symbol: "SOL-USD", timeframe: "1h", rangePreset: "1M" },
+      indicators: [],
+    },
+    {
+      id: "cell-4",
+      selection: { symbol: "BTC-USD", timeframe: "4h", rangePreset: "1M" },
+      indicators: [],
+    },
+  ];
+}
+
 export function createDefaultChartWorkspaceState(
   selection: ChartWorkspaceSelection,
+  layout: ChartWorkspaceLayout = "single",
 ): ChartWorkspaceState {
+  const cells = createDefaultChartWorkspaceCells(selection);
   return {
-    schemaVersion: 1,
-    layout: "single",
+    schemaVersion: 2,
+    layout,
+    activeCellId: "cell-1",
+    cells,
     selection: { ...selection },
     panel: null,
     indicators: [],
@@ -681,6 +818,155 @@ export function createDefaultChartWorkspaceState(
     watchlist: {
       selectedSymbol: null,
     },
+  };
+}
+
+export function activeCellForState(
+  state: ChartWorkspaceState,
+): ChartWorkspaceCell {
+  const active =
+    state.cells.find((cell) => cell.id === state.activeCellId) ??
+    state.cells[0];
+  if (active === undefined) {
+    throw new Error("Chart workspace state has no cells");
+  }
+  return active;
+}
+
+export function buildCellWorkspaceView(
+  state: ChartWorkspaceState,
+  cellId: ChartWorkspaceCellId,
+): ChartWorkspaceState {
+  const cell = state.cells.find((entry) => entry.id === cellId);
+  if (cell === undefined) {
+    return state;
+  }
+  return {
+    ...state,
+    activeCellId: cellId,
+    selection: { ...cell.selection },
+    indicators: cell.indicators,
+  };
+}
+
+export function syncChartWorkspaceMirrors(
+  state: ChartWorkspaceState,
+): ChartWorkspaceState {
+  const active =
+    state.cells.find((cell) => cell.id === state.activeCellId) ?? state.cells[0];
+  if (active === undefined) {
+    return state;
+  }
+  if (
+    active.id === state.activeCellId &&
+    stableJson(active.selection) === stableJson(state.selection) &&
+    stableJson(active.indicators) === stableJson(state.indicators)
+  ) {
+    return state;
+  }
+  return {
+    ...state,
+    activeCellId: active.id,
+    selection: { ...active.selection },
+    indicators: active.indicators,
+  };
+}
+
+export function updateCellSelection(
+  state: ChartWorkspaceState,
+  cellId: ChartWorkspaceCellId,
+  selection: ChartWorkspaceSelection,
+): ChartWorkspaceState {
+  const cells = state.cells.map((cell) =>
+    cell.id === cellId ? { ...cell, selection: { ...selection } } : cell,
+  );
+  return syncChartWorkspaceMirrors({ ...state, cells });
+}
+
+export function applyCellWorkspaceViewToState(
+  state: ChartWorkspaceState,
+  cellId: ChartWorkspaceCellId,
+  nextView: ChartWorkspaceState,
+): ChartWorkspaceState {
+  const cell = state.cells.find((entry) => entry.id === cellId);
+  if (cell === undefined) {
+    return state;
+  }
+  const cells = state.cells.map((entry) =>
+    entry.id === cellId
+      ? {
+          ...entry,
+          selection: { ...nextView.selection },
+          indicators: nextView.indicators,
+        }
+      : entry,
+  );
+  const nextState: ChartWorkspaceState = {
+    ...state,
+    layout: nextView.layout,
+    panel: nextView.panel,
+    drawingsBySymbol: nextView.drawingsBySymbol,
+    drawingTools: nextView.drawingTools,
+    watchlist: nextView.watchlist,
+    cells,
+  };
+  return syncChartWorkspaceMirrors(nextState);
+}
+
+export function applySavedLayoutToWorkspace(
+  state: ChartWorkspaceState,
+  saved: ChartSavedLayoutDocument | ChartSavedLayout,
+): { readonly state: ChartWorkspaceState; readonly warnings: readonly string[] } {
+  const warnings: string[] = [];
+  const defaultCells = createDefaultChartWorkspaceCells(state.selection);
+  const cells = saved.cells.map((cell, index) => {
+    const fallbackCell = defaultCells[index] ?? defaultCells[0];
+    const fallbackSelection =
+      fallbackCell?.selection ?? {
+        symbol: "BTC-USD",
+        timeframe: "1h",
+        rangePreset: "1M",
+      };
+    const resolved = resolveUsableSelection(cell.selection, fallbackSelection);
+    if (stableJson(resolved) !== stableJson(cell.selection)) {
+      warnings.push(
+        `${cell.id} selection ${cell.selection.symbol} ${cell.selection.timeframe} was not usable and fell back to ${resolved.symbol} ${resolved.timeframe}.`,
+      );
+    }
+    return {
+      id: cell.id,
+      selection: resolved,
+      indicators: cell.indicators,
+    };
+  });
+  const next: ChartWorkspaceState = {
+    ...state,
+    layout: saved.layout,
+    activeCellId: saved.activeCellId,
+    cells,
+  };
+  return { state: syncChartWorkspaceMirrors(next), warnings };
+}
+
+export function createSavedLayoutDocument(
+  state: ChartWorkspaceState,
+  name: string,
+  id: string,
+): ChartSavedLayoutDocument {
+  return {
+    schemaVersion: CHART_SAVED_LAYOUT_SCHEMA_VERSION,
+    id,
+    name,
+    layout: state.layout,
+    activeCellId: state.activeCellId,
+    cells: state.cells.map((cell) => ({
+      id: cell.id,
+      selection: { ...cell.selection },
+      indicators: cell.indicators.map((indicator) => ({
+        ...indicator,
+        inputs: { ...indicator.inputs },
+      })),
+    })),
   };
 }
 
@@ -752,6 +1038,209 @@ export async function saveChartWorkspace(
     );
   }
   return { updatedAt: parsed.updatedAt };
+}
+
+function parseSavedLayoutDocument(
+  value: unknown,
+): ChartSavedLayoutDocument | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, [
+      "schemaVersion",
+      "id",
+      "name",
+      "layout",
+      "activeCellId",
+      "cells",
+    ]) ||
+    value.schemaVersion !== CHART_SAVED_LAYOUT_SCHEMA_VERSION ||
+    typeof value.id !== "string" ||
+    !/^[A-Za-z0-9_-]{1,64}$/.test(value.id) ||
+    typeof value.name !== "string" ||
+    value.name.length < 1 ||
+    value.name.length > 80 ||
+    value.name.trim().length === 0 ||
+    typeof value.layout !== "string" ||
+    !(CHART_WORKSPACE_LAYOUTS as readonly string[]).includes(value.layout) ||
+    typeof value.activeCellId !== "string" ||
+    !(CHART_WORKSPACE_CELL_IDS as readonly string[]).includes(value.activeCellId)
+  ) {
+    return null;
+  }
+  const cells = parseCells(value.cells);
+  if (cells === null) {
+    return null;
+  }
+  return {
+    schemaVersion: 1,
+    id: value.id,
+    name: value.name,
+    layout: value.layout as ChartWorkspaceLayout,
+    activeCellId: value.activeCellId as ChartWorkspaceCellId,
+    cells,
+  };
+}
+
+export function parseChartSavedLayout(value: unknown): ChartSavedLayout | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, [
+      "schemaVersion",
+      "id",
+      "name",
+      "layout",
+      "activeCellId",
+      "cells",
+      "createdAt",
+      "updatedAt",
+    ])
+  ) {
+    return null;
+  }
+  const document = parseSavedLayoutDocument({
+    schemaVersion: value.schemaVersion,
+    id: value.id,
+    name: value.name,
+    layout: value.layout,
+    activeCellId: value.activeCellId,
+    cells: value.cells,
+  });
+  if (
+    document === null ||
+    !isIsoTimestamp(value.createdAt) ||
+    !isIsoTimestamp(value.updatedAt)
+  ) {
+    return null;
+  }
+  return {
+    ...document,
+    createdAt: value.createdAt,
+    updatedAt: value.updatedAt,
+  };
+}
+
+export function parseChartSavedLayoutListResponse(
+  value: unknown,
+): ChartSavedLayoutListResponse | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ["schemaVersion", "layouts", "invalidCount"]) ||
+    value.schemaVersion !== CHART_SAVED_LAYOUT_SCHEMA_VERSION ||
+    !Array.isArray(value.layouts) ||
+    value.layouts.length > 64 ||
+    typeof value.invalidCount !== "number" ||
+    !Number.isInteger(value.invalidCount) ||
+    value.invalidCount < 0 ||
+    value.invalidCount > 1_000
+  ) {
+    return null;
+  }
+  const layouts: ChartSavedLayout[] = [];
+  for (const entry of value.layouts) {
+    const layout = parseChartSavedLayout(entry);
+    if (layout === null) {
+      return null;
+    }
+    layouts.push(layout);
+  }
+  return {
+    schemaVersion: 1,
+    layouts,
+    invalidCount: value.invalidCount,
+  };
+}
+
+function parseChartSavedLayoutSaveResponse(
+  value: unknown,
+): ChartSavedLayoutSaveResponse | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ["schemaVersion", "status", "layout"]) ||
+    value.schemaVersion !== CHART_SAVED_LAYOUT_SCHEMA_VERSION ||
+    value.status !== "saved"
+  ) {
+    return null;
+  }
+  const layout = parseChartSavedLayout(value.layout);
+  if (layout === null) {
+    return null;
+  }
+  return { schemaVersion: 1, status: "saved", layout };
+}
+
+function parseChartSavedLayoutDeleteResponse(
+  value: unknown,
+): ChartSavedLayoutDeleteResponse | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ["schemaVersion", "status", "id"]) ||
+    value.schemaVersion !== CHART_SAVED_LAYOUT_SCHEMA_VERSION ||
+    value.status !== "deleted" ||
+    typeof value.id !== "string" ||
+    !/^[A-Za-z0-9_-]{1,64}$/.test(value.id)
+  ) {
+    return null;
+  }
+  return { schemaVersion: 1, status: "deleted", id: value.id };
+}
+
+export async function loadChartLayouts(): Promise<ChartSavedLayoutListResponse> {
+  const body = await requestJson(CHART_SAVED_LAYOUT_API_PATH, {
+    method: "GET",
+  });
+  const parsed = parseChartSavedLayoutListResponse(body);
+  if (parsed === null) {
+    throw new ApiError(
+      0,
+      "invalid_response",
+      "The Chartheart API returned an unexpected saved chart layouts response.",
+    );
+  }
+  return parsed;
+}
+
+export async function saveChartLayout(
+  document: ChartSavedLayoutDocument,
+  csrfToken: string,
+): Promise<ChartSavedLayout> {
+  const body = await requestJson(
+    `${CHART_SAVED_LAYOUT_API_PATH}/${encodeURIComponent(document.id)}`,
+    {
+      method: "PUT",
+      headers: { "x-csrf-token": csrfToken },
+      body: JSON.stringify(document),
+    },
+  );
+  const parsed = parseChartSavedLayoutSaveResponse(body);
+  if (parsed === null) {
+    throw new ApiError(
+      0,
+      "invalid_response",
+      "The Chartheart API returned an unexpected saved chart layout response.",
+    );
+  }
+  return parsed.layout;
+}
+
+export async function deleteChartLayout(
+  layoutId: string,
+  csrfToken: string,
+): Promise<void> {
+  const body = await requestJson(
+    `${CHART_SAVED_LAYOUT_API_PATH}/${encodeURIComponent(layoutId)}`,
+    {
+      method: "DELETE",
+      headers: { "x-csrf-token": csrfToken },
+    },
+  );
+  const parsed = parseChartSavedLayoutDeleteResponse(body);
+  if (parsed === null) {
+    throw new ApiError(
+      0,
+      "invalid_response",
+      "The Chartheart API returned an unexpected saved chart layout delete response.",
+    );
+  }
 }
 
 export function describeWorkspaceError(

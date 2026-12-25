@@ -4,13 +4,17 @@ import {
   createDatabasePool,
   createPostgresAuditStore,
   createPostgresAuthStore,
+  createPostgresChartLayoutStore,
   createPostgresChartWorkspaceStore,
   runMigrations,
   type DatabaseClient,
   type DatabasePool,
 } from "@chartheart/db";
 import {
+  CHART_SAVED_LAYOUT_PATH,
   CHART_WORKSPACE_PATH,
+  chartSavedLayoutListResponseSchema,
+  chartSavedLayoutSaveResponseSchema,
   chartWorkspaceResponseSchema,
   chartWorkspaceSaveResponseSchema,
   createLogger,
@@ -31,14 +35,38 @@ const MUTATION_HEADERS = {
 };
 
 function makeState(symbol = "BTC-USD"): ChartWorkspaceState {
+  const indicators: ChartWorkspaceState["indicators"] = [
+    { id: "ind-1", type: "bollinger-bands", inputs: { length: 20, mult: 2 }, hidden: false },
+  ];
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     layout: "single",
+    activeCellId: "cell-1",
+    cells: [
+      {
+        id: "cell-1",
+        selection: { symbol, timeframe: "1h", rangePreset: "1M" },
+        indicators,
+      },
+      {
+        id: "cell-2",
+        selection: { symbol: "ETH-USD", timeframe: "1h", rangePreset: "1M" },
+        indicators: [],
+      },
+      {
+        id: "cell-3",
+        selection: { symbol: "SOL-USD", timeframe: "1h", rangePreset: "1M" },
+        indicators: [],
+      },
+      {
+        id: "cell-4",
+        selection: { symbol: "BTC-USD", timeframe: "4h", rangePreset: "1M" },
+        indicators: [],
+      },
+    ],
     selection: { symbol, timeframe: "1h", rangePreset: "1M" },
     panel: "news",
-    indicators: [
-      { id: "ind-1", type: "bollinger-bands", inputs: { length: 20, mult: 2 }, hidden: false },
-    ],
+    indicators,
     drawingsBySymbol: {
       [symbol]: {
         version: 1,
@@ -85,7 +113,9 @@ describe.skipIf(databaseUrl === undefined)(
       if (databaseUrl === undefined) {
         return;
       }
-      await pool.query("TRUNCATE chart_workspaces, admin_users, sessions, audit_events CASCADE");
+      await pool.query(
+        "TRUNCATE chart_workspaces, chart_layouts, admin_users, sessions, audit_events CASCADE",
+      );
     });
 
     async function createHarness(options: { readonly setupAdmin?: boolean } = {}) {
@@ -95,6 +125,7 @@ describe.skipIf(databaseUrl === undefined)(
         vaultStore: createMemorySecretVaultStore(),
         auditStore: createPostgresAuditStore(pool),
         chartWorkspaceStore: createPostgresChartWorkspaceStore(pool),
+        chartLayoutStore: createPostgresChartLayoutStore(pool),
         clock: () => new Date("2026-12-25T10:00:00.000Z"),
         logger: createLogger({ level: "silent" }),
         databaseCheck: async () => {
@@ -214,6 +245,61 @@ describe.skipIf(databaseUrl === undefined)(
         reason: "invalid_state",
         state: null,
       });
+    });
+
+    it("persists saved chart layouts via the API and returns invalid rows safely", async () => {
+      if (databaseUrl === undefined) {
+        return;
+      }
+      const harness = await createHarness();
+      const state = makeState();
+      const document = {
+        schemaVersion: 1 as const,
+        id: "layout-majors",
+        name: "Majors grid",
+        layout: "grid" as const,
+        activeCellId: "cell-2" as const,
+        cells: state.cells,
+      };
+      const saved = await harness.app.inject({
+        method: "PUT",
+        url: `${CHART_SAVED_LAYOUT_PATH}/${document.id}`,
+        headers: harness.headers,
+        payload: document,
+      });
+      expect(saved.statusCode).toBe(200);
+      expect(chartSavedLayoutSaveResponseSchema.parse(saved.json())).toMatchObject({
+        status: "saved",
+        layout: { ...document, createdAt: "2026-12-25T10:00:00.000Z" },
+      });
+
+      await pool.query(
+        `INSERT INTO chart_layouts
+          (operator_email, layout_id, schema_version, state, created_at, updated_at, updated_by)
+         VALUES ($1, 'corrupt-layout', 1, '{"schemaVersion":1}'::jsonb, now(), now(), 'admin:test')`,
+        [ADMIN_EMAIL],
+      );
+      const listed = await harness.app.inject({
+        method: "GET",
+        url: CHART_SAVED_LAYOUT_PATH,
+        headers: { cookie: harness.cookie },
+      });
+      expect(listed.statusCode).toBe(200);
+      const body = chartSavedLayoutListResponseSchema.parse(listed.json());
+      expect(body.layouts).toHaveLength(1);
+      expect(body.layouts[0]).toMatchObject({
+        id: "layout-majors",
+        layout: "grid",
+        activeCellId: "cell-2",
+      });
+      expect(body.invalidCount).toBe(1);
+
+      const deleted = await harness.app.inject({
+        method: "DELETE",
+        url: `${CHART_SAVED_LAYOUT_PATH}/${document.id}`,
+        headers: harness.headers,
+      });
+      expect(deleted.statusCode).toBe(200);
     });
   },
 );

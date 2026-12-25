@@ -6,6 +6,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   getNativeIndicator,
   type DataWindowReadout,
@@ -48,6 +49,7 @@ import {
 import type { ChartTheme } from "./chart-theme";
 import { nextMagnetMode } from "./drawing-utils";
 import { CHART_INDICATOR_CATALOG } from "./indicator-catalog";
+import type { ChartFeedHub } from "./chart-feed-hub";
 import {
   createChartHistoryProvider,
   type ChartStreamUiState,
@@ -314,6 +316,13 @@ const INITIAL_DRAWING_UI_STATE: DrawingUiState = {
 type VelaSurfaceState = "mounting" | "ready" | "error";
 
 export interface ChartWorkspaceSurfaceProps {
+  readonly variant?: "single" | "grid";
+  readonly cellId?: string;
+  readonly isActive?: boolean;
+  readonly onActivate?: () => void;
+  readonly toolbarHost?: HTMLElement | null;
+  readonly panelHost?: HTMLElement | null;
+  readonly feedHub?: ChartFeedHub;
   readonly initialSnapshot: ChartHistoryResponse;
   readonly snapshot: ChartHistoryResponse;
   readonly rangePreset: ChartRangePreset;
@@ -334,6 +343,13 @@ export interface ChartWorkspaceSurfaceProps {
 }
 
 export function ChartWorkspaceSurface({
+  variant = "single",
+  cellId,
+  isActive = true,
+  onActivate,
+  toolbarHost = null,
+  panelHost = null,
+  feedHub,
   initialSnapshot,
   snapshot,
   rangePreset,
@@ -476,6 +492,7 @@ export function ChartWorkspaceSurface({
       const provider = createChartHistoryProvider({
         initialSnapshot,
         rangePreset,
+        ...(feedHub === undefined ? {} : { hub: feedHub }),
         onSnapshot: (next) => onSnapshotRef.current(next),
         onStreamState: (next) => onStreamStateRef.current(next),
       });
@@ -778,7 +795,7 @@ export function ChartWorkspaceSurface({
         // Vela cleanup is best-effort during route transitions.
       }
     };
-  }, [initialSnapshot, rangePreset, scheduleRefresh]);
+  }, [feedHub, initialSnapshot, rangePreset, scheduleRefresh]);
 
   useEffect(() => {
     const workspaceInstance = workspaceRef.current;
@@ -1245,49 +1262,23 @@ export function ChartWorkspaceSurface({
     setIndicatorNotice(null);
   };
 
-  return (
-    <div
-      className="charts-workspace"
-      data-testid="chart-workspace"
-      data-chart-state="ready"
-      data-chart-theme={theme}
-      data-vela-state={surfaceState}
-      data-symbol={snapshot.symbol}
-      data-timeframe={snapshot.timeframe}
-      data-range={rangeLabel}
-      data-range-preset={snapshot.coverage.rangePreset ?? ""}
-      data-requested-bars={String(snapshot.coverage.requestedBars)}
-      data-returned-bars={String(snapshot.coverage.returnedBars)}
-      data-truncated={String(snapshot.coverage.truncated)}
-      data-aggregated={String(snapshot.aggregation.aggregated)}
-      data-aggregation={snapshot.aggregation.label}
-      data-source-timeframe={snapshot.aggregation.sourceTimeframe}
-      data-provider-granularity-seconds={
-        snapshot.aggregation.providerGranularitySeconds === null
-          ? ""
-          : String(snapshot.aggregation.providerGranularitySeconds)
-      }
-      data-venue={snapshot.venue}
-      data-source={snapshot.source}
-      data-source-label={snapshot.sourceLabel}
-      data-freshness={effectiveFreshness}
-      data-delay-tier={snapshot.delayTier}
-      data-bar-count={String(snapshot.bars.length)}
-      data-last-price={latest?.close ?? ""}
-      data-last-timestamp={
-        latest === undefined ? "" : String(latest.timestampMs)
-      }
-      data-snapshot-id={snapshot.snapshotId ?? ""}
-      data-stream-state={streamState.connection}
-      data-stream-update-id={streamState.updateSnapshotId ?? ""}
-      data-stream-updated-at={streamState.updatedAt ?? ""}
-      data-workspace-layout={workspace.layout}
-      data-workspace-panel={activePanel ?? ""}
-      data-workspace-indicator-count={String(workspace.indicators.length)}
-      data-workspace-drawing-count={String(workspace.drawingsBySymbol[snapshot.symbol]?.drawings.length ?? 0)}
-    >
-      {controls}
+  const surfaceTestId =
+    variant === "grid" && cellId !== undefined
+      ? `chart-${cellId}`
+      : "chart-workspace";
+  const footerTestId =
+    variant === "grid" && cellId !== undefined
+      ? `chart-${cellId}-attribution`
+      : "chart-attribution";
+  const dataAttributionTestId =
+    variant === "grid" && cellId !== undefined
+      ? `chart-${cellId}-data-attribution`
+      : "chart-data-attribution";
+
+  const toolbarAndIndicator = (
+    <>
       <ChartWorkspaceToolbar
+        layout={workspace.layout}
         chartReady={surfaceState === "ready"}
         activeTool={drawingUi.tool}
         drawingMode={drawingUi.mode}
@@ -1322,6 +1313,143 @@ export function ChartWorkspaceSurface({
           onInputChange={changeIndicatorInput}
         />
       ) : null}
+    </>
+  );
+
+  const sidePanelElement =
+    activePanel === null || sidePanelTitle === null ? null : (
+      <aside
+        id="chart-side-panel"
+        className="charts-side-panel"
+        data-testid="chart-side-panel"
+        data-panel={activePanel}
+        aria-label={`${sidePanelTitle} panel`}
+      >
+        <header className="charts-side-panel-head">
+          <h2>{sidePanelTitle}</h2>
+          <button
+            type="button"
+            className="btn btn-sm"
+            data-testid="chart-panel-close"
+            aria-label={`Close ${sidePanelTitle} panel`}
+            onClick={closePanel}
+          >
+            Close
+          </button>
+        </header>
+        <div className="charts-side-panel-body">
+          {activePanel === "watchlist" ? (
+            <ChartWatchlistPanel
+              {...(csrfToken === undefined ? {} : { csrfToken })}
+              selectedSymbol={workspace.watchlist.selectedSymbol}
+              onSelectedSymbolChange={(symbol) => {
+                onWorkspaceChangeRef.current((previous) =>
+                  previous.watchlist.selectedSymbol === symbol
+                    ? previous
+                    : {
+                        ...previous,
+                        watchlist: { selectedSymbol: symbol },
+                      },
+                );
+              }}
+              onSelectChartSymbol={(symbol) => onSelectSymbolFromPanel(symbol)}
+              {...(onRefreshSession === undefined
+                ? {}
+                : { onRefreshSession })}
+            />
+          ) : activePanel === "data" ? (
+            activeBar === null ? null : (
+              <ChartDataWindowPanel
+                snapshot={snapshot}
+                activeBar={activeBar}
+                readout={readout}
+                crosshairTime={crosshairTime}
+              />
+            )
+          ) : activePanel === "news" ? (
+            <ChartNewsPanel
+              {...(onRefreshSession === undefined
+                ? {}
+                : { onRefreshSession })}
+            />
+          ) : (
+            <ChartObjectTreePanel
+              drawings={drawingSummaries}
+              selectedIds={selectedIds}
+              onSelect={selectDrawing}
+              onToggleVisibility={toggleDrawingVisibility}
+              onToggleLock={toggleDrawingLock}
+              onUpdate={updateDrawing}
+              onRemove={removeDrawing}
+              onClear={clearDrawings}
+            />
+          )}
+        </div>
+      </aside>
+    );
+
+  const gridChrome =
+    variant === "grid" && isActive && toolbarHost !== null
+      ? createPortal(toolbarAndIndicator, toolbarHost)
+      : null;
+  const gridSidePanel =
+    variant === "grid" && isActive && panelHost !== null && sidePanelElement !== null
+      ? createPortal(sidePanelElement, panelHost)
+      : null;
+
+  return (
+    <div
+      className={
+        variant === "grid"
+          ? "charts-workspace charts-grid-cell-surface"
+          : "charts-workspace"
+      }
+      data-testid={surfaceTestId}
+      data-chart-state="ready"
+      data-cell-id={cellId ?? ""}
+      data-cell-active={String(isActive)}
+      data-chart-theme={theme}
+      data-vela-state={surfaceState}
+      data-symbol={snapshot.symbol}
+      data-timeframe={snapshot.timeframe}
+      data-range={rangeLabel}
+      data-range-preset={snapshot.coverage.rangePreset ?? ""}
+      data-requested-bars={String(snapshot.coverage.requestedBars)}
+      data-returned-bars={String(snapshot.coverage.returnedBars)}
+      data-truncated={String(snapshot.coverage.truncated)}
+      data-aggregated={String(snapshot.aggregation.aggregated)}
+      data-aggregation={snapshot.aggregation.label}
+      data-source-timeframe={snapshot.aggregation.sourceTimeframe}
+      data-provider-granularity-seconds={
+        snapshot.aggregation.providerGranularitySeconds === null
+          ? ""
+          : String(snapshot.aggregation.providerGranularitySeconds)
+      }
+      data-venue={snapshot.venue}
+      data-source={snapshot.source}
+      data-source-label={snapshot.sourceLabel}
+      data-freshness={effectiveFreshness}
+      data-delay-tier={snapshot.delayTier}
+      data-bar-count={String(snapshot.bars.length)}
+      data-last-price={latest?.close ?? ""}
+      data-last-timestamp={
+        latest === undefined ? "" : String(latest.timestampMs)
+      }
+      data-snapshot-id={snapshot.snapshotId ?? ""}
+      data-stream-state={streamState.connection}
+      data-stream-update-id={streamState.updateSnapshotId ?? ""}
+      data-stream-updated-at={streamState.updatedAt ?? ""}
+      data-workspace-layout={workspace.layout}
+      data-workspace-panel={activePanel ?? ""}
+      data-workspace-indicator-count={String(workspace.indicators.length)}
+      data-workspace-drawing-count={String(
+        workspace.drawingsBySymbol[snapshot.symbol]?.drawings.length ?? 0,
+      )}
+      onPointerDownCapture={onActivate}
+      onFocusCapture={onActivate}
+    >
+      {controls}
+      {variant === "single" ? toolbarAndIndicator : gridChrome}
 
       <div className="charts-main-layout">
         <div className="charts-main-column">
@@ -1481,7 +1609,7 @@ export function ChartWorkspaceSurface({
           <div
             ref={containerRef}
             className="charts-vela-host"
-            data-testid="vela-workspace"
+            data-testid={variant === "grid" ? `vela-workspace-${cellId ?? "cell"}` : "vela-workspace"}
             data-vela-state={failure === null ? surfaceState : "error"}
             data-chart-theme={theme}
             data-tool={drawingUi.tool ?? ""}
@@ -1493,8 +1621,15 @@ export function ChartWorkspaceSurface({
             data-pane-count={String(paneCount)}
             aria-label={`Vela chart workspace for ${snapshot.symbol} ${snapshot.timeframe}`}
           />
-          <footer className="charts-footer" data-testid="chart-attribution">
-            <span data-testid="chart-data-attribution">
+          <footer
+            className={
+              variant === "grid"
+                ? "charts-footer charts-cell-footer"
+                : "charts-footer"
+            }
+            data-testid={footerTestId}
+          >
+            <span data-testid={dataAttributionTestId}>
               Data: {snapshot.sourceLabel} · {snapshot.venue} venue ·{" "}
               {snapshot.symbol} · {snapshot.timeframe} ·{" "}
               {snapshot.aggregation.label} · {rangeLabel} range ·{" "}
@@ -1503,101 +1638,32 @@ export function ChartWorkspaceSurface({
                 ? ""
                 : ` · last bar ${formatUtcTimestamp(latest.timestampMs)}`}
             </span>
-            <span>
-              Charts by{" "}
-              <a
-                href="https://velacharts.dev"
-                target="_blank"
-                rel="noopener noreferrer"
-                data-testid="vela-attribution-link"
-              >
-                Vela™
-              </a>{" "}
-              · Apache-2.0 ·{" "}
-              <a
-                href="/third-party-notices.txt"
-                target="_blank"
-                rel="noopener noreferrer"
-                data-testid="chart-notices-link"
-              >
-                License &amp; notices
-              </a>
-            </span>
+            {variant === "single" ? (
+              <span>
+                Charts by{" "}
+                <a
+                  href="https://velacharts.dev"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="vela-attribution-link"
+                >
+                  Vela™
+                </a>{" "}
+                · Apache-2.0 ·{" "}
+                <a
+                  href="/third-party-notices.txt"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="chart-notices-link"
+                >
+                  License &amp; notices
+                </a>
+              </span>
+            ) : null}
           </footer>
         </div>
 
-        {activePanel === null || sidePanelTitle === null ? null : (
-          <aside
-            id="chart-side-panel"
-            className="charts-side-panel"
-            data-testid="chart-side-panel"
-            data-panel={activePanel}
-            aria-label={`${sidePanelTitle} panel`}
-          >
-            <header className="charts-side-panel-head">
-              <h2>{sidePanelTitle}</h2>
-              <button
-                type="button"
-                className="btn btn-sm"
-                data-testid="chart-panel-close"
-                aria-label={`Close ${sidePanelTitle} panel`}
-                onClick={closePanel}
-              >
-                Close
-              </button>
-            </header>
-            <div className="charts-side-panel-body">
-              {activePanel === "watchlist" ? (
-                <ChartWatchlistPanel
-                  {...(csrfToken === undefined ? {} : { csrfToken })}
-                  selectedSymbol={workspace.watchlist.selectedSymbol}
-                  onSelectedSymbolChange={(symbol) => {
-                    onWorkspaceChangeRef.current((previous) =>
-                      previous.watchlist.selectedSymbol === symbol
-                        ? previous
-                        : {
-                            ...previous,
-                            watchlist: { selectedSymbol: symbol },
-                          },
-                    );
-                  }}
-                  onSelectChartSymbol={(symbol) =>
-                    onSelectSymbolFromPanel(symbol)
-                  }
-                  {...(onRefreshSession === undefined
-                    ? {}
-                    : { onRefreshSession })}
-                />
-              ) : activePanel === "data" ? (
-                activeBar === null ? null : (
-                  <ChartDataWindowPanel
-                    snapshot={snapshot}
-                    activeBar={activeBar}
-                    readout={readout}
-                    crosshairTime={crosshairTime}
-                  />
-                )
-              ) : activePanel === "news" ? (
-                <ChartNewsPanel
-                  {...(onRefreshSession === undefined
-                    ? {}
-                    : { onRefreshSession })}
-                />
-              ) : (
-                <ChartObjectTreePanel
-                  drawings={drawingSummaries}
-                  selectedIds={selectedIds}
-                  onSelect={selectDrawing}
-                  onToggleVisibility={toggleDrawingVisibility}
-                  onToggleLock={toggleDrawingLock}
-                  onUpdate={updateDrawing}
-                  onRemove={removeDrawing}
-                  onClear={clearDrawings}
-                />
-              )}
-            </div>
-          </aside>
-        )}
+        {variant === "single" ? sidePanelElement : gridSidePanel}
       </div>
     </div>
   );

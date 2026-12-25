@@ -3,6 +3,7 @@ import {
   createDatabasePool,
   createPostgresAuditStore,
   createPostgresAuthStore,
+  createPostgresChartLayoutStore,
   createPostgresChartWorkspaceStore,
   createPostgresMacroCacheStore,
   createPostgresSecretVaultStore,
@@ -111,6 +112,7 @@ async function main(): Promise<void> {
   const auditStore = createPostgresAuditStore(pool);
   const watchlistStore = createPostgresWatchlistStore(pool);
   const chartWorkspaceStore = createPostgresChartWorkspaceStore(pool);
+  const chartLayoutStore = createPostgresChartLayoutStore(pool);
   const providerTransport = createFetchProviderTransport();
   const macroService = new MacroRegimeService({
     endpoints: macroConfig.endpoints,
@@ -161,6 +163,7 @@ async function main(): Promise<void> {
     macroRegimeService: macroService,
     watchlistStore,
     chartWorkspaceStore,
+    chartLayoutStore,
     marketDataService,
     chartStreamPollIntervalMs: config.chartStreamPollIntervalMs,
     chartStreamLookaheadMs: config.chartStreamLookaheadMs,

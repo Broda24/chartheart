@@ -29,6 +29,11 @@ import {
   velaTimeframeToChartHistory,
 } from "./chart-api";
 import { ApiError } from "../api";
+import {
+  INITIAL_CHART_STREAM_STATE,
+  type ChartFeedHub,
+  type ChartStreamUiState,
+} from "./chart-feed-hub";
 
 function supportedChartTimeframes(
   source: ChartSymbolSource,
@@ -90,36 +95,198 @@ export function toVelaBar(bar: ChartBar): OHLCV {
   };
 }
 
-export type ChartStreamConnectionState =
-  | "connecting"
-  | "live"
-  | "reconnecting"
-  | "stale"
-  | "error";
-
-export interface ChartStreamUiState {
-  readonly connection: ChartStreamConnectionState;
-  readonly error: string | null;
-  readonly protocolError: string | null;
-  readonly updateSnapshotId: string | null;
-  readonly updatedAt: string | null;
-  readonly reconnectAttempt: number;
-}
-
-export const INITIAL_CHART_STREAM_STATE: ChartStreamUiState = Object.freeze({
-  connection: "connecting",
-  error: null,
-  protocolError: null,
-  updateSnapshotId: null,
-  updatedAt: null,
-  reconnectAttempt: 0,
-});
+export {
+  INITIAL_CHART_STREAM_STATE,
+  type ChartStreamConnectionState,
+  type ChartStreamUiState,
+} from "./chart-feed-hub";
 
 export interface ChartHistoryProviderOptions {
   readonly initialSnapshot: ChartHistoryResponse;
   readonly rangePreset?: ChartRangePreset;
   readonly onSnapshot?: (snapshot: ChartHistoryResponse) => void;
   readonly onStreamState?: (state: ChartStreamUiState) => void;
+  readonly hub?: ChartFeedHub;
+}
+
+function subscribeThroughHub(
+  hub: ChartFeedHub,
+  input: {
+    readonly ticker: string;
+    readonly normalized: ChartHistoryTimeframe;
+    readonly onBar: (bar: OHLCV) => void;
+    readonly getCurrent: () => ChartHistoryResponse;
+    readonly setCurrent: (next: ChartHistoryResponse) => void;
+    readonly onSnapshot: ((snapshot: ChartHistoryResponse) => void) | undefined;
+    readonly onStreamState: ((state: ChartStreamUiState) => void) | undefined;
+    readonly defaultRangePreset: ChartRangePreset;
+    readonly fetchForBackfill: (
+      symbol: string,
+      timeframe: ChartHistoryTimeframe,
+    ) => Promise<ChartHistoryResponse>;
+  },
+): () => void {
+  let disposed = false;
+  let stale = false;
+  let streamState: ChartStreamUiState = {
+    ...INITIAL_CHART_STREAM_STATE,
+    connection: "connecting",
+  };
+  const emitState = (patch: Partial<ChartStreamUiState>): void => {
+    streamState = { ...streamState, ...patch };
+    input.onStreamState?.(streamState);
+  };
+  const updateCurrent = (next: ChartHistoryResponse): void => {
+    if (disposed) {
+      return;
+    }
+    input.setCurrent(next);
+    input.onSnapshot?.(next);
+  };
+  const markStaleFailure = (message: string): void => {
+    if (disposed) {
+      return;
+    }
+    const current = input.getCurrent();
+    updateCurrent({
+      ...current,
+      freshness: "stale",
+      error: {
+        code: "network_error",
+        reason: "stream_disconnected",
+        message,
+        occurredAt: new Date().toISOString(),
+        retryable: true,
+      },
+    });
+  };
+  const backfill = async (): Promise<void> => {
+    try {
+      const next = await input.fetchForBackfill(input.ticker, input.normalized);
+      if (disposed) {
+        return;
+      }
+      updateCurrent(next);
+      const latest = next.bars[next.bars.length - 1];
+      if (latest !== undefined) {
+        input.onBar(toVelaBar(latest));
+      }
+    } catch (error) {
+      if (disposed) {
+        return;
+      }
+      const message =
+        error instanceof ApiError
+          ? error.message
+          : "Chart history backfill failed after reconnect.";
+      const current = input.getCurrent();
+      updateCurrent({
+        ...current,
+        freshness: "stale",
+        error: {
+          code: "network_error",
+          reason: "backfill_failed",
+          message,
+          occurredAt: new Date().toISOString(),
+          retryable: true,
+        },
+      });
+      emitState({
+        connection: "stale",
+        error: message,
+      });
+    }
+  };
+  const startStream = (): () => void =>
+    hub.subscribeStream(input.ticker, input.normalized, {
+      onMessage: (_eventType, message) => {
+        if (disposed) {
+          return;
+        }
+        const current = input.getCurrent();
+        if (message.type === "status") {
+          const wasStale = stale || current.freshness === "stale";
+          const next = applyChartStreamStatus(current, message);
+          if (next === null) {
+            emitState({
+              connection: "error",
+              protocolError: "Stream status did not match the active chart series.",
+            });
+            return;
+          }
+          updateCurrent(next);
+          if (message.state === "stale") {
+            stale = true;
+            return;
+          }
+          stale = false;
+          if (wasStale) {
+            void backfill();
+          }
+          return;
+        }
+        const next = applyChartStreamBars(current, message);
+        if (next === null) {
+          emitState({
+            connection: "error",
+            protocolError: "Stream bar update did not match the active chart series.",
+          });
+          return;
+        }
+        stale = false;
+        updateCurrent(next);
+        for (const bar of message.bars) {
+          input.onBar(toVelaBar(bar));
+        }
+      },
+      onTransportError: (message) => {
+        if (disposed) {
+          return;
+        }
+        stale = true;
+        markStaleFailure(message);
+      },
+      onStreamState: (next) => {
+        if (disposed) {
+          return;
+        }
+        emitState({ ...next });
+      },
+    });
+  if (
+    input.ticker === input.getCurrent().symbol &&
+    input.normalized === input.getCurrent().timeframe
+  ) {
+    return startStream();
+  }
+  emitState({ connection: "connecting", reconnectAttempt: 0 });
+  let unsubscribe: (() => void) | null = null;
+  void hub
+    .fetchHistory(input.ticker, input.normalized, input.defaultRangePreset)
+    .then((next) => {
+      if (disposed) {
+        return;
+      }
+      input.setCurrent(next);
+      input.onSnapshot?.(next);
+      unsubscribe = startStream();
+    })
+    .catch((error: unknown) => {
+      if (disposed) {
+        return;
+      }
+      emitState({
+        connection: "error",
+        error:
+          error instanceof ApiError
+            ? error.message
+            : "Chart history could not be loaded for the stream.",
+      });
+    });
+  return () => {
+    disposed = true;
+    unsubscribe?.();
+  };
 }
 
 /**
@@ -154,7 +321,10 @@ export function createChartHistoryProvider(
       return filterChartBarsForRange(current.bars, range).map(toVelaBar);
     }
     try {
-      const next = await fetchChartHistory(ticker, timeframe, rangePreset);
+      const next =
+        options.hub === undefined
+          ? await fetchChartHistory(ticker, timeframe, rangePreset)
+          : await options.hub.fetchHistory(ticker, timeframe, rangePreset);
       current = next;
       options.onSnapshot?.(next);
       return filterChartBarsForRange(next.bars, range).map(toVelaBar);
@@ -322,6 +492,25 @@ export function createChartHistoryProvider(
       const normalized = normalizeVelaTimeframe(timeframe);
       if (normalized === null) {
         return () => undefined;
+      }
+      const hub = options.hub;
+      if (hub !== undefined) {
+        return subscribeThroughHub(hub, {
+          ticker,
+          normalized,
+          onBar,
+          getCurrent: () => current,
+          setCurrent: (next) => {
+            current = next;
+          },
+          onSnapshot: options.onSnapshot,
+          onStreamState: options.onStreamState,
+          defaultRangePreset,
+          fetchForBackfill: (symbol, seriesTimeframe) =>
+            hub.fetchHistory(symbol, seriesTimeframe, defaultRangePreset, {
+              force: true,
+            }),
+        });
       }
       let disposed = false;
       let source: EventSource | null = null;

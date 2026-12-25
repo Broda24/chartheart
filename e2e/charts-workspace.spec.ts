@@ -111,6 +111,7 @@ function psql(query: string): string {
 }
 
 function cleanupState(): void {
+  psql("DELETE FROM chart_layouts");
   psql("DELETE FROM chart_workspaces");
   psql("DELETE FROM watchlist_symbols");
   psql("DELETE FROM login_throttles");
@@ -1062,6 +1063,7 @@ test("Corrupted saved state falls back safely; workspace is accessible, keyboard
   );
 
   // Start from a clean empty workspace for accessibility/theme checks.
+  psql("DELETE FROM chart_layouts");
   psql("DELETE FROM chart_workspaces");
   await page.goto("/charts?symbol=BTC-USD&timeframe=1h&range=1M");
   await waitForChartReady(page);

@@ -13,13 +13,22 @@ import { ChartObjectTreePanel } from "../src/chart/ChartObjectTreePanel";
 import { ChartWatchlistPanelView, type ChartWatchlistPanelState } from "../src/chart/ChartWatchlistPanel";
 import { ChartWorkspaceToolbar } from "../src/chart/ChartWorkspaceToolbar";
 import {
+  CHART_SAVED_LAYOUT_API_PATH,
   CHART_WORKSPACE_API_PATH,
+  applySavedLayoutToWorkspace,
   createDefaultChartWorkspaceState,
+  createSavedLayoutDocument,
+  deleteChartLayout,
+  loadChartLayouts,
   loadChartWorkspace,
+  parseChartSavedLayout,
+  parseChartSavedLayoutListResponse,
   parseChartWorkspaceResponse,
   parseChartWorkspaceState,
   resolveUsableSelection,
+  saveChartLayout,
   saveChartWorkspace,
+  syncChartWorkspaceMirrors,
 } from "../src/chart/chart-workspace-api";
 import {
   drawingTypeLabel,
@@ -33,15 +42,39 @@ import {
 } from "../src/chart/indicator-catalog";
 
 function validState(): ChartWorkspaceState {
+  const indicators = [
+    { id: "ind-1", type: "sma" as const, inputs: { length: 20 }, hidden: false },
+    { id: "ind-2", type: "rsi" as const, inputs: { length: 14 }, hidden: true },
+  ];
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     layout: "single",
+    activeCellId: "cell-1",
+    cells: [
+      {
+        id: "cell-1",
+        selection: { symbol: "BTC-USD", timeframe: "1h", rangePreset: "1M" },
+        indicators,
+      },
+      {
+        id: "cell-2",
+        selection: { symbol: "ETH-USD", timeframe: "1h", rangePreset: "1M" },
+        indicators: [],
+      },
+      {
+        id: "cell-3",
+        selection: { symbol: "SOL-USD", timeframe: "1h", rangePreset: "1M" },
+        indicators: [],
+      },
+      {
+        id: "cell-4",
+        selection: { symbol: "BTC-USD", timeframe: "4h", rangePreset: "1M" },
+        indicators: [],
+      },
+    ],
     selection: { symbol: "BTC-USD", timeframe: "1h", rangePreset: "1M" },
     panel: "objects",
-    indicators: [
-      { id: "ind-1", type: "sma", inputs: { length: 20 }, hidden: false },
-      { id: "ind-2", type: "rsi", inputs: { length: 14 }, hidden: true },
-    ],
+    indicators,
     drawingsBySymbol: {
       "BTC-USD": {
         version: 1,
@@ -143,17 +176,29 @@ describe("chart workspace client parser and persistence API", () => {
     expect(
       parseChartWorkspaceState(createDefaultChartWorkspaceState(state.selection)),
     ).toMatchObject({
-      schemaVersion: 1,
+      schemaVersion: 2,
       layout: "single",
+      activeCellId: "cell-1",
       panel: null,
       indicators: [],
       drawingTools: { magnet: "off", stay: false },
     });
+    const gridDefault = parseChartWorkspaceState(
+      createDefaultChartWorkspaceState(state.selection, "grid"),
+    );
+    expect(gridDefault).toMatchObject({ schemaVersion: 2, layout: "grid" });
+    expect(gridDefault?.cells).toHaveLength(4);
+    expect(state.cells).toHaveLength(4);
 
     const corrupted: unknown[] = [
       null,
-      { ...state, schemaVersion: 2 },
-      { ...state, layout: "grid" },
+      { ...state, schemaVersion: 1 },
+      { ...state, schemaVersion: 3 },
+      { ...state, layout: "2x2" },
+      { ...state, activeCellId: "cell-2" },
+      { ...state, cells: state.cells.slice(0, 3) },
+      { ...state, selection: { ...state.selection, symbol: "ETH-USD" } },
+      { ...state, indicators: [] },
       { ...state, panel: "alerts" },
       { ...state, selection: { ...state.selection, symbol: "bad symbol" } },
       { ...state, selection: { ...state.selection, timeframe: "2m" } },
@@ -204,7 +249,7 @@ describe("chart workspace client parser and persistence API", () => {
     const updatedAt = "2026-12-25T10:00:00.000Z";
     expect(
       parseChartWorkspaceResponse({
-        schemaVersion: 1,
+        schemaVersion: 2,
         status: "ok",
         state,
         updatedAt,
@@ -214,7 +259,7 @@ describe("chart workspace client parser and persistence API", () => {
     ).toMatchObject({ status: "ok", state, updatedAt });
     expect(
       parseChartWorkspaceResponse({
-        schemaVersion: 1,
+        schemaVersion: 2,
         status: "empty",
         state: null,
         updatedAt: null,
@@ -224,7 +269,7 @@ describe("chart workspace client parser and persistence API", () => {
     ).toMatchObject({ status: "empty", state: null });
     expect(
       parseChartWorkspaceResponse({
-        schemaVersion: 1,
+        schemaVersion: 2,
         status: "invalid",
         state: null,
         updatedAt,
@@ -239,7 +284,7 @@ describe("chart workspace client parser and persistence API", () => {
 
     expect(
       parseChartWorkspaceResponse({
-        schemaVersion: 1,
+        schemaVersion: 2,
         status: "ok",
         state: null,
         updatedAt,
@@ -249,7 +294,7 @@ describe("chart workspace client parser and persistence API", () => {
     ).toBeNull();
     expect(
       parseChartWorkspaceResponse({
-        schemaVersion: 2,
+        schemaVersion: 1,
         status: "empty",
         state: null,
         updatedAt: null,
@@ -298,7 +343,7 @@ describe("chart workspace client parser and persistence API", () => {
       if (url === CHART_WORKSPACE_API_PATH && init?.method === "GET") {
         return new Response(
           JSON.stringify({
-            schemaVersion: 1,
+            schemaVersion: 2,
             status: "ok",
             state,
             updatedAt: "2026-12-25T10:00:00.000Z",
@@ -313,7 +358,7 @@ describe("chart workspace client parser and persistence API", () => {
         expect(init.body).toBe(JSON.stringify(state));
         return new Response(
           JSON.stringify({
-            schemaVersion: 1,
+            schemaVersion: 2,
             status: "saved",
             state,
             updatedAt: "2026-12-25T10:00:05.000Z",
@@ -340,6 +385,154 @@ describe("chart workspace client parser and persistence API", () => {
       vi.fn(async () => new Response("{not json", { status: 200 })),
     );
     await expect(loadChartWorkspace()).rejects.toMatchObject({
+      code: "invalid_response",
+    });
+  });
+
+  it("builds, synchronizes and safely applies four-cell grid layouts with fallbacks", () => {
+    const state = validState();
+    const grid = syncChartWorkspaceMirrors({ ...state, layout: "grid" });
+    expect(grid.layout).toBe("grid");
+    const parsedGrid = parseChartWorkspaceState(grid);
+    expect(parsedGrid).toMatchObject({ schemaVersion: 2, layout: "grid" });
+    expect(parsedGrid?.cells).toHaveLength(4);
+    const document = createSavedLayoutDocument(grid, "Majors grid", "layout-majors");
+    expect(document).toMatchObject({
+      schemaVersion: 1,
+      id: "layout-majors",
+      name: "Majors grid",
+      layout: "grid",
+      activeCellId: "cell-1",
+    });
+    expect(document.cells).toHaveLength(4);
+
+    const parsed = parseChartSavedLayout({
+      ...document,
+      createdAt: "2026-12-25T10:00:00.000Z",
+      updatedAt: "2026-12-25T10:00:00.000Z",
+    });
+    expect(parsed).not.toBeNull();
+    expect(
+      parseChartSavedLayout({
+        ...document,
+        cells: document.cells.slice(0, 3),
+      }),
+    ).toBeNull();
+
+    const invalidCellLayout = {
+      ...document,
+      layout: "grid" as const,
+      activeCellId: "cell-2" as const,
+      cells: document.cells.map((cell) =>
+        cell.id === "cell-2"
+          ? {
+              ...cell,
+              selection: { symbol: "AAPL", timeframe: "4h" as const, rangePreset: "1M" as const },
+              indicators: [{ id: "ind-9", type: "rsi" as const, inputs: { length: 14 }, hidden: false }],
+            }
+          : cell,
+      ),
+    };
+    const applied = applySavedLayoutToWorkspace(state, invalidCellLayout);
+    expect(applied.state.layout).toBe("grid");
+    expect(applied.state.activeCellId).toBe("cell-2");
+    expect(applied.state.cells[1]?.selection).toEqual({
+      symbol: "ETH-USD",
+      timeframe: "1h",
+      rangePreset: "1M",
+    });
+    expect(applied.state.cells[1]?.indicators).toHaveLength(1);
+    expect(applied.warnings).toHaveLength(1);
+    expect(applied.warnings[0]).toContain("cell-2");
+    expect(parseChartWorkspaceState(applied.state)).not.toBeNull();
+  });
+
+  it("loads, saves and deletes named saved layouts with strict response validation", async () => {
+    const state = validState();
+    const document = createSavedLayoutDocument(state, "Majors", "layout-majors");
+    const record = {
+      ...document,
+      createdAt: "2026-12-25T10:00:00.000Z",
+      updatedAt: "2026-12-25T10:05:00.000Z",
+    };
+    const fetchMock = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        if (url === CHART_SAVED_LAYOUT_API_PATH && init?.method === "GET") {
+          return new Response(
+            JSON.stringify({
+              schemaVersion: 1,
+              layouts: [record],
+              invalidCount: 1,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (
+          url === `${CHART_SAVED_LAYOUT_API_PATH}/${document.id}` &&
+          init?.method === "PUT"
+        ) {
+          expect(init.headers).toMatchObject({ "x-csrf-token": "csrf-token" });
+          expect(init.body).toBe(JSON.stringify(document));
+          return new Response(
+            JSON.stringify({ schemaVersion: 1, status: "saved", layout: record }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (
+          url === `${CHART_SAVED_LAYOUT_API_PATH}/${document.id}` &&
+          init?.method === "DELETE"
+        ) {
+          expect(init.headers).toMatchObject({ "x-csrf-token": "csrf-token" });
+          return new Response(
+            JSON.stringify({
+              schemaVersion: 1,
+              status: "deleted",
+              id: document.id,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ error: { code: "not_found" } }), {
+          status: 404,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(loadChartLayouts()).resolves.toMatchObject({
+      layouts: [record],
+      invalidCount: 1,
+    });
+    await expect(saveChartLayout(document, "csrf-token")).resolves.toEqual(record);
+    await expect(
+      deleteChartLayout(document.id, "csrf-token"),
+    ).resolves.toBeUndefined();
+    expect(
+      parseChartSavedLayoutListResponse({
+        schemaVersion: 1,
+        layouts: [{ ...record, extra: true }],
+        invalidCount: 0,
+      }),
+    ).toBeNull();
+    expect(
+      parseChartSavedLayoutListResponse({
+        schemaVersion: 1,
+        layouts: [record],
+        invalidCount: -1,
+      }),
+    ).toBeNull();
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("{not json", { status: 200 })),
+    );
+    await expect(loadChartLayouts()).rejects.toMatchObject({
       code: "invalid_response",
     });
   });
