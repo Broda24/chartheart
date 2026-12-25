@@ -48,19 +48,25 @@ test("first-run setup redirects protected routes, rejects bad tokens and closes 
   await expect(page).toHaveURL(/\/login$/);
 
   const closedStatus = await page.evaluate(
-    async ({ token }: { token: string }) => {
+    async ({
+      token,
+      password,
+    }: {
+      token: string;
+      password: string;
+    }) => {
       const response = await fetch("/api/auth/setup", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           setupToken: token,
           email: "second-operator@chartheart.test",
-          password: SECOND_SETUP_PASSWORD,
+          password,
         }),
       });
       return response.status;
     },
-    { token: setupToken ?? "" },
+    { token: setupToken ?? "", password: SECOND_SETUP_PASSWORD },
   );
   expect(closedStatus).toBe(409);
 
@@ -164,13 +170,27 @@ test("failed logins are throttled with backoff", async ({ page }) => {
 
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     await page.getByLabel("Password").fill(`${WRONG_PASSWORD}-${attempt}`);
+    const responsePromise = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/api/auth/login") &&
+        response.request().method() === "POST",
+    );
     await page.getByRole("button", { name: "Sign in" }).click();
+    const response = await responsePromise;
+    expect(response.status()).toBe(401);
     await expect(page.getByRole("alert")).toContainText("Invalid email or password");
     await expect(page.getByRole("button", { name: "Sign in" })).toBeEnabled();
   }
 
   await page.getByLabel("Password").fill(ADMIN_PASSWORD);
+  const throttledResponsePromise = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/auth/login") &&
+      response.request().method() === "POST",
+  );
   await page.getByRole("button", { name: "Sign in" }).click();
+  const throttledResponse = await throttledResponsePromise;
+  expect(throttledResponse.status()).toBe(429);
   await expect(page.getByRole("alert")).toContainText("Too many failed login attempts");
   await expect(page).toHaveURL(/\/login$/);
 });
