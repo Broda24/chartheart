@@ -351,22 +351,6 @@ async function clickPlot(page: Page, fx: number, fy: number): Promise<void> {
   await page.mouse.click(box.x + box.width * fx, box.y + box.height * fy);
 }
 
-async function dragPlot(
-  page: Page,
-  fromX: number,
-  fromY: number,
-  toX: number,
-  toY: number,
-): Promise<void> {
-  const box = await dataCanvasBox(page);
-  await page.mouse.move(box.x + box.width * fromX, box.y + box.height * fromY);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width * toX, box.y + box.height * toY, {
-    steps: 8,
-  });
-  await page.mouse.up();
-}
-
 async function expectIndicatorValueNear(
   page: Page,
   groupSlug: string,
@@ -579,7 +563,8 @@ test("Drawing tools create, select, edit, undo/redo, hide, lock, delete and clea
     "data-tool",
     "box",
   );
-  await dragPlot(page, 0.28, 0.34, 0.48, 0.56);
+  await clickPlot(page, 0.28, 0.34);
+  await clickPlot(page, 0.48, 0.56);
   const boxRow = page.locator(
     '[data-testid^="object-row-"][data-drawing-type="box"]',
   );
