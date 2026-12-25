@@ -2,3 +2,5 @@ packages:
   - "apps/*"
   - "packages/*"
   - "services/*"
+minimumReleaseAgeExclude:
+  - "@luxalgo/vela@0.11.7"

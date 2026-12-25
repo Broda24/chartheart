@@ -770,16 +770,14 @@ test("Market snapshot tiles, Watchlist and Top Movers match validated fixtures a
     "data-symbol",
     "BTC-USD",
   );
-  await expect(page.getByTestId("chart-placeholder")).toBeVisible();
-  await expect(page.getByTestId("chart-placeholder")).toContainText("BTC-USD");
-  await expect(page.getByTestId("chart-placeholder")).toContainText("Bitcoin");
-  await expect(page.getByTestId("chart-placeholder")).toContainText(
-    "Milestone M2",
-  );
-  await expect(page.getByTestId("chart-placeholder")).toContainText("Vela");
-  await expect(page.getByTestId("chart-placeholder")).toContainText(
-    "no fabricated chart data",
-  );
+  const chartWorkspace = page.getByTestId("chart-workspace");
+  await expect(chartWorkspace).toHaveAttribute("data-chart-state", "ready", {
+    timeout: 30_000,
+  });
+  await expect(chartWorkspace).toHaveAttribute("data-symbol", "BTC-USD");
+  await expect(chartWorkspace).toHaveAttribute("data-venue", "Coinbase");
+  await expect(chartWorkspace).toHaveAttribute("data-timeframe", "1h");
+  await expect(page.getByTestId("chart-legend-symbol")).toHaveText("BTC-USD");
   await page.getByTestId("charts-back-market-pulse").click();
   await expect(page).toHaveURL(/\/$/);
   await waitForSectionsReady(page);

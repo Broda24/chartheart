@@ -642,23 +642,33 @@ describe("Top Movers view", () => {
 });
 
 describe("Chart route shell", () => {
-  it("renders explicit M2 placeholder context for the requested symbol", () => {
+  it("renders the lazy Vela workspace loading boundary and explicit unsupported-symbol states", () => {
     const html = renderToStaticMarkup(<ChartsPage symbol="BTC-USD" />);
     expect(html).toContain('data-testid="charts-page"');
     expect(html).toContain('data-symbol="BTC-USD"');
-    expect(html).toContain('data-testid="chart-placeholder"');
-    expect(html).toContain("BTC-USD");
-    expect(html).toContain("Bitcoin");
-    expect(html).toContain("Milestone M2");
-    expect(html).toContain("no fabricated chart data");
+    expect(html).toContain('data-testid="chart-workspace-loading"');
+    expect(html).toContain("Loading Vela chart workspace");
+    expect(html).toContain("lazy Vela chart bundle");
+    expect(html).toContain("Coinbase market data bridge");
+    expect(html).toContain("Back to Market Pulse");
     expect(html).toContain('href="/"');
-    expect(html).not.toContain("fake");
+    expect(html).not.toContain("Milestone M2");
 
     const missing = renderToStaticMarkup(<ChartsPage symbol={null} />);
-    expect(missing).toContain("No symbol selected");
+    expect(missing).toContain('data-symbol="BTC-USD"');
+    expect(missing).toContain("validated market data bridge");
 
     const unknown = renderToStaticMarkup(<ChartsPage symbol="DOGE-USD" />);
-    expect(unknown).toContain("DOGE-USD is not in the supported market catalog yet");
+    expect(unknown).toContain('data-testid="chart-workspace-empty"');
+    expect(unknown).toContain(
+      "DOGE-USD is not in the supported Coinbase chart catalog",
+    );
+    expect(unknown).toContain("Coinbase chart catalog");
+
+    const equity = renderToStaticMarkup(<ChartsPage symbol="SPY" />);
+    expect(equity).toContain('data-testid="chart-workspace-empty"');
+    expect(equity).toContain("SPY requires Alpaca market data");
+    expect(equity).toContain("Alpaca market data provider");
   });
 
   it("routes /charts?symbol= through the workspace shell with active Charts navigation", () => {
@@ -673,8 +683,10 @@ describe("Chart route shell", () => {
         path="/charts?symbol=BTC-USD"
       />,
     );
-    expect(html).toContain('data-testid="chart-placeholder"');
+    expect(html).toContain('data-testid="charts-page"');
+    expect(html).toContain('data-testid="chart-workspace-loading"');
     expect(html).toContain('data-symbol="BTC-USD"');
+    expect(html).toContain('data-chart-theme="dark"');
     expect(html).toContain('href="/charts"');
     expect(html).toContain('aria-current="page"');
     expect(html).not.toContain("Loading Coinbase BTC-USD quote");

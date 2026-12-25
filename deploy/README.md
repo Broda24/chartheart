@@ -269,6 +269,7 @@ other mutations.
 | `POST` | `/api/market/watchlist` | Add a catalog symbol `{ "symbol": "BTC-USD" }`; audited as `watchlist.symbol.added` |
 | `DELETE` | `/api/market/watchlist/:symbol` | Remove a persisted symbol; audited as `watchlist.symbol.removed` |
 | `GET` | `/api/market/movers` | Crypto majors top-3 (Coinbase candles) and US large caps top-3 (Alpaca BYOK), with explicit gaps/partial coverage for missing inputs |
+| `GET` | `/api/market/chart/bars?symbol=BTC-USD&timeframe=1h` | Validated canonical Coinbase chart bars with source, venue, symbol, timeframe, delay tier, freshness, as-of/fetched timestamps and snapshot identity; explicit 502/503 provider errors and stale-labelled cached bars |
 | `GET` | `/api/macro/regime` | Deterministic Macro-Regime-Score snapshot with inputs, weights, scores, sources, timestamps, readings, releases and gaps |
 | `GET` | `/api/news/calendar` | Official Federal Reserve RSS news and validated Treasury/Fed H.10/BLS/BEA macro-release calendar with official allowlisted links, timestamps, release details and explicit BLS/BEA key-missing placeholders/gaps |
 
@@ -280,8 +281,14 @@ Alpaca BYOK credentials inside the server, US 10Y comes from the official
 Treasury Daily Treasury Par Yield Curve CSV, and the DXY proxy comes from the
 Federal Reserve H.10 broad dollar index CSV. Missing keys/sources render
 explicit gaps with no fabricated values; provider failures label cached values
-stale, never live. The SPA exposes `/charts?symbol=...` as an explicit M2 Vela
-chart placeholder reached from watchlist/mover symbol links.
+stale, never live. The SPA exposes `/charts?symbol=...` as the lazy-loaded
+Vela™ chart workspace (default `BTC-USD`, 1h Coinbase bars via
+`GET /api/market/chart/bars`) with accessible symbol/timeframe/venue legend,
+dark/light host tokens, visible Vela attribution plus shipped
+NOTICE/LICENSE files (`/third-party-notices.txt`, `/vela-LICENSE.txt`,
+`/vela-NOTICE.txt`, `licenses/vela/` in the image) and explicit loading/error/
+empty states. Deeper history, live streaming and symbol search arrive in the
+next M2 ticket; Alpaca-backed symbols show an explicit gap for now.
 
 The complete Market Pulse home also renders the official news/release calendar
 from `GET /api/news/calendar` (Admin session required, `Cache-Control:

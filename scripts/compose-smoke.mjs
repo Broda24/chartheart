@@ -1287,6 +1287,21 @@ async function main(providerFixture) {
     }
     return parseJson(response.body, `market ${path}`);
   };
+  const chartGet = async (path) => {
+    const response = await fetchText(`${baseUrl}${path}`, {
+      headers: { cookie: activeCookie },
+    });
+    if (response.status !== 200) {
+      fail(`market endpoint ${path} failed with status ${response.status}`);
+    }
+    return parseJson(response.body, `market ${path}`);
+  };
+  const chartUnauth = await fetchText(
+    `${baseUrl}/api/market/chart/bars?symbol=BTC-USD&timeframe=1h`,
+  );
+  if (chartUnauth.status !== 401) {
+    fail("chart history endpoint was accessible without a session");
+  }
   const marketSnapshot = await marketGet("/api/market/snapshot");
   if (!Array.isArray(marketSnapshot.tiles) || marketSnapshot.tiles.length !== 6) {
     fail("market snapshot did not return all six validated tiles");
@@ -1340,6 +1355,32 @@ async function main(providerFixture) {
     topMovers.usLargeCaps.items?.length !== 0
   ) {
     fail("top movers did not match validated crypto fixture and explicit US gap state");
+  }
+  const chartHistory = await chartGet(
+    "/api/market/chart/bars?symbol=BTC-USD&timeframe=1h",
+  );
+  if (
+    chartHistory.status !== "ready" ||
+    chartHistory.symbol !== "BTC-USD" ||
+    chartHistory.timeframe !== "1h" ||
+    chartHistory.source !== "coinbase" ||
+    chartHistory.venue !== "Coinbase" ||
+    chartHistory.delayTier !== "real-time" ||
+    chartHistory.freshness !== "live" ||
+    !Array.isArray(chartHistory.bars) ||
+    chartHistory.bars.length !== 25 ||
+    chartHistory.bars.at(-1)?.close !== "96123.45" ||
+    typeof chartHistory.snapshotId !== "string"
+  ) {
+    fail("chart history endpoint did not match the validated Coinbase fixture");
+  }
+  const noticesResponse = await fetchText(`${baseUrl}/third-party-notices.txt`);
+  if (
+    noticesResponse.status !== 200 ||
+    !noticesResponse.body.includes("LuxAlgo") ||
+    !noticesResponse.body.includes("ATTRIBUTION REQUIREMENT")
+  ) {
+    fail("Vela third-party attribution notice was not served");
   }
   const emptyWatchlist = await marketGet("/api/market/watchlist");
   if (!Array.isArray(emptyWatchlist.items) || emptyWatchlist.items.length !== 0) {

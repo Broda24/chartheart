@@ -6,6 +6,42 @@ run in `pnpm verify` and the CI workflow on every pull request and push to
 adds image publication, signing, SBOM and clean-install verification before a
 GitHub Release is created.
 
+## M2 Chart Workspace (v0.3.0) — ticket 34 foundation
+
+Ticket 34 lands the lazy-loaded Vela single-chart workspace foundation; the
+remaining M2 items (deep Coinbase pagination, live streaming, symbol search,
+indicators/drawings/layout panels, 2×2 grid, Pine add-on) are still open for
+the M2 exit.
+
+- [x] **Lazy route + budgets**: the Charts route dynamically imports
+  `ChartsWorkspace` (Vela core + adapter); `e2e/charts.spec.ts` verifies the
+  `ChartsWorkspace-*.js` chunk is not requested on Market Pulse and is loaded
+  after navigating to Charts. `pnpm bundle-budget` enforces shell + Market
+  Pulse ≤300,000 B gzip and lazy Chart route ≤650,000 B gzip and rejects any
+  Chart chunk referenced by `index.html`. Measured local M2 build:
+  **97,340 B** shell (`apps/web/dist/assets/index-*.js`) and **509,792 B**
+  Chart route (`ChartsWorkspace-*.js`, Vela 0.11.7 + adapter).
+- [x] **Validated provider bridge**: `GET /api/market/chart/bars?symbol=...&timeframe=1h`
+  (Admin session, no-store) reuses the Coinbase candle parser/validator,
+  freshness and snapshot identity and returns canonical bars with source,
+  venue, symbol, timeframe, delay tier, freshness and explicit provider
+  errors. Cached bars after provider failure are labelled stale, never live.
+  `/__fixture/chart` in `scripts/coinbase-fixture-server.mjs` provides the
+  deterministic 25-bar fixture; production uses official Coinbase only.
+- [x] **Vela workspace + states**: the single-chart Vela workspace renders
+  BTC-USD 1h candles (default `/charts` symbol; Watchlist and Top Movers links
+  pass `?symbol=`), accessible DOM legend/status (symbol, timeframe, venue,
+  source, freshness, delay, price, OHLC, bar count, timestamp), and
+  loading/provider-error/empty/unsupported-symbol states that preserve the
+  workspace panel and name the missing dependency.
+- [x] **Theme, attribution and license**: `ws.setTheme` follows host
+  dark/light tokens (`#131722` / `#ffffff`, accent `#2962ff`, up/down tokens),
+  the Vela attribution mark stays visible plus host “Vela™”/Apache-2.0/notices
+  links, and `THIRD-PARTY-NOTICES.md`, `licenses/vela/{LICENSE,NOTICE}`,
+  `/third-party-notices.txt`, `/vela-LICENSE.txt` and `/vela-NOTICE.txt` ship
+  in the image and web dist (`pnpm license-boundary` enforces).
+- [ ] Remaining M2 exit items continue in subsequent tickets.
+
 ## M1 Market Pulse (v0.2.0) exit gates
 
 **M1 exit summary (2026-12-25): all five categories are complete and v0.2.0 is
