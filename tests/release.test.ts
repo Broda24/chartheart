@@ -957,7 +957,9 @@ describe("M0 gate scripts and documentation", () => {
       "Performance",
       "Security",
       "Operations",
-      "orchestrator",
+      "51866286273",
+      "sha256:55854c8f38e71880d0010eefd56460adfc2499e07fa132c212258432f59f6790",
+      "sha256:8e45e551d3406be21ba1cb87df9c5a062adad5287eb17aaf185252d179a2a8b2",
       "chartheart-pinets",
       "release-sbom-pinets",
       "charts-pinets.spec.ts",
@@ -965,6 +967,7 @@ describe("M0 gate scripts and documentation", () => {
       expect(m2Notes.toLowerCase()).toContain(expected.toLowerCase());
     }
     expect(m2Notes).not.toMatch(/published at .*releases\/tag\/v0\.3\.0/);
+    expect(m2Notes).not.toContain("finalized and recorded by the orchestrator");
 
     const gates = readFileSync(
       join(repoRoot, "docs", "operations", "release-gates.md"),
