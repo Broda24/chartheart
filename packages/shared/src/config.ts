@@ -10,6 +10,12 @@ import {
   type LoginThrottleConfig,
 } from "./auth.js";
 import { LOG_LEVELS, type LogLevel } from "./constants.js";
+import {
+  DEFAULT_COINBASE_BASE_URL,
+  DEFAULT_COINBASE_POLL_INTERVAL_MS,
+  DEFAULT_COINBASE_STALE_AFTER_MS,
+  DEFAULT_COINBASE_TIMEOUT_MS,
+} from "./market.js";
 
 export const databaseUrlSchema = z
   .string()
@@ -62,6 +68,10 @@ const optionalBoolean = z.preprocess((value) => {
 
 const portSchema = z.coerce.number().int().min(1).max(65535);
 const intervalSchema = z.coerce.number().int().min(10).max(600_000);
+const marketDurationSchema = z.preprocess(
+  emptyToUndefined,
+  z.coerce.number().int().min(100).max(3_600_000).optional(),
+);
 const logLevelSchema = z.enum(LOG_LEVELS);
 
 const serverEnvSchema = z.object({
@@ -79,7 +89,18 @@ const serverEnvSchema = z.object({
   CHARTHEART_SESSION_ABSOLUTE_TIMEOUT_SECONDS: optionalSeconds,
   CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS: optionalSeconds,
   CHARTHEART_LOGIN_BACKOFF_MAX_SECONDS: optionalSeconds,
+  CHARTHEART_COINBASE_BASE_URL: optionalTrimmedString,
+  CHARTHEART_COINBASE_TIMEOUT_MS: marketDurationSchema,
+  CHARTHEART_COINBASE_POLL_INTERVAL_MS: marketDurationSchema,
+  CHARTHEART_COINBASE_STALE_AFTER_MS: marketDurationSchema,
 });
+
+export interface CoinbaseQuoteConfig {
+  readonly baseUrl: string;
+  readonly timeoutMs: number;
+  readonly pollIntervalMs: number;
+  readonly staleAfterMs: number;
+}
 
 export interface AuthRuntimeConfig {
   readonly setupToken?: string;
@@ -98,6 +119,7 @@ export interface ServerConfig {
   readonly webDistDir?: string;
   readonly vaultKeyFile?: string;
   readonly auth: AuthRuntimeConfig;
+  readonly coinbase: CoinbaseQuoteConfig;
 }
 
 export interface WorkerConfig {
@@ -210,6 +232,47 @@ function parseAuthConfig(
   return auth;
 }
 
+function normalizeCoinbaseBaseUrl(raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    throw new Error("CHARTHEART_COINBASE_BASE_URL must be a valid http:// or https:// URL");
+  }
+  if (
+    (url.protocol !== "http:" && url.protocol !== "https:") ||
+    url.username !== "" ||
+    url.password !== "" ||
+    url.hostname.length === 0 ||
+    url.search !== "" ||
+    url.hash !== ""
+  ) {
+    throw new Error(
+      "CHARTHEART_COINBASE_BASE_URL must be a valid http:// or https:// URL without credentials, query or fragment",
+    );
+  }
+  const pathname = url.pathname.replace(/\/+$/, "");
+  return `${url.origin}${pathname}`;
+}
+
+function parseCoinbaseConfig(parsed: z.infer<typeof serverEnvSchema>): CoinbaseQuoteConfig {
+  const baseUrl = normalizeCoinbaseBaseUrl(
+    parsed.CHARTHEART_COINBASE_BASE_URL ?? DEFAULT_COINBASE_BASE_URL,
+  );
+  const timeoutMs = parsed.CHARTHEART_COINBASE_TIMEOUT_MS ?? DEFAULT_COINBASE_TIMEOUT_MS;
+  const pollIntervalMs =
+    parsed.CHARTHEART_COINBASE_POLL_INTERVAL_MS ?? DEFAULT_COINBASE_POLL_INTERVAL_MS;
+  const staleAfterMs =
+    parsed.CHARTHEART_COINBASE_STALE_AFTER_MS ?? DEFAULT_COINBASE_STALE_AFTER_MS;
+  if (pollIntervalMs >= staleAfterMs) {
+    throw new Error("Coinbase poll interval must be shorter than the stale threshold");
+  }
+  if (timeoutMs > staleAfterMs) {
+    throw new Error("Coinbase request timeout must not exceed the stale threshold");
+  }
+  return { baseUrl, timeoutMs, pollIntervalMs, staleAfterMs };
+}
+
 export function parseServerConfig(
   env: EnvRecord,
   options: ParseServerConfigOptions = {},
@@ -223,12 +286,14 @@ export function parseServerConfig(
     webDistDir?: string;
     vaultKeyFile?: string;
     auth: AuthRuntimeConfig;
+    coinbase: CoinbaseQuoteConfig;
   } = {
     databaseUrl: parsed.DATABASE_URL,
     port: parsed.CHARTHEART_PORT,
     host: parsed.CHARTHEART_HOST,
     logLevel: parsed.LOG_LEVEL,
     auth: parseAuthConfig(parsed, options),
+    coinbase: parseCoinbaseConfig(parsed),
   };
   if (parsed.CHARTHEART_WEB_DIST !== undefined) {
     config.webDistDir = parsed.CHARTHEART_WEB_DIST;

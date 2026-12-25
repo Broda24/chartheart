@@ -497,6 +497,160 @@ a {
   box-shadow: none;
 }
 
+.home-stack {
+  width: 100%;
+  max-width: 900px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.market-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.market-head h1 {
+  margin: 5px 0 6px;
+  font-size: 20px;
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-strong);
+}
+
+.market-head p {
+  margin: 0;
+  font-size: 12px;
+  max-width: 78ch;
+}
+
+.market-pulse-card {
+  box-shadow: none;
+}
+
+.market-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.market-pulse-body {
+  padding: 16px 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.market-price-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.market-price {
+  font-size: 34px;
+  line-height: 1.05;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.market-pulse-stale .market-price {
+  color: var(--warn);
+}
+
+.market-symbol {
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.market-meta {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.market-meta > div {
+  padding: 9px 11px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-sm);
+  background: var(--bg-2);
+}
+
+.market-meta dt {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 3px;
+}
+
+.market-meta dd {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-strong);
+  overflow-wrap: anywhere;
+}
+
+.market-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.market-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.market-state {
+  padding: 12px 13px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--bg-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.market-state p {
+  margin: 0;
+  font-size: 12px;
+}
+
+.market-state-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+
+.alert-warn {
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-color: rgba(245, 166, 35, 0.32);
+}
+
+.session-card {
+  box-shadow: none;
+}
+
+@media (max-width: 600px) {
+  .market-price {
+    font-size: 28px;
+  }
+}
+
 .card-head {
   display: flex;
   align-items: center;

@@ -251,7 +251,17 @@ describe("provider settings API and vault boundaries", () => {
       credentialFields: [],
       stored: { fields: [], keyVersions: [], updatedAt: null },
     });
-    expect(byId.coinbase?.gaps.join(" ")).toContain("Ticket 27");
+    expect(byId.coinbase?.capabilities).toEqual([
+      expect.objectContaining({
+        id: "crypto_spot_market_data",
+        state: "available",
+      }),
+      expect.objectContaining({
+        id: "crypto_candle_history",
+        state: "gap",
+      }),
+    ]);
+    expect(byId.coinbase?.gaps.join(" ")).toContain("M2");
     expect(byId.ollama).toMatchObject({ authMode: "public", state: "available" });
     expect(byId.deepseek).toMatchObject({
       state: "missing_credentials",

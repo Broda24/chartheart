@@ -19,6 +19,10 @@
     "@chartheart/db": "workspace:*",
     "@chartheart/shared": "workspace:*",
     "@fastify/static": "^11.0.0",
-    "fastify": "^5.12.10"
+    "fastify": "^5.12.10",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
   }
 }

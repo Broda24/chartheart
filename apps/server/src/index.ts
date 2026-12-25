@@ -15,10 +15,24 @@ import {
   type Logger,
 } from "@chartheart/shared";
 import { registerAuth } from "./auth.js";
+import type { MarketQuoteFeed } from "./market/feed.js";
+import { registerMarketRoutes } from "./market/routes.js";
 import type { ProviderTransport } from "./providers.js";
 import { ProviderSettingsService, registerSettingsRoutes } from "./settings.js";
 
 export const SERVER_SERVICE_ID = "app" as const;
+
+export { CoinbaseQuoteError, createCoinbaseQuoteAdapter } from "./market/coinbase.js";
+export type {
+  CoinbaseQuoteAdapter,
+  CoinbaseQuoteAdapterOptions,
+  CoinbaseQuoteData,
+  CoinbaseQuoteErrorOptions,
+  CoinbaseQuoteFetchOptions,
+} from "./market/coinbase.js";
+export { MarketQuoteFeed } from "./market/feed.js";
+export type { MarketQuoteFeedOptions } from "./market/feed.js";
+export { MARKET_STREAM_PATH } from "./market/routes.js";
 
 export type DatabaseHealthCheck = () => Promise<boolean>;
 
@@ -34,6 +48,8 @@ export interface BuildServerOptions {
   readonly vaultKeyFile?: string;
   readonly readKeyFile?: (path: string) => string;
   readonly providerTransport?: ProviderTransport;
+  readonly marketFeed?: MarketQuoteFeed;
+  readonly marketHeartbeatIntervalMs?: number;
 }
 
 function errorCodeOf(error: unknown): string {
@@ -97,6 +113,19 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
       : { transport: options.providerTransport }),
   });
   registerSettingsRoutes(app, settingsService);
+
+  if (options.marketFeed !== undefined) {
+    registerMarketRoutes(app, {
+      feed: options.marketFeed,
+      authStore: options.authStore,
+      authConfig: options.authConfig,
+      clock,
+      logger,
+      ...(options.marketHeartbeatIntervalMs === undefined
+        ? {}
+        : { heartbeatIntervalMs: options.marketHeartbeatIntervalMs }),
+    });
+  }
 
   if (webDistDir !== undefined) {
     app.register(fastifyStatic, {

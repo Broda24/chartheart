@@ -1,3 +1,8 @@
+import {
+  parseMarketQuoteSnapshot,
+  type MarketQuoteSnapshot,
+} from "./market";
+
 export interface AdminIdentity {
   readonly email: string;
 }
@@ -593,6 +598,19 @@ export async function testProviderConnection(
     provider: parsed.provider,
     result: { outcome, reason, message, testedAt },
   };
+}
+
+export async function fetchMarketQuote(): Promise<MarketQuoteSnapshot> {
+  const body = await requestJson("/api/market/quote", { method: "GET" });
+  const snapshot = parseMarketQuoteSnapshot(body);
+  if (snapshot === null) {
+    throw new ApiError(
+      0,
+      "invalid_response",
+      "The Chartheart API returned an unexpected market quote snapshot.",
+    );
+  }
+  return snapshot;
 }
 
 export async function logoutAllSessions(
