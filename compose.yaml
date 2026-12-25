@@ -1,0 +1,129 @@
+name: chartheart
+
+x-core-build: &core-build
+  context: .
+  dockerfile: deploy/Dockerfile
+  args:
+    NODE_VERSION: "26"
+    PNPM_VERSION: "12.30.1"
+
+x-core-image: &core-image "chartheart-core:local"
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-chartheart}
+      POSTGRES_USER: ${POSTGRES_USER:-chartheart}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-chartheart-dev-password}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - core
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    mem_limit: 768m
+    memswap_limit: 768m
+    stop_grace_period: 15s
+
+  app:
+    image: *core-image
+    build: *core-build
+    restart: unless-stopped
+    command: ["node", "apps/server/dist/main.js"]
+    environment:
+      NODE_ENV: production
+      CHARTHEART_HOST: 0.0.0.0
+      CHARTHEART_PORT: "3000"
+      CHARTHEART_WEB_DIST: /app/apps/web/dist
+      DATABASE_URL: postgres://${POSTGRES_USER:-chartheart}:${POSTGRES_PASSWORD:-chartheart-dev-password}@postgres:5432/${POSTGRES_DB:-chartheart}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      CHARTHEART_PUBLIC_ORIGIN: ${CHARTHEART_PUBLIC_ORIGIN:-}
+      CHARTHEART_TRUST_PROXY: ${CHARTHEART_TRUST_PROXY:-false}
+      CHARTHEART_SETUP_TOKEN: ${CHARTHEART_SETUP_TOKEN:-}
+      CHARTHEART_SETUP_TOKEN_FILE: ${CHARTHEART_SETUP_TOKEN_FILE:-}
+      CHARTHEART_VAULT_KEY_FILE: /run/secrets/chartheart_vault_keyring
+      CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS: ${CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS:-43200}
+      CHARTHEART_SESSION_ABSOLUTE_TIMEOUT_SECONDS: ${CHARTHEART_SESSION_ABSOLUTE_TIMEOUT_SECONDS:-604800}
+      CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS: ${CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS:-2}
+      CHARTHEART_LOGIN_BACKOFF_MAX_SECONDS: ${CHARTHEART_LOGIN_BACKOFF_MAX_SECONDS:-300}
+      CHARTHEART_SETUP_RATE_LIMIT_MAX: ${CHARTHEART_SETUP_RATE_LIMIT_MAX:-5}
+      CHARTHEART_SETUP_RATE_LIMIT_WINDOW_SECONDS: ${CHARTHEART_SETUP_RATE_LIMIT_WINDOW_SECONDS:-600}
+      CHARTHEART_LOGIN_RATE_LIMIT_MAX: ${CHARTHEART_LOGIN_RATE_LIMIT_MAX:-30}
+      CHARTHEART_LOGIN_RATE_LIMIT_WINDOW_SECONDS: ${CHARTHEART_LOGIN_RATE_LIMIT_WINDOW_SECONDS:-300}
+      CHARTHEART_COINBASE_BASE_URL: ${CHARTHEART_COINBASE_BASE_URL:-https://api.coinbase.com}
+      CHARTHEART_COINBASE_TIMEOUT_MS: ${CHARTHEART_COINBASE_TIMEOUT_MS:-5000}
+      CHARTHEART_COINBASE_POLL_INTERVAL_MS: ${CHARTHEART_COINBASE_POLL_INTERVAL_MS:-5000}
+      CHARTHEART_COINBASE_STALE_AFTER_MS: ${CHARTHEART_COINBASE_STALE_AFTER_MS:-30000}
+    secrets:
+      - chartheart_vault_keyring
+    ports:
+      - "${CHARTHEART_PORT:-3000}:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - core
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/health').then((response) => { if (!response.ok) process.exit(1); }).catch(() => process.exit(1))"
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    mem_limit: 768m
+    memswap_limit: 768m
+    stop_grace_period: 10s
+
+  worker:
+    image: *core-image
+    build: *core-build
+    restart: unless-stopped
+    command: ["node", "apps/worker/dist/main.js"]
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://${POSTGRES_USER:-chartheart}:${POSTGRES_PASSWORD:-chartheart-dev-password}@postgres:5432/${POSTGRES_DB:-chartheart}
+      WORKER_ID: ${WORKER_ID:-worker}
+      WORKER_POLL_INTERVAL_MS: ${WORKER_POLL_INTERVAL_MS:-500}
+      WORKER_HEARTBEAT_INTERVAL_MS: ${WORKER_HEARTBEAT_INTERVAL_MS:-2000}
+      WORKER_HEARTBEAT_TTL_MS: ${WORKER_HEARTBEAT_TTL_MS:-15000}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - core
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - packages/db/dist/cli.js
+        - worker-health
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    mem_limit: 512m
+    memswap_limit: 512m
+    stop_grace_period: 10s
+
+networks:
+  core:
+    driver: bridge
+
+volumes:
+  postgres_data:
+
+secrets:
+  chartheart_vault_keyring:
+    file: ${CHARTHEART_VAULT_KEYRING_FILE:-./secrets/vault_keyring.json}

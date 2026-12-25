@@ -1,6 +1,6 @@
 {
   "name": "chartheart",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "description": "Chartheart — self-hosted, AI-native market workstation monorepo",
@@ -14,17 +14,22 @@
     "lint": "eslint .",
     "test": "vitest run",
     "build": "pnpm -r build",
+    "test:e2e": "playwright test",
+    "bundle-budget": "node scripts/check-bundle-budget.mjs",
+    "license-boundary": "node scripts/check-license-boundary.mjs",
     "secret-scan": "node scripts/secret-scan.mjs",
     "verify:github": "node scripts/verify-github-hardening.mjs",
-    "verify": "pnpm typecheck && pnpm lint && pnpm test && pnpm build && pnpm secret-scan"
+    "verify": "pnpm typecheck && pnpm lint && pnpm test && pnpm build && pnpm bundle-budget && pnpm license-boundary && pnpm secret-scan"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.66.1",
     "@types/node": "^26.6.12",
     "eslint": "^10.17.0",
     "globals": "^17.15.1",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.77.0",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "yaml": "^2.9.1"
   }
 }

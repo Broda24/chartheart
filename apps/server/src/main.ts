@@ -1,11 +1,167 @@
+import process from "node:process";
+import {
+  createDatabasePool,
+  createPostgresAuditStore,
+  createPostgresAuthStore,
+  createPostgresSecretVaultStore,
+  runMigrations,
+  waitForDatabase,
+} from "@chartheart/db";
+import { createLogger, parseServerConfig } from "@chartheart/shared";
+import type { Logger } from "@chartheart/shared";
+import { logAuthConfigState } from "./auth.js";
 import { buildServer } from "./index.js";
+import { createCoinbaseQuoteAdapter } from "./market/coinbase.js";
+import { MarketQuoteFeed } from "./market/feed.js";
 
-const port = Number.parseInt(process.env.CHARTHEART_PORT ?? "3000", 10);
-const app = buildServer();
-
-try {
-  await app.listen({ host: "0.0.0.0", port });
-} catch (error) {
-  app.log.error(error);
-  process.exitCode = 1;
+function formatConfigError(error: unknown): string {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "issues" in error &&
+    Array.isArray((error as { issues?: unknown }).issues)
+  ) {
+    const issues = (error as { issues: Array<{ path?: Array<string | number>; message?: string }> }).issues;
+    return issues
+      .map((issue) => `${issue.path?.join(".") ?? "config"}: ${issue.message ?? "invalid"}`)
+      .join("; ");
+  }
+  return error instanceof Error ? error.message : String(error);
 }
+
+function errorCodeOf(error: unknown): string {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === "string") {
+      return code;
+    }
+  }
+  return "unknown";
+}
+
+async function main(): Promise<void> {
+  let config;
+  try {
+    config = parseServerConfig(process.env);
+  } catch (error) {
+    process.stderr.write(`Invalid app configuration: ${formatConfigError(error)}\n`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const logger: Logger = createLogger({ level: config.logLevel });
+  logAuthConfigState(logger, config.auth);
+  if (config.vaultKeyFile === undefined) {
+    logger.warn(
+      { service: "app", event: "vault.key_file_unconfigured", reason: "missing_key_file" },
+      "Secret Vault is locked because CHARTHEART_VAULT_KEY_FILE is not configured; provider settings are read-only until a keyring is supplied",
+    );
+  }
+  const pool = createDatabasePool(config.databaseUrl);
+  pool.on("error", (error) => {
+    logger.error(
+      {
+        service: "app",
+        errorName: error.name,
+        errorCode: errorCodeOf(error),
+      },
+      "database pool error",
+    );
+  });
+  const clock = () => new Date();
+  const coinbaseAdapter = createCoinbaseQuoteAdapter({
+    baseUrl: config.coinbase.baseUrl,
+    timeoutMs: config.coinbase.timeoutMs,
+  });
+  const quoteFeed = new MarketQuoteFeed({
+    adapter: coinbaseAdapter,
+    clock,
+    pollIntervalMs: config.coinbase.pollIntervalMs,
+    staleAfterMs: config.coinbase.staleAfterMs,
+    logger,
+  });
+  const app = buildServer({
+    authStore: createPostgresAuthStore(pool),
+    authConfig: config.auth,
+    vaultStore: createPostgresSecretVaultStore(pool),
+    auditStore: createPostgresAuditStore(pool),
+    ...(config.vaultKeyFile === undefined
+      ? {}
+      : { vaultKeyFile: config.vaultKeyFile }),
+    databaseCheck: async () => {
+      await pool.query("SELECT 1");
+      return true;
+    },
+    logger,
+    clock,
+    marketFeed: quoteFeed,
+    ...(config.webDistDir === undefined ? {} : { webDistDir: config.webDistDir }),
+  });
+
+  let shuttingDown = false;
+
+  const shutdown = async (signal: string): Promise<void> => {
+    if (shuttingDown) {
+      return;
+    }
+    shuttingDown = true;
+    logger.info({ service: "app", signal }, "shutting down app service");
+    quoteFeed.stop();
+    const forceExit = setTimeout(() => {
+      logger.error({ service: "app" }, "graceful shutdown timed out");
+      process.exit(1);
+    }, 10_000);
+    forceExit.unref();
+    try {
+      await app.close();
+      await pool.end();
+      logger.info({ service: "app" }, "app service stopped");
+    } catch (error) {
+      logger.error(
+        { service: "app", errorName: error instanceof Error ? error.name : "Error", errorCode: errorCodeOf(error) },
+        "app shutdown failed",
+      );
+      process.exitCode = 1;
+    }
+  };
+
+  process.once("SIGTERM", () => {
+    void shutdown("SIGTERM");
+  });
+  process.once("SIGINT", () => {
+    void shutdown("SIGINT");
+  });
+
+  try {
+    await waitForDatabase(pool);
+    await runMigrations(pool);
+    await app.listen({ host: config.host, port: config.port });
+    quoteFeed.start();
+    logger.info(
+      {
+        service: "app",
+        host: config.host,
+        port: config.port,
+        marketSource: "coinbase",
+        marketPollIntervalMs: config.coinbase.pollIntervalMs,
+        marketStaleAfterMs: config.coinbase.staleAfterMs,
+      },
+      "app service listening",
+    );
+  } catch (error) {
+    quoteFeed.stop();
+    logger.error(
+      {
+        service: "app",
+        errorName: error instanceof Error ? error.name : "Error",
+        errorCode: errorCodeOf(error),
+      },
+      "app service failed to start",
+    );
+    await app.close().catch(() => undefined);
+    await pool.end().catch(() => undefined);
+    process.exitCode = 1;
+  }
+}
+
+await main();

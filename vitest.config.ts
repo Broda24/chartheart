@@ -9,6 +9,7 @@ export default defineConfig({
   resolve: {
     alias: {
       "@chartheart/shared": src("./packages/shared/src/index.ts"),
+      "@chartheart/db": src("./packages/db/src/index.ts"),
       "@chartheart/widget-catalog": src("./packages/widget-catalog/src/index.ts"),
       "@chartheart/server": src("./apps/server/src/index.ts"),
       "@chartheart/worker": src("./apps/worker/src/index.ts"),

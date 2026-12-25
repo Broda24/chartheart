@@ -1,0 +1,73 @@
+export {
+  createDatabasePool,
+  pingDatabase,
+  waitForDatabase,
+  type DatabaseClient,
+  type DatabasePool,
+  type DatabasePoolOptions,
+  type WaitForDatabaseOptions,
+} from "./pool.js";
+
+export {
+  MIGRATIONS,
+  planMigrations,
+  runMigrations,
+  type Migration,
+  type MigrationPhase,
+  type MigrationResult,
+} from "./migrations.js";
+
+export {
+  DEFAULT_MAX_ATTEMPTS,
+  DEFAULT_RETRY_DELAY_MS,
+  claimNextJob,
+  completeJob,
+  enqueueJob,
+  failJob,
+  getJob,
+  mapJobRow,
+  waitForJob,
+  type EnqueueJobInput,
+  type EnqueueJobOptions,
+  type WaitForJobOptions,
+} from "./jobs.js";
+
+export {
+  createPostgresAuthStore,
+  resetAdminPassword,
+  type AdminRecord,
+  type AuthStore,
+  type CreateAdminInput,
+  type CreateAdminResult,
+  type CreateSessionInput,
+  type LoginThrottleRecord,
+  type RecordLoginFailureInput,
+  type ResetAdminPasswordResult,
+  type SessionRecord,
+} from "./auth.js";
+
+export {
+  clearWorkerHeartbeat,
+  getWorkerHealth,
+  recordWorkerHeartbeat,
+  type WorkerHealth,
+} from "./heartbeat.js";
+
+export {
+  createPostgresAuditStore,
+  insertAuditEvent,
+} from "./audit.js";
+
+export {
+  createPostgresSecretVaultStore,
+  rotateVaultSecrets,
+  type ProviderConfigRecord,
+  type RecordProviderTestInput,
+  type RotateVaultSecretsOptions,
+  type RotateVaultSecretsResult,
+  type SaveEncryptedSecretInput,
+  type SaveProviderSecretsInput,
+  type SecretVaultStore,
+  type StoredVaultSecret,
+  type VaultSecretMetadata,
+} from "./vault.js";

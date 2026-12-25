@@ -1,0 +1,26 @@
+{
+  "name": "@chartheart/db",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Postgres pool, expand/contract migrations, job queue and worker heartbeat for Chartheart",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "cli": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@chartheart/shared": "workspace:*",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1"
+  }
+}

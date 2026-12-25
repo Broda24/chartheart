@@ -1,0 +1,530 @@
+import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parse } from "yaml";
+import { afterEach, describe, expect, it } from "vitest";
+
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const tempDirs: string[] = [];
+
+interface ComposeService {
+  readonly image?: string;
+  readonly build?: unknown;
+  readonly command?: readonly string[];
+  readonly environment?: Readonly<Record<string, string>>;
+  readonly ports?: readonly string[];
+  readonly volumes?: readonly string[];
+  readonly secrets?: readonly unknown[];
+  readonly networks?: readonly string[];
+  readonly healthcheck?: unknown;
+  readonly mem_limit?: string;
+  readonly memswap_limit?: string;
+  readonly stop_grace_period?: string;
+  readonly depends_on?: Readonly<Record<string, unknown>>;
+  readonly restart?: string;
+}
+
+interface ComposeDocument {
+  readonly name?: string;
+  readonly services: Readonly<Record<string, ComposeService>>;
+  readonly volumes?: Readonly<Record<string, unknown>>;
+  readonly networks?: Readonly<Record<string, unknown>>;
+  readonly secrets?: Readonly<Record<string, unknown>>;
+}
+
+interface WorkflowJob {
+  readonly environment?: string | Record<string, unknown>;
+  readonly permissions?: Readonly<Record<string, string>>;
+  readonly needs?: string | readonly string[];
+  readonly steps?: ReadonlyArray<{ readonly run?: string; readonly uses?: string }>;
+}
+
+interface WorkflowDocument {
+  readonly permissions?: Readonly<Record<string, string>>;
+  readonly jobs: Readonly<Record<string, WorkflowJob>>;
+}
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function runNode(script: string, args: readonly string[], cwd = repoRoot) {
+  return spawnSync(process.execPath, [join(repoRoot, "scripts", script), ...args], {
+    cwd,
+    encoding: "utf8",
+  });
+}
+
+function runStepRuns(job: WorkflowJob | undefined): string[] {
+  return (job?.steps ?? [])
+    .map((step) => step.run)
+    .filter((run): run is string => typeof run === "string");
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir !== undefined) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe("release version metadata", () => {
+  it("uses version 0.1.0 across root, workspace manifests and Dockerfile with release notes", () => {
+    const rootPackage = JSON.parse(
+      readFileSync(join(repoRoot, "package.json"), "utf8"),
+    ) as { version?: string };
+    expect(rootPackage.version).toBe("0.1.0");
+
+    for (const manifestPath of [
+      "apps/server/package.json",
+      "apps/web/package.json",
+      "apps/worker/package.json",
+      "packages/db/package.json",
+      "packages/shared/package.json",
+      "packages/widget-catalog/package.json",
+      "services/pinets-worker/package.json",
+    ]) {
+      const manifest = JSON.parse(
+        readFileSync(join(repoRoot, manifestPath), "utf8"),
+      ) as { version?: string };
+      expect(manifest.version, manifestPath).toBe("0.1.0");
+    }
+
+    const dockerfile = readFileSync(join(repoRoot, "deploy", "Dockerfile"), "utf8");
+    expect(dockerfile).toMatch(/^ARG VERSION=0\.1\.0$/m);
+    expect(existsSync(join(repoRoot, "docs", "releases", "v0.1.0.md"))).toBe(true);
+
+    const valid = runNode("release-meta.mjs", ["--tag", "v0.1.0"]);
+    expect(valid.status).toBe(0);
+    expect(valid.stdout).toContain("valid release v0.1.0");
+
+    const mismatched = runNode("release-meta.mjs", ["--tag", "v0.1.1"]);
+    expect(mismatched.status).not.toBe(0);
+    expect(mismatched.stderr).toContain("does not match root package.json version");
+  });
+
+  it("fails closed when release notes or Dockerfile version are missing", () => {
+    const root = makeTempDir("chartheart-release-meta-");
+    writeFileSync(
+      join(root, "package.json"),
+      JSON.stringify({ name: "chartheart", version: "0.2.0" }),
+      "utf8",
+    );
+    mkdirSync(join(root, "deploy"), { recursive: true });
+    writeFileSync(join(root, "deploy", "Dockerfile"), "ARG VERSION=0.2.0\n", "utf8");
+    const missingNotes = runNode("release-meta.mjs", [
+      "--tag",
+      "v0.2.0",
+      "--root",
+      root,
+    ]);
+    expect(missingNotes.status).not.toBe(0);
+    expect(missingNotes.stderr).toContain("missing release notes file");
+
+    mkdirSync(join(root, "docs", "releases"), { recursive: true });
+    writeFileSync(join(root, "docs", "releases", "v0.2.0.md"), "# Notes\n", "utf8");
+    writeFileSync(join(root, "deploy", "Dockerfile"), "ARG VERSION=0.1.0\n", "utf8");
+    const mismatchedDocker = runNode("release-meta.mjs", [
+      "--tag",
+      "v0.2.0",
+      "--root",
+      root,
+    ]);
+    expect(mismatchedDocker.status).not.toBe(0);
+    expect(mismatchedDocker.stderr).toContain("deploy/Dockerfile ARG VERSION default");
+  });
+});
+
+describe("release workflow", () => {
+  const releaseText = readFileSync(
+    join(repoRoot, ".github", "workflows", "release.yml"),
+    "utf8",
+  );
+  const release = parse(releaseText) as WorkflowDocument;
+  const ciText = readFileSync(join(repoRoot, ".github", "workflows", "ci.yml"), "utf8");
+  const ci = parse(ciText) as WorkflowDocument;
+
+  it("is triggered only by v*.*.* tag pushes and runs validation first", () => {
+    expect(releaseText).toMatch(/^on:\n {2}push:\n {4}tags:\n {6}- "v\*\.\*\.\*"\n/m);
+    expect(releaseText).not.toContain("pull_request:");
+    expect(releaseText).not.toContain("workflow_dispatch");
+    expect(releaseText).not.toContain("branches:");
+    expect(releaseText).toContain("release-meta.mjs");
+    expect(releaseText).toContain("pnpm verify");
+    expect(Object.keys(release.jobs).sort()).toEqual([
+      "github-release",
+      "publish-image",
+      "validate",
+      "verify-install",
+    ]);
+  });
+
+  it("uses least-privilege permissions, protected release environment and no third-party secrets", () => {
+    expect(release.permissions).toEqual({ contents: "read" });
+    expect(release.jobs.validate?.permissions).toBeUndefined();
+    expect(release.jobs["publish-image"]?.permissions).toEqual({
+      contents: "read",
+      packages: "write",
+      "id-token": "write",
+    });
+    expect(release.jobs["verify-install"]?.permissions).toEqual({
+      contents: "read",
+      packages: "read",
+    });
+    expect(release.jobs["github-release"]?.permissions).toEqual({
+      contents: "write",
+    });
+    for (const jobName of ["publish-image", "verify-install", "github-release"]) {
+      expect(release.jobs[jobName]?.environment).toBe("release");
+    }
+    expect(releaseText).not.toContain("pull_request_target");
+    expect(releaseText).not.toContain("self-hosted");
+    expect(releaseText).not.toContain("write-all");
+    for (const match of releaseText.matchAll(/\bsecrets\.([A-Za-z0-9_]+)/g)) {
+      expect(match[1]).toBe("GITHUB_TOKEN");
+    }
+    expect(release.jobs["github-release"]?.needs).toEqual([
+      "validate",
+      "publish-image",
+      "verify-install",
+    ]);
+  });
+
+  it("publishes immutable tags, OCI labels, SBOM, Cosign signature and verified clean install", () => {
+    const publishRuns = runStepRuns(release.jobs["publish-image"]).join("\n");
+    expect(releaseText).toContain("platforms: linux/amd64");
+    expect(releaseText).toContain("docker/build-push-action@v6");
+    expect(releaseText).toContain("docker/login-action@v3");
+    expect(releaseText).toContain("org.opencontainers.image.source");
+    expect(releaseText).toContain("org.opencontainers.image.revision");
+    expect(releaseText).toContain("org.opencontainers.image.version");
+    expect(publishRuns).toContain("imagetools inspect");
+    expect(publishRuns).toContain("refusing to overwrite");
+    expect(releaseText).toContain("anchore/sbom-action@v0");
+    expect(releaseText).toContain("format: spdx-json");
+    expect(releaseText).toContain("sigstore/cosign-installer@v3");
+    expect(releaseText).toContain("cosign sign --yes");
+    expect(releaseText).toContain("cosign verify");
+    expect(releaseText).toContain('ghcr.io/${owner}/chartheart');
+    expect(releaseText).toContain('echo "${image}:sha-${short_sha}"');
+    expect(releaseText).toContain('if [ "${PRE_RELEASE}" != "true" ]; then');
+    expect(releaseText).toContain("release create");
+    expect(releaseText).toContain("--notes-file");
+    expect(releaseText).toContain("verify-release-install.mjs");
+    expect(releaseText).toContain("compose.release.yaml");
+    expect(releaseText).toContain("--pull never");
+    expect(releaseText).not.toContain("--build");
+
+    const installCheck = readFileSync(
+      join(repoRoot, "scripts", "verify-release-install.mjs"),
+      "utf8",
+    );
+    for (const expected of [
+      "compose.release.yaml",
+      "/health",
+      "/api/auth/setup",
+      "/api/auth/login",
+      "/api/settings/providers",
+      "/api/market/quote/BTC-USD",
+      "HostConfig.Memory",
+      "worker-health",
+    ]) {
+      expect(installCheck).toContain(expected);
+    }
+
+    const dockerfile = readFileSync(join(repoRoot, "deploy", "Dockerfile"), "utf8");
+    expect(dockerfile).toContain("org.opencontainers.image.source");
+    expect(dockerfile).toContain("org.opencontainers.image.revision");
+    expect(dockerfile).toContain("org.opencontainers.image.version");
+    expect(dockerfile).toContain("org.opencontainers.image.title");
+    expect(dockerfile).toContain("org.opencontainers.image.description");
+  });
+
+  it("keeps the five required CI checks and adds bundle and license gates to build", () => {
+    expect(ci.permissions).toEqual({ contents: "read" });
+    for (const required of ["typecheck", "lint", "test", "build", "secret-scan"]) {
+      expect(ci.jobs[required]).toBeDefined();
+    }
+    const buildRuns = runStepRuns(ci.jobs.build).join("\n");
+    expect(buildRuns).toContain("pnpm build");
+    expect(buildRuns).toContain("pnpm bundle-budget");
+    expect(buildRuns).toContain("pnpm license-boundary");
+    expect(ci.jobs["compose-smoke"]).toBeDefined();
+    expect(ci.jobs.e2e).toBeDefined();
+  });
+});
+
+describe("release Compose stack", () => {
+  const baseText = readFileSync(join(repoRoot, "compose.yaml"), "utf8");
+  const releaseText = readFileSync(join(repoRoot, "compose.release.yaml"), "utf8");
+  const base = parse(baseText) as ComposeDocument;
+  const release = parse(releaseText) as ComposeDocument;
+
+  it("overrides app/worker with the published GHCR image and no build section", () => {
+    expect(release.name).toBe("chartheart");
+    expect(Object.keys(release.services).sort()).toEqual(["app", "postgres", "worker"]);
+    expect(releaseText).not.toMatch(/^\s*build:\s*/m);
+    const expectedImage = "${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.1.0}";
+    expect(release.services.app?.image).toBe(expectedImage);
+    expect(release.services.worker?.image).toBe(expectedImage);
+    expect(release.services.postgres?.image).toBe("postgres:17-alpine");
+    expect(release.services.app?.build).toBeUndefined();
+    expect(release.services.worker?.build).toBeUndefined();
+    expect(releaseText).not.toContain("compose.e2e");
+    expect(releaseText).not.toContain("coinbase-fixture");
+    expect(releaseText).toContain("https://api.coinbase.com");
+  });
+
+  it("preserves caps, ports, environments, secrets, healthchecks and commands from compose.yaml", () => {
+    expect(release.services.postgres?.mem_limit).toBe("768m");
+    expect(release.services.app?.mem_limit).toBe("768m");
+    expect(release.services.worker?.mem_limit).toBe("512m");
+    expect(release.services.postgres?.memswap_limit).toBe("768m");
+    expect(release.services.app?.memswap_limit).toBe("768m");
+    expect(release.services.worker?.memswap_limit).toBe("512m");
+    for (const serviceName of ["postgres", "app", "worker"] as const) {
+      const baseService = base.services[serviceName];
+      const releaseService = release.services[serviceName];
+      expect(releaseService?.mem_limit).toBe(baseService?.mem_limit);
+      expect(releaseService?.memswap_limit).toBe(baseService?.memswap_limit);
+      expect(releaseService?.command).toEqual(baseService?.command);
+      expect(releaseService?.environment).toEqual(baseService?.environment);
+      expect(releaseService?.ports).toEqual(baseService?.ports);
+      expect(releaseService?.volumes).toEqual(baseService?.volumes);
+      expect(releaseService?.secrets).toEqual(baseService?.secrets);
+      expect(releaseService?.healthcheck).toEqual(baseService?.healthcheck);
+      expect(releaseService?.depends_on).toEqual(baseService?.depends_on);
+      expect(releaseService?.networks).toEqual(baseService?.networks);
+      expect(releaseService?.restart).toBe(baseService?.restart);
+      expect(releaseService?.stop_grace_period).toBe(baseService?.stop_grace_period);
+    }
+    expect(release.volumes).toEqual(base.volumes);
+    expect(release.networks).toEqual(base.networks);
+    expect(release.secrets).toEqual(base.secrets);
+  });
+});
+
+describe("M0 gate scripts and documentation", () => {
+  it("enforces the core AGPL license boundary", () => {
+    const pass = runNode("check-license-boundary.mjs", ["--root", repoRoot]);
+    expect(pass.status).toBe(0);
+    expect(pass.stdout).toContain("license-boundary: PASS");
+
+    const root = makeTempDir("chartheart-license-");
+    writeFileSync(
+      join(root, "package.json"),
+      JSON.stringify({
+        name: "chartheart",
+        dependencies: { pinets: "1.0.0" },
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      join(root, "pnpm-lock.yaml"),
+      "packages:\n  pinets@1.0.0:\n    resolution: {integrity: sha512-test}\n",
+      "utf8",
+    );
+    const fail = runNode("check-license-boundary.mjs", ["--root", root]);
+    expect(fail.status).not.toBe(0);
+    expect(fail.stderr).toContain("forbidden optional AGPL packages");
+  });
+
+  it("enforces the shell + Market Pulse gzip budget", () => {
+    const smallDist = makeTempDir("chartheart-budget-small-");
+    mkdirSync(join(smallDist, "assets"), { recursive: true });
+    writeFileSync(
+      join(smallDist, "index.html"),
+      '<div id="root"></div><script type="module" src="/assets/main.js"></script>',
+      "utf8",
+    );
+    writeFileSync(
+      join(smallDist, "assets", "main.js"),
+      'console.log("chartheart");\n',
+      "utf8",
+    );
+    const pass = runNode("check-bundle-budget.mjs", [
+      "--dist-dir",
+      smallDist,
+      "--budget-bytes",
+      "300000",
+    ]);
+    expect(pass.status).toBe(0);
+    expect(pass.stdout).toContain("shell+Market Pulse");
+
+    const largeDist = makeTempDir("chartheart-budget-large-");
+    mkdirSync(join(largeDist, "assets"), { recursive: true });
+    writeFileSync(
+      join(largeDist, "index.html"),
+      '<script type="module" src="/assets/main.js"></script>',
+      "utf8",
+    );
+    writeFileSync(
+      join(largeDist, "assets", "main.js"),
+      randomBytes(310_000),
+    );
+    const fail = runNode("check-bundle-budget.mjs", [
+      "--dist-dir",
+      largeDist,
+      "--budget-bytes",
+      "300000",
+    ]);
+    expect(fail.status).not.toBe(0);
+    expect(fail.stderr).toContain("gzip budget exceeded");
+  });
+
+  it("configures grouped Vela/Pine Dependabot updates and documents the policy", () => {
+    const dependabotText = readFileSync(
+      join(repoRoot, ".github", "dependabot.yml"),
+      "utf8",
+    );
+    expect(dependabotText).toContain("vela-pine:");
+    expect(dependabotText).toContain('"@luxalgo/*"');
+    expect(dependabotText).toContain('"pinets"');
+    const dependabot = parse(dependabotText) as {
+      updates?: Array<{
+        "package-ecosystem"?: string;
+        groups?: Record<string, { patterns?: readonly string[] }>;
+      }>;
+    };
+    const npmUpdate = dependabot.updates?.find(
+      (update) => update["package-ecosystem"] === "npm",
+    );
+    expect(npmUpdate?.groups?.["vela-pine"]?.patterns).toEqual([
+      "@luxalgo/*",
+      "pinets",
+    ]);
+    const policy = readFileSync(
+      join(repoRoot, "docs", "operations", "dependency-updates.md"),
+      "utf8",
+    );
+    for (const expected of [
+      "Dependabot",
+      "Vela/Pine",
+      "vela-pine",
+      "green",
+      "Red blocks",
+      "auto-merge",
+      "pnpm-lock.yaml",
+      "digest",
+    ]) {
+      expect(policy.toLowerCase()).toContain(expected.toLowerCase());
+    }
+  });
+
+  it("ships the M0 gate documentation, release notes and design gate", () => {
+    const releaseNotes = readFileSync(
+      join(repoRoot, "docs", "releases", "v0.1.0.md"),
+      "utf8",
+    );
+    for (const expected of [
+      "v0.1.0",
+      "M0 Walking Skeleton",
+      "Function",
+      "Design",
+      "Performance",
+      "Security",
+      "Operations",
+      "768 MB",
+      "512 MB",
+      "linux/amd64",
+      "SBOM",
+      "Cosign",
+    ]) {
+      expect(releaseNotes).toContain(expected);
+    }
+
+    const gates = readFileSync(
+      join(repoRoot, "docs", "operations", "release-gates.md"),
+      "utf8",
+    );
+    for (const expected of [
+      "Function",
+      "Design",
+      "Performance",
+      "Security",
+      "Operations",
+      "1366×768",
+      "1920×1080",
+      "79,044 B",
+      "2,048 MB",
+      "compose-smoke",
+      "design-gate.spec.ts",
+      "pinets",
+      "@luxalgo/vela-pinets",
+      "mock production data path",
+      "release environment",
+    ]) {
+      expect(gates).toContain(expected);
+    }
+
+    const install = readFileSync(
+      join(repoRoot, "docs", "operations", "release-install.md"),
+      "utf8",
+    );
+    for (const expected of [
+      "compose.release.yaml",
+      "GHCR",
+      "vault_keyring.json",
+      "setup_token",
+      "Upgrade path",
+      "public",
+      "cosign verify",
+    ]) {
+      expect(install).toContain(expected);
+    }
+
+    const arcane = readFileSync(
+      join(repoRoot, "docs", "operations", "arcane-updates.md"),
+      "utf8",
+    );
+    for (const expected of [
+      "no auto-deploy",
+      "ARCANE_AUTO_UPDATE=false",
+      "Click update",
+      "Proxmox snapshot",
+      "Rollback",
+      "vault keyring",
+      "Keyring",
+    ]) {
+      expect(arcane.toLowerCase()).toContain(expected.toLowerCase());
+    }
+
+    const designGate = readFileSync(
+      join(repoRoot, "e2e", "design-gate.spec.ts"),
+      "utf8",
+    );
+    for (const expected of [
+      "1366",
+      "768",
+      "1920",
+      "1080",
+      "dark",
+      "light",
+      "Sign in to Chartheart",
+      "Provider settings",
+      "Market Pulse",
+      "scrollWidth",
+      "data-theme",
+      "normalizeColor",
+      "bodyBackgroundColor",
+      "Switch to light theme",
+      "Switch to dark theme",
+    ]) {
+      expect(designGate).toContain(expected);
+    }
+  });
+});

@@ -1,17 +1,232 @@
+import { existsSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import rateLimit from "@fastify/rate-limit";
+import fastifyStatic from "@fastify/static";
 import Fastify from "fastify";
-import type { FastifyInstance } from "fastify";
-import { APP_NAME } from "@chartheart/shared";
+import type { FastifyBaseLogger, FastifyError, FastifyInstance } from "fastify";
+import type { AuthStore, SecretVaultStore } from "@chartheart/db";
+import {
+  APP_NAME,
+  createLogger,
+  healthResponseSchema,
+  type AuditStore,
+  type AuthRuntimeConfig,
+  type HealthResponse,
+  type Logger,
+} from "@chartheart/shared";
+import { registerAuth } from "./auth.js";
+import type { MarketQuoteFeed } from "./market/feed.js";
+import { registerMarketRoutes } from "./market/routes.js";
+import type { ProviderTransport } from "./providers.js";
+import { ProviderSettingsService, registerSettingsRoutes } from "./settings.js";
 
-export const SERVER_SERVICE_ID = "server" as const;
+export const SERVER_SERVICE_ID = "app" as const;
 
-export function buildServer(): FastifyInstance {
-  const app = Fastify({ logger: false });
+export { CoinbaseQuoteError, createCoinbaseQuoteAdapter } from "./market/coinbase.js";
+export type {
+  CoinbaseQuoteAdapter,
+  CoinbaseQuoteAdapterOptions,
+  CoinbaseQuoteData,
+  CoinbaseQuoteErrorOptions,
+  CoinbaseQuoteFetchOptions,
+} from "./market/coinbase.js";
+export { MarketQuoteFeed } from "./market/feed.js";
+export type { MarketQuoteFeedOptions } from "./market/feed.js";
+export { MARKET_STREAM_PATH } from "./market/routes.js";
 
-  app.get("/health", () => ({
-    status: "ok",
-    service: SERVER_SERVICE_ID,
-    app: APP_NAME,
-  }));
+export type DatabaseHealthCheck = () => Promise<boolean>;
+
+export interface BuildServerOptions {
+  readonly databaseCheck?: DatabaseHealthCheck;
+  readonly webDistDir?: string;
+  readonly logger?: Logger;
+  readonly clock?: () => Date;
+  readonly authStore: AuthStore;
+  readonly authConfig: AuthRuntimeConfig;
+  readonly vaultStore: SecretVaultStore;
+  readonly auditStore: AuditStore;
+  readonly vaultKeyFile?: string;
+  readonly readKeyFile?: (path: string) => string;
+  readonly providerTransport?: ProviderTransport;
+  readonly marketFeed?: MarketQuoteFeed;
+  readonly marketHeartbeatIntervalMs?: number;
+}
+
+function errorCodeOf(error: unknown): string {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === "string") {
+      return code;
+    }
+  }
+  return "unknown";
+}
+
+function resolveWebDistDir(explicit: string | undefined): string | undefined {
+  const candidate = explicit ?? process.env.CHARTHEART_WEB_DIST;
+  if (candidate !== undefined && candidate.length > 0) {
+    return resolve(candidate);
+  }
+  const adjacent = resolve(dirname(fileURLToPath(import.meta.url)), "../../web/dist");
+  return existsSync(adjacent) ? adjacent : undefined;
+}
+
+function isSpaRoute(url: string): boolean {
+  const path = url.split("?")[0] ?? "/";
+  if (path.startsWith("/api/") || path === "/health" || path.startsWith("/health/")) {
+    return false;
+  }
+  if (path.startsWith("/assets/")) {
+    return false;
+  }
+  return !/\.[a-z0-9]+$/i.test(path);
+}
+
+export function buildServer(options: BuildServerOptions): FastifyInstance {
+  const logger = options.logger ?? createLogger();
+  const clock = options.clock ?? (() => new Date());
+  const databaseCheck: DatabaseHealthCheck =
+    options.databaseCheck ?? (() => Promise.resolve(false));
+  const webDistDir = resolveWebDistDir(options.webDistDir);
+
+  const fastifyLogger: FastifyBaseLogger = logger;
+  const app = Fastify({
+    loggerInstance: fastifyLogger,
+    bodyLimit: 64 * 1024,
+    trustProxy: options.authConfig.trustProxy,
+  });
+
+  app.register(rateLimit, {
+    global: false,
+    errorResponseBuilder: (_request, context) => {
+      const error = new Error("Too many requests. Try again later.") as Error & {
+        statusCode: number;
+        code: string;
+      };
+      error.statusCode = context.statusCode;
+      error.code = "rate_limited";
+      return error;
+    },
+  });
+
+  registerAuth(app, {
+    store: options.authStore,
+    config: options.authConfig,
+    clock,
+  });
+
+  const settingsService = new ProviderSettingsService({
+    vaultStore: options.vaultStore,
+    auditStore: options.auditStore,
+    clock,
+    ...(options.vaultKeyFile === undefined ? {} : { vaultKeyFile: options.vaultKeyFile }),
+    ...(options.readKeyFile === undefined ? {} : { readKeyFile: options.readKeyFile }),
+    ...(options.providerTransport === undefined
+      ? {}
+      : { transport: options.providerTransport }),
+  });
+  registerSettingsRoutes(app, settingsService);
+
+  if (options.marketFeed !== undefined) {
+    registerMarketRoutes(app, {
+      feed: options.marketFeed,
+      authStore: options.authStore,
+      authConfig: options.authConfig,
+      clock,
+      logger,
+      ...(options.marketHeartbeatIntervalMs === undefined
+        ? {}
+        : { heartbeatIntervalMs: options.marketHeartbeatIntervalMs }),
+    });
+  }
+
+  if (webDistDir !== undefined) {
+    app.register(fastifyStatic, {
+      root: webDistDir,
+      prefix: "/",
+      wildcard: true,
+      index: ["index.html"],
+    });
+  }
+
+  app.get("/health", async (request, reply) => {
+    let databaseOk = false;
+    try {
+      databaseOk = await databaseCheck();
+    } catch (error) {
+      request.log.error(
+        {
+          service: SERVER_SERVICE_ID,
+          errorName: error instanceof Error ? error.name : "Error",
+          errorCode: errorCodeOf(error),
+        },
+        "database health check failed",
+      );
+    }
+
+    const response: HealthResponse = healthResponseSchema.parse({
+      status: databaseOk ? "ok" : "degraded",
+      service: SERVER_SERVICE_ID,
+      app: APP_NAME,
+      checks: {
+        api: "ok",
+        database: databaseOk ? "ok" : "unavailable",
+      },
+      timestamp: clock().toISOString(),
+    });
+
+    return reply.code(databaseOk ? 200 : 503).send(response);
+  });
+
+  app.setNotFoundHandler((request, reply) => {
+    if (request.method === "GET" && webDistDir !== undefined && isSpaRoute(request.url)) {
+      return reply.type("text/html; charset=utf-8").sendFile("index.html");
+    }
+    return reply.code(404).send({
+      error: {
+        code: "not_found",
+        message: "Route not found",
+      },
+    });
+  });
+
+  app.setErrorHandler((error: FastifyError, request, reply) => {
+    const statusCode =
+      typeof error.statusCode === "number" && error.statusCode >= 400
+        ? error.statusCode
+        : 500;
+    const errorCode = errorCodeOf(error);
+    if (statusCode === 429 && errorCode === "rate_limited") {
+      request.log.info(
+        { service: SERVER_SERVICE_ID, event: "request.rate_limited" },
+        "request rate limited",
+      );
+      return reply.code(429).send({
+        error: {
+          code: "rate_limited",
+          message: "Too many requests. Try again later.",
+        },
+      });
+    }
+    request.log.error(
+      {
+        service: SERVER_SERVICE_ID,
+        errorName: error.name,
+        errorCode,
+        statusCode,
+      },
+      "request failed",
+    );
+    if (statusCode >= 500) {
+      return reply.code(statusCode).send({
+        error: { code: "internal_error", message: "Internal server error" },
+      });
+    }
+    return reply.code(statusCode).send({
+      error: { code: "request_error", message: "Request failed" },
+    });
+  });
 
   return app;
 }

@@ -6,25 +6,42 @@ auditable AI Quant without order execution. This repository holds the pnpm
 TypeScript monorepo that will deliver the Docker Compose stack milestone by
 milestone.
 
-> **Status:** Repository skeleton (ticket 23). There are no application
-> features yet; the workspace packages are buildable, typechecked, linted and
-> tested placeholders. Live GitHub repository settings are applied when the
-> remote repository is created (see the hardening runbook).
+> **Status:** Walking-skeleton core through the Coinbase live quote (tickets
+> 23–27): pnpm workspace, React/Vite SPA shell served by Fastify with first-run
+> setup, login and protected workspace routes, `/health` with Postgres status,
+> expand/contract Postgres migrations, a Postgres-backed job queue and worker
+> heartbeat, the three-container Compose stack (`app`, `worker`, `postgres`)
+> with resource caps, hardened single-Admin sessions with a container
+> password-reset CLI, an AES-256-GCM Secret Vault with keyring file Docker
+> secret, provider settings for Coinbase/Alpaca/placeholder AI providers,
+> rotation CLI and an append-only Postgres Audit Log, plus a keyless public
+> Coinbase BTC-USD quote adapter feeding a minimal authenticated Market Pulse
+> home view over a protected REST snapshot and WebSocket stream. The v0.1.0
+> release pipeline (tag-only protected workflow, immutable GHCR image tags +
+> digest, OCI labels, SPDX SBOM, keyless Cosign signature, clean-host Compose
+> verification), M0 gate evidence and release/update runbooks are documented in
+> [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md). Charts and Quant views
+> arrive in later tickets. Live GitHub repository hardening status is recorded
+> in the GitHub hardening runbook.
 
 ## Repository layout
 
 | Path | Purpose |
 | --- | --- |
-| `apps/web` | React 19 + Vite SPA shell placeholder |
-| `apps/server` | Fastify HTTP API placeholder (`GET /health`) |
-| `apps/worker` | Background worker placeholder |
-| `packages/shared` | Shared contracts and service identifiers |
+| `apps/web` | React 19 + Vite SPA shell (served by the app service) |
+| `apps/server` | Fastify HTTP API (`GET /health`, static SPA shell) |
+| `apps/worker` | Dedicated background worker draining the Postgres job queue |
+| `packages/shared` | Shared contracts, Zod schemas, env config and pino logging |
+| `packages/db` | Postgres pool, expand/contract migrations, job queue, heartbeat and CLI |
 | `packages/widget-catalog` | Governed widget catalog placeholder (empty registry) |
 | `services/pinets-worker` | Optional PineTS worker placeholder; disabled by default, separate AGPL add-on later |
-| `deploy/` | Deployment and Compose asset placeholder (filled by the stack ticket) |
-| `scripts/` | Local secret scan and GitHub hardening verifier |
-| `docs/operations/` | Operational runbooks |
-| `.github/` | CI workflow and Dependabot configuration |
+| `deploy/` | Shared container Dockerfile (OCI labels) and Compose operations documentation |
+| `compose.yaml` | Three-container core stack (`app`, `worker`, `postgres`) for local builds |
+| `compose.release.yaml` | Clean-host release stack using the published GHCR image (no build) |
+| `scripts/` | Compose smoke check, release checks (metadata, install, bundle budget, license boundary), secret scan and GitHub hardening verifier |
+| `docs/releases/` | Milestone release notes and gate evidence (`v0.1.0.md`) |
+| `docs/operations/` | Install, update, dependency, hardening and release gate runbooks |
+| `.github/` | CI/release workflows and Dependabot configuration |
 
 `GLOSSARY.md` defines the product vocabulary. The full specification and local
 planning notes stay untracked in `.scratch/` and are not published.
@@ -47,9 +64,241 @@ pnpm typecheck      # TypeScript strict typecheck across all workspaces
 pnpm lint           # typed ESLint across the repository
 pnpm test           # Vitest unit/integration tests
 pnpm build          # build web app and TypeScript workspaces
+pnpm bundle-budget  # shell + Market Pulse JS gzip budget ≤300 kB
+pnpm license-boundary # core manifests/lockfile exclude pinets AGPL add-on
 pnpm secret-scan    # deterministic local secret scan of tracked/staged files
-pnpm verify         # all checks in CI order
+pnpm verify         # all checks in CI order incl. build, bundle and license gates
 ```
+
+Stack commands (Docker/Podman required; CI runs the smoke check on a
+GitHub-hosted runner):
+
+```bash
+cp .env.example .env   # local placeholders only; never commit .env
+mkdir -p secrets
+printf '{"activeVersion":1,"keys":{"1":"%s"}}\n' "$(openssl rand -base64 32)" \
+  > secrets/vault_keyring.json
+chmod 600 secrets/vault_keyring.json   # keep readable by container user node (UID 1000)
+export CHARTHEART_SETUP_TOKEN="$(openssl rand -hex 32)"
+docker compose up -d --wait
+curl --fail http://127.0.0.1:3000/health
+```
+
+Open `http://127.0.0.1:3000` and create the single Admin with the configured
+setup token. The token is required only for first-run setup; once the Admin
+exists setup is permanently closed (even if the token is removed). Remove the
+token from the environment after setup (`docker compose down` first if you
+exported it in your shell). Only the app port is published.
+
+Provider API keys are entered in **Settings** after login and stored encrypted
+in Postgres; they are never put in `.env` or returned to the browser. The vault
+master keyring lives only in a Docker secret file mounted into `app`
+(`secrets/vault_keyring.json`, gitignored via `secrets/`). Back up the database
+and keyring separately; losing the keyring requires deleting and re-entering
+provider credentials.
+
+For file/secret delivery, mount a secret file and set
+`CHARTHEART_SETUP_TOKEN_FILE=/run/secrets/chartheart_setup_token` instead of the
+env variable; see [`deploy/README.md`](deploy/README.md) for the Compose override
+snippet. Never commit tokens, passwords or real `.env` values.
+
+## Release, install and update
+
+Milestone releases are published from version tags `vX.Y.Z` by the tag-only
+[`.github/workflows/release.yml`](.github/workflows/release.yml) workflow. It
+validates `tag == v<package.json version>` and release notes, re-runs
+verification, pushes the core image to
+`ghcr.io/broda24/chartheart` (documented `linux/amd64`, immutable SemVer tag +
+`sha-<short>` + stable-only `latest` pointer, OCI labels), refuses to overwrite
+an existing SemVer tag, generates an SPDX SBOM, signs and verifies the image
+digest with keyless Cosign, verifies a fresh-runner install from the published
+digest via [`compose.release.yaml`](compose.release.yaml), and creates the
+GitHub Release with notes, digest link and SBOM asset.
+
+- [Release notes v0.1.0 (M0)](docs/releases/v0.1.0.md) and
+  [M0 release gates](docs/operations/release-gates.md)
+- [Clean-host install from GHCR](docs/operations/release-install.md)
+- [Arcane click-update and rollback runbook](docs/operations/arcane-updates.md)
+  — no auto-deploy; pin tag/digest, back up DB and keyring separately, roll
+  back via previous image tag or Proxmox snapshot.
+- [Dependency update policy](docs/operations/dependency-updates.md) — newest
+  stable via Dependabot, grouped Vela/Pine stack, green CI required, red blocks
+  merge and alerts, reproducible lockfile + image digest.
+
+The release workflow is the only workflow with write permissions; it is gated
+by the protected GitHub environment `release` restricted to tags `v*` and
+least-privilege job-level scopes. The CI workflow keeps read-only permissions
+and the five required checks (`typecheck`, `lint`, `test`, `build`,
+`secret-scan`) plus `compose-smoke` and `e2e`. The GHCR package must be public
+for anonymous clean-host pulls (or configure registry credentials in Arcane /
+host Docker login); the release verification prefers an anonymous pull and
+falls back to `GITHUB_TOKEN` with a warning until visibility is switched to
+public.
+
+### Admin authentication, sessions and password reset
+
+Chartheart has exactly one Admin account and no signup, registration or
+user-management routes. First-run setup requires the configured one-time setup
+token (timing-safe comparison); passwords need at least 12 characters and are
+stored as Argon2id hashes. `/api/auth/setup` and `/api/auth/login` are
+additionally rate-limited per client IP with `@fastify/rate-limit` (defaults:
+setup 5 requests / 10 minutes, login 30 requests / 5 minutes; configurable via
+`CHARTHEART_SETUP_RATE_LIMIT_*` / `CHARTHEART_LOGIN_RATE_LIMIT_*` env vars;
+429 responses use `rate_limited` plus `Retry-After`). Login failures keep the
+existing exponential backoff persisted in Postgres; sessions rotate on login, are stored hashed in Postgres,
+and enforce a 12-hour idle timeout plus a 7-day absolute expiry. The session
+cookie is `HttpOnly`, `SameSite=Lax`, `Path=/`, and `Secure` when
+`CHARTHEART_PUBLIC_ORIGIN` uses `https://` (or behind a trusted TLS proxy).
+Mutating API requests require matching `Origin` and `Sec-Fetch-Site: same-origin`
+plus the session CSRF token (`X-CSRF-Token`) for authenticated actions; no
+wildcard CORS is configured.
+
+Reset the Admin password from the host through the container CLI. Provide the
+new password on stdin (recommended; never as a process argument) or via
+`CHARTHEART_NEW_ADMIN_PASSWORD`:
+
+```bash
+printf '%s\n' "$NEW_PASSWORD" | \
+  docker compose exec -T app node packages/db/dist/cli.js reset-password
+```
+
+The CLI validates ≥12 characters, rehashes with Argon2id, revokes all sessions
+and clears login throttling. Workspace routes redirect to `/setup` before first
+run and to `/login` otherwise; `/health` stays public.
+
+### Secret Vault, provider settings and Audit Log
+
+- **Secret Vault**: provider credentials are encrypted in the `app` process with
+  AES-256-GCM using a random 96-bit nonce per write and AAD binding provider,
+  secret type and `keyVersion`. Ciphertext, nonce, auth tag and `keyVersion` are
+  stored in Postgres (`vault_secrets`); plaintext is never cached, returned to
+  the browser or written to logs, and exists only long enough to make an
+  outgoing provider test call.
+- **Master keyring**: only the `app` container receives the keyring file as the
+  Docker secret `chartheart_vault_keyring` at
+  `/run/secrets/chartheart_vault_keyring` via `CHARTHEART_VAULT_KEY_FILE`; the
+  worker never receives it. There is no default or plaintext environment key.
+  The keyring JSON supports an active version plus old versions for decrypt;
+  generate it outside git as shown above. Missing, unreadable or invalid
+  keyrings lock the vault fail-closed: the app still serves static/auth/health,
+  settings show a clear Admin message, provider mutations return HTTP 423
+  `vault_locked`, no provider call is made and existing ciphertext is untouched.
+- **Settings UI/API**: `/settings` (protected by the Admin session and same
+  Origin/`Sec-Fetch-Site`/CSRF protections) lists Coinbase (keyless public),
+  Alpaca (API key + secret), and placeholder DeepSeek, OpenAI-compatible and
+  Ollama providers with explicit capability gaps. Responses/UI show only status,
+  metadata (stored field names, key versions, timestamps) and validation
+  results. Use **Save/Replace credentials**, **Test connection** (deterministic
+  provider-contract fixtures in CI; no live external network) and **Delete
+  credentials**.
+- **Rotation CLI**: rotate all vault rows to the active keyring version in one
+  transaction after adding a new active version to the keyring file while
+  keeping old versions:
+
+  ```bash
+  docker compose exec -T app node packages/db/dist/cli.js rotate-secrets
+  ```
+
+  The CLI re-encrypts every row with a fresh nonce, preserves old key versions
+  for decrypt and records `vault.rotated` metadata in the Audit Log. If any row
+  cannot be decrypted with the supplied keyring, the transaction rolls back and
+  ciphertext is unchanged.
+- **Audit Log**: `audit_events` is append-only (insert-only repository plus a
+  Postgres trigger that rejects UPDATE and DELETE). It records provider
+  credential saves/replacements/deletions, connection test outcomes, vault
+  rotation events and locked-vault denials. Metadata only — actor, action,
+  provider, outcome, safe reason/key-version/field names — never secret values
+  or raw provider payloads. An Admin audit viewer/export/retention UI is a later
+  ticket.
+
+### Coinbase live quote on minimal Market Pulse
+
+The authenticated home route `/` is the minimal **Market Pulse** view. It shows
+the validated BTC-USD spot quote from Coinbase with source, venue, UTC as-of and
+fetch timestamps, freshness/delay labels, per-symbol precision/currency
+(`2 decimals · USD`), and accessible loading, empty, stale and error states.
+The quote updates live through the server stream without a page reload.
+
+- **Keyless public adapter**: the server polls Coinbase's public spot price
+  endpoint `GET https://api.coinbase.com/v2/prices/BTC-USD/spot` (no API key or
+  secret). The official endpoint is the default; `CHARTHEART_COINBASE_BASE_URL`
+  exists for operator/test overrides. `snapshot` payloads are strictly validated
+  with Zod at the adapter boundary: symbol must be BTC-USD (`base=BTC`,
+  `currency=USD`), price must be a positive finite decimal string (no floats,
+  NaN/Infinity, scientific notation or negative/zero values), and malformed
+  JSON/schema/HTTP/network/timeout/rate-limit failures are explicit. Invalid
+  payloads are rejected, never repaired or displayed as valid. Coinbase's public
+  spot endpoint has no provider timestamp, so Chartheart defines `asOf` as the
+  server fetch time (`timestampSource: "server_fetch"`, `providerTimestamp:
+  null`); this is displayed as "Server fetch time (provider supplies no
+  timestamp)". Duplicate and backwards timestamps are rejected.
+- **Feed, freshness and caching**: the app process polls on
+  `CHARTHEART_COINBASE_POLL_INTERVAL_MS` (default 5 s), caches the last
+  validated quote in memory, backs off on failures/HTTP 429 (honouring
+  `Retry-After`) and marks the snapshot stale when the quote is older than
+  `CHARTHEART_COINBASE_STALE_AFTER_MS` (default 30 s) or after any provider
+  error. A provider error never leaves an old quote labelled live: the snapshot
+  status becomes `stale` (or `error` before the first valid quote) with a safe
+  error code/message and timestamp; a later valid response recovers to `live`.
+  `CHARTHEART_COINBASE_TIMEOUT_MS` bounds each request (default 5 s).
+- **REST snapshot**: `GET /api/market/quote` and
+  `GET /api/market/quote/BTC-USD` return the validated snapshot (protected by
+  the Admin session like other `/api` routes; `/health` remains public).
+  Unsupported symbols return `404 unsupported_symbol`.
+- **WebSocket stream**: `ws(s)://<host>/api/market/stream` uses the same
+  session cookie plus an `Origin` same-origin check on upgrade (rejects with
+  HTTP 401/403 before upgrading), accepts only read-only JSON `subscribe` /
+  `unsubscribe` messages for the `quote` channel and `BTC-USD`, validates every
+  message, sends the current snapshot (backfill/reconnect) and broadcasts
+  validated updates. The server sends heartbeat pings and terminates dead
+  sockets; the SPA reconnects with backoff and marks the displayed quote stale
+  while disconnected.
+- **No fixture data in production**: production Compose uses the official
+  Coinbase endpoint. Deterministic adapter fixtures live only in tests, and the
+  test-only `compose.e2e.yaml` override adds a `coinbase-fixture` service used
+  by `scripts/compose-smoke.mjs` and Playwright E2E. Tests cover valid quotes,
+  wrong symbols, non-numeric/NaN/Infinity/zero/negative amounts, malformed JSON,
+  duplicates, out-of-order timestamps, HTTP errors/429/timeouts, stale/error
+  recovery, REST auth and WebSocket auth/messages/broadcast/reconnect.
+- **Logs**: pino logs provider failures with safe metadata (source, symbol,
+  code, reason, HTTP status, retryability, duration) and redact cookies/tokens/
+  credentials; raw provider payloads are never logged or returned in errors.
+
+See [`deploy/README.md`](deploy/README.md) for the service topology, memory
+caps, healthchecks, Postgres migrations, job queue CLI, secret-file setup,
+rotation, reverse-proxy/TLS configuration and `scripts/compose-smoke.mjs`. The
+core stack has `app` (SPA + API), `worker` and `postgres` containers; only the
+app port is published and Postgres data is stored in a named volume.
+
+`pnpm test` runs unit/API tests and skips the real Postgres integration tests
+when `CHARTHEART_TEST_DATABASE_URL` is unset. CI supplies a Postgres service so
+those integration tests run for real (including vault crypto/repository,
+rotation CLI, provider settings API and append-only audit rows). Browser E2E
+uses Playwright against the Compose stack:
+
+```bash
+# Requires Chromium (pnpm exec playwright install chromium), a fresh stack
+# started with CHARTHEART_SETUP_TOKEN, a generated secrets/vault_keyring.json,
+# CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS=8,
+# CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS=30 and CHARTHEART_PUBLIC_ORIGIN.
+E2E_SETUP_TOKEN="$CHARTHEART_SETUP_TOKEN" pnpm test:e2e
+```
+
+CI runs the Playwright suites (setup, login, protected-route redirects,
+logout/logout-all, expired session rejection and login throttling; the minimal
+Market Pulse quote live updates, stale/error states, invalid payload rejection
+and accessible loading/empty/error states against the deterministic Coinbase
+fixture service; provider settings save/store/test/replace/delete with
+offline fixture, locked-vault UI/API denial, secret-absence checks in
+API/DOM/logs and append-only audit rows; and the compact design gate in
+`e2e/design-gate.spec.ts` checking login, Settings and Market Pulse at
+1366×768 and 1920×1080 in dark/light themes for overflow, accessible controls/
+labels and theme switching) in the `e2e` job. The `compose-smoke` job also
+exercises the authenticated quote REST snapshot, validation, stale error and
+recovery path against the same fixture override. The `build` job additionally
+runs `pnpm bundle-budget` (shell + Market Pulse ≤300 kB gzip; measured
+79,044 B gzip for v0.1.0) and `pnpm license-boundary` (core manifests/lockfile
+exclude `pinets`/`@luxalgo/vela-pinets`).
 
 The secret scan exits non-zero on detected credentials or forbidden tracked
 paths (for example `.env` or private key files) and never prints the detected
@@ -66,16 +315,22 @@ The repository is prepared to become public safely:
 - `.gitignore` excludes local planning/tooling state (`.scratch/`, `.opencode/`,
   `AGENTS.md`, `docs/agents/`), environment files, keys, local databases,
   dumps, `node_modules/`, build outputs and coverage.
-- `.env.example` contains placeholders only. Real credentials never belong in
-  git; BYOK provider keys are stored later in the server-side Secret Vault.
-- CI runs typecheck, lint, tests, build and the local secret scan on every pull
-  request and push to `main`/`integration`, with read-only `contents` token
-  permissions. No workflow uses `pull_request_target` or self-hosted runners.
+- `.env.example` contains placeholders only, including only the host path to
+  the mounted vault keyring file and the public Coinbase feed defaults. Real
+  credentials never belong in git; BYOK provider keys are stored encrypted in
+  the server-side Secret Vault. The Coinbase adapter uses no API key.
+- CI runs typecheck, lint, tests, build (with bundle budget and AGPL license
+  boundary gates) and the local secret scan on every pull request and push to
+  `main`/`integration`, with read-only `contents` token permissions. The
+  tag-only release workflow uses the protected `release` environment and
+  least-privilege job-level writes. No workflow uses `pull_request_target` or
+  self-hosted runners.
 - `tests/secret-scan.test.ts` proves a synthetic fake-secret commit is detected
   and redacted, while clean files and ignored local files pass.
-- Dependabot version-update groups are configured in `.github/dependabot.yml`;
-  alerts, security updates and dependency update PRs are active on the live
-  repository.
+- Dependabot version-update groups are configured in `.github/dependabot.yml`
+  (including the grouped `vela-pine` stack); alerts, security updates and
+  dependency update PRs are active on the live repository. Merge policy is in
+  [`docs/operations/dependency-updates.md`](docs/operations/dependency-updates.md).
 
 Runbooks:
 
@@ -87,9 +342,17 @@ Runbooks:
 - [Public-release hygiene runbook](docs/operations/public-release-hygiene.md)
   — history audit, private staging verification and the final switch to public
   visibility.
+- [Release notes v0.1.0](docs/releases/v0.1.0.md),
+  [release gates](docs/operations/release-gates.md),
+  [clean-host install](docs/operations/release-install.md),
+  [Arcane click-update and rollback](docs/operations/arcane-updates.md) and
+  [dependency update policy](docs/operations/dependency-updates.md).
 
 **Live GitHub status:** [Broda24/chartheart](https://github.com/Broda24/chartheart)
-is public (since 2026-12-25) and the read-only verifier passes 17/17:
+is public (since 2026-12-25) and the read-only verifier passed 17/17 before the
+Ticket 28 `release-environment` check was added (configure the protected
+`release` environment restricted to tags `v*` as documented in the hardening
+runbook to pass 18/18):
 
 ```bash
 node scripts/verify-github-hardening.mjs --repo Broda24/chartheart --expect-visibility public
@@ -99,3 +362,8 @@ CI and CodeQL are active on pull requests and pushes; protected `main` requires
 the five CI check contexts. Issues and pull requests stay enabled, but creation
 is restricted to collaborators only. Do not disable the Pull requests feature
 entirely: it blocks merges to protected `main` for the Operator too.
+
+Release publishing uses tag `v0.1.0` and is documented in the
+[release notes](docs/releases/v0.1.0.md); the release workflow re-runs
+verification and verifies the published image on a fresh runner before
+creating the GitHub Release.

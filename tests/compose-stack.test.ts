@@ -1,0 +1,352 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parse } from "yaml";
+import { describe, expect, it } from "vitest";
+
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+
+interface ComposeService {
+  readonly image?: string;
+  readonly build?: {
+    readonly context?: string;
+    readonly dockerfile?: string;
+  };
+  readonly command?: readonly string[];
+  readonly ports?: readonly string[];
+  readonly environment?: Readonly<Record<string, string>>;
+  readonly volumes?: readonly string[];
+  readonly networks?: readonly string[];
+  readonly healthcheck?: {
+    readonly test?: readonly string[];
+    readonly interval?: string;
+    readonly timeout?: string;
+    readonly retries?: number;
+  };
+  readonly mem_limit?: string;
+  readonly memswap_limit?: string;
+  readonly stop_grace_period?: string;
+  readonly depends_on?: Readonly<Record<string, unknown>>;
+  readonly restart?: string;
+  readonly secrets?: readonly (string | { readonly source?: string; readonly target?: string })[];
+}
+
+interface ComposeDocument {
+  readonly services: Readonly<Record<string, ComposeService>>;
+  readonly volumes?: Readonly<Record<string, unknown>>;
+  readonly networks?: Readonly<Record<string, unknown>>;
+  readonly secrets?: Readonly<Record<string, { readonly file?: string }>>;
+}
+
+interface CiJob {
+  readonly steps?: ReadonlyArray<{ readonly run?: string; readonly uses?: string; readonly env?: Readonly<Record<string, string>> }>;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly services?: Readonly<Record<string, { readonly image?: string; readonly env?: Readonly<Record<string, string>> }>>;
+}
+
+interface CiWorkflow {
+  readonly permissions?: Readonly<Record<string, string>>;
+  readonly jobs: Readonly<Record<string, CiJob>>;
+}
+
+const composeText = readFileSync(join(repoRoot, "compose.yaml"), "utf8");
+const compose = parse(composeText) as ComposeDocument;
+const dockerfileText = readFileSync(join(repoRoot, "deploy", "Dockerfile"), "utf8");
+const dockerignoreText = readFileSync(join(repoRoot, ".dockerignore"), "utf8");
+const ciText = readFileSync(join(repoRoot, ".github", "workflows", "ci.yml"), "utf8");
+const ci = parse(ciText) as CiWorkflow;
+
+function memoryMegabytes(limit: string | undefined): number {
+  if (limit === undefined) {
+    return 0;
+  }
+  const match = /^(\d+)([mg])$/i.exec(limit.trim());
+  if (match === null) {
+    throw new Error(`Unsupported memory limit: ${limit}`);
+  }
+  const value = Number(match[1]);
+  return (match[2] ?? "").toLowerCase() === "g" ? value * 1024 : value;
+}
+
+describe("Compose core stack topology", () => {
+  it("defines exactly the app, worker and postgres core services", () => {
+    expect(Object.keys(compose.services).sort()).toEqual(["app", "postgres", "worker"]);
+    expect(compose.services.postgres?.image).toMatch(/^postgres:\d+-alpine$/);
+    expect(compose.services.app?.command).toEqual(["node", "apps/server/dist/main.js"]);
+    expect(compose.services.worker?.command).toEqual(["node", "apps/worker/dist/main.js"]);
+    expect(compose.services.app?.image).toBe(compose.services.worker?.image);
+    expect(compose.services.app?.build).toMatchObject({
+      context: ".",
+      dockerfile: "deploy/Dockerfile",
+    });
+    expect(compose.services.worker?.build).toMatchObject({
+      context: ".",
+      dockerfile: "deploy/Dockerfile",
+    });
+    expect(compose.services.worker?.depends_on?.postgres).toEqual({
+      condition: "service_healthy",
+    });
+    expect(compose.services.app?.depends_on?.postgres).toEqual({
+      condition: "service_healthy",
+    });
+  });
+
+  it("exposes only the app port and keeps postgres/worker internal on one network", () => {
+    expect(compose.services.app?.ports).toEqual(["${CHARTHEART_PORT:-3000}:3000"]);
+    expect(compose.services.postgres?.ports).toBeUndefined();
+    expect(compose.services.worker?.ports).toBeUndefined();
+    expect(compose.networks?.core).toBeDefined();
+
+    for (const service of Object.values(compose.services)) {
+      expect(service.networks).toEqual(["core"]);
+    }
+  });
+
+  it("defines healthchecks for all three containers", () => {
+    const postgresHealth = compose.services.postgres?.healthcheck?.test?.join(" ") ?? "";
+    const appHealth = compose.services.app?.healthcheck?.test?.join(" ") ?? "";
+    const workerHealth = compose.services.worker?.healthcheck?.test?.join(" ") ?? "";
+
+    expect(postgresHealth).toContain("pg_isready");
+    expect(appHealth).toContain("http://127.0.0.1:3000/health");
+    expect(workerHealth).toContain("worker-health");
+    for (const service of Object.values(compose.services)) {
+      expect(service.healthcheck?.interval).toBeDefined();
+      expect(service.healthcheck?.timeout).toBeDefined();
+      expect(service.healthcheck?.retries).toBeGreaterThan(0);
+    }
+  });
+
+  it("enforces the 2 vCPU / 4 GB home-server memory caps", () => {
+    expect(compose.services.postgres?.mem_limit).toBe("768m");
+    expect(compose.services.app?.mem_limit).toBe("768m");
+    expect(compose.services.worker?.mem_limit).toBe("512m");
+    expect(compose.services.postgres?.memswap_limit).toBe("768m");
+    expect(compose.services.app?.memswap_limit).toBe("768m");
+    expect(compose.services.worker?.memswap_limit).toBe("512m");
+
+    const totalMb =
+      memoryMegabytes(compose.services.postgres?.mem_limit) +
+      memoryMegabytes(compose.services.app?.mem_limit) +
+      memoryMegabytes(compose.services.worker?.mem_limit);
+    expect(totalMb).toBe(2048);
+    expect(totalMb).toBeLessThanOrEqual(4096);
+  });
+
+  it("persists Postgres data in a named volume and supports clean shutdown", () => {
+    expect(compose.services.postgres?.volumes).toContain(
+      "postgres_data:/var/lib/postgresql/data",
+    );
+    expect(compose.volumes?.postgres_data).toBeDefined();
+    for (const service of Object.values(compose.services)) {
+      expect(service.stop_grace_period).toBeDefined();
+    }
+  });
+
+  it("mounts the vault keyring as a Docker secret only into the app container", () => {
+    const appEnv = compose.services.app?.environment ?? {};
+    expect(appEnv.CHARTHEART_VAULT_KEY_FILE).toBe("/run/secrets/chartheart_vault_keyring");
+    expect(compose.services.app?.secrets).toContain("chartheart_vault_keyring");
+    expect(compose.services.worker?.secrets).toBeUndefined();
+    expect(compose.services.postgres?.secrets).toBeUndefined();
+    const workerEnv = compose.services.worker?.environment ?? {};
+    expect(workerEnv.CHARTHEART_VAULT_KEY_FILE).toBeUndefined();
+    expect(workerEnv.CHARTHEART_VAULT_KEYRING_FILE).toBeUndefined();
+    expect(appEnv.CHARTHEART_VAULT_KEYRING_FILE).toBeUndefined();
+    expect(compose.secrets?.chartheart_vault_keyring?.file).toBe(
+      "${CHARTHEART_VAULT_KEYRING_FILE:-./secrets/vault_keyring.json}",
+    );
+    for (const service of Object.values(compose.services)) {
+      for (const keyName of Object.keys(service.environment ?? {})) {
+        expect(keyName).not.toMatch(/VAULT_KEY$|VAULT_KEEP|MASTER_KEY|PRIVATE_KEY/);
+      }
+    }
+  });
+
+  it("uses environment interpolation for database and auth settings with placeholders only", () => {
+    const postgresEnv = compose.services.postgres?.environment ?? {};
+    expect(postgresEnv.POSTGRES_PASSWORD).toMatch(/^\$\{POSTGRES_PASSWORD:-[^}]+\}$/);
+    for (const serviceName of ["app", "worker"] as const) {
+      const databaseUrl = compose.services[serviceName]?.environment?.DATABASE_URL ?? "";
+      expect(databaseUrl).toContain("${POSTGRES_PASSWORD");
+      expect(databaseUrl).toContain("@postgres:5432/");
+    }
+
+    const appEnv = compose.services.app?.environment ?? {};
+    expect(appEnv.CHARTHEART_SETUP_TOKEN).toBe("${CHARTHEART_SETUP_TOKEN:-}");
+    expect(appEnv.CHARTHEART_SETUP_TOKEN_FILE).toBe("${CHARTHEART_SETUP_TOKEN_FILE:-}");
+    expect(appEnv.CHARTHEART_PUBLIC_ORIGIN).toBe("${CHARTHEART_PUBLIC_ORIGIN:-}");
+    expect(appEnv.CHARTHEART_TRUST_PROXY).toBe("${CHARTHEART_TRUST_PROXY:-false}");
+    expect(appEnv.CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS).toBe(
+      "${CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS:-43200}",
+    );
+    expect(appEnv.CHARTHEART_SESSION_ABSOLUTE_TIMEOUT_SECONDS).toBe(
+      "${CHARTHEART_SESSION_ABSOLUTE_TIMEOUT_SECONDS:-604800}",
+    );
+    expect(appEnv.CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS).toBe(
+      "${CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS:-2}",
+    );
+    expect(appEnv.CHARTHEART_LOGIN_BACKOFF_MAX_SECONDS).toBe(
+      "${CHARTHEART_LOGIN_BACKOFF_MAX_SECONDS:-300}",
+    );
+    expect(appEnv.CHARTHEART_SETUP_RATE_LIMIT_MAX).toBe(
+      "${CHARTHEART_SETUP_RATE_LIMIT_MAX:-5}",
+    );
+    expect(appEnv.CHARTHEART_SETUP_RATE_LIMIT_WINDOW_SECONDS).toBe(
+      "${CHARTHEART_SETUP_RATE_LIMIT_WINDOW_SECONDS:-600}",
+    );
+    expect(appEnv.CHARTHEART_LOGIN_RATE_LIMIT_MAX).toBe(
+      "${CHARTHEART_LOGIN_RATE_LIMIT_MAX:-30}",
+    );
+    expect(appEnv.CHARTHEART_LOGIN_RATE_LIMIT_WINDOW_SECONDS).toBe(
+      "${CHARTHEART_LOGIN_RATE_LIMIT_WINDOW_SECONDS:-300}",
+    );
+    expect(appEnv.CHARTHEART_COINBASE_BASE_URL).toBe(
+      "${CHARTHEART_COINBASE_BASE_URL:-https://api.coinbase.com}",
+    );
+    expect(appEnv.CHARTHEART_COINBASE_TIMEOUT_MS).toBe(
+      "${CHARTHEART_COINBASE_TIMEOUT_MS:-5000}",
+    );
+    expect(appEnv.CHARTHEART_COINBASE_POLL_INTERVAL_MS).toBe(
+      "${CHARTHEART_COINBASE_POLL_INTERVAL_MS:-5000}",
+    );
+    expect(appEnv.CHARTHEART_COINBASE_STALE_AFTER_MS).toBe(
+      "${CHARTHEART_COINBASE_STALE_AFTER_MS:-30000}",
+    );
+    expect(composeText).not.toContain("coinbase-fixture");
+    expect(composeText).not.toContain("compose.e2e.yaml");
+    for (const service of Object.values(compose.services)) {
+      for (const secretName of Object.keys(service.environment ?? {})) {
+        expect(secretName).not.toMatch(/COINBASE.*KEY|API_KEY/);
+      }
+    }
+  });
+
+  it("keeps the Coinbase fixture isolated to the test/E2E Compose override", () => {
+    const e2eCompose = parse(
+      readFileSync(join(repoRoot, "compose.e2e.yaml"), "utf8"),
+    ) as ComposeDocument;
+    expect(Object.keys(e2eCompose.services).sort()).toEqual([
+      "app",
+      "coinbase-fixture",
+    ]);
+    expect(e2eCompose.services["coinbase-fixture"]?.image).toBe("node:26-alpine");
+    expect(e2eCompose.services["coinbase-fixture"]?.ports).toEqual([
+      "127.0.0.1:${CHARTHEART_FIXTURE_PORT:-18080}:8080",
+    ]);
+    expect(e2eCompose.services["coinbase-fixture"]?.networks).toEqual(["core"]);
+    const appEnv = e2eCompose.services.app?.environment ?? {};
+    expect(appEnv.CHARTHEART_COINBASE_BASE_URL).toBe(
+      "http://coinbase-fixture:8080",
+    );
+    expect(appEnv.CHARTHEART_COINBASE_STALE_AFTER_MS).toBe("3000");
+    expect(e2eCompose.services.app?.depends_on?.["coinbase-fixture"]).toEqual({
+      condition: "service_healthy",
+    });
+    expect(existsSync(join(repoRoot, "scripts", "coinbase-fixture-server.mjs"))).toBe(true);
+  });
+});
+
+describe("container build and CI smoke guards", () => {
+  it("builds one shared core image with a non-root runtime user", () => {
+    expect(dockerfileText).toContain("pnpm install --frozen-lockfile");
+    expect(dockerfileText).toContain("pnpm build");
+    expect(dockerfileText).toContain("pnpm prune --prod");
+    expect(dockerfileText).toMatch(/^USER node$/m);
+    expect(dockerfileText).toContain('CMD ["node", "apps/server/dist/main.js"]');
+    expect(dockerfileText).not.toContain("COPY .env");
+    expect(dockerfileText).not.toMatch(/\broot\b/);
+  });
+
+  it("excludes local environment, git and dependency state from the Docker build context", () => {
+    for (const entry of [".git", "node_modules", "**/node_modules", ".env", ".env.*", "secrets"]) {
+      expect(dockerignoreText.split(/\r?\n/)).toContain(entry);
+    }
+  });
+
+  it("keeps the five required CI job names and adds a real Docker Compose smoke job", () => {
+    expect(ci.permissions).toEqual({ contents: "read" });
+    for (const required of ["typecheck", "lint", "test", "build", "secret-scan"]) {
+      expect(ci.jobs[required]).toBeDefined();
+    }
+    const smoke = ci.jobs["compose-smoke"];
+    expect(smoke).toBeDefined();
+    const runs = (smoke?.steps ?? [])
+      .map((step) => step.run)
+      .filter((run): run is string => typeof run === "string");
+    expect(runs.some((run) => run.includes("docker compose -f compose.yaml config"))).toBe(true);
+    expect(runs.some((run) => run.includes("docker compose -f compose.yaml build"))).toBe(true);
+    const keyringRuns = runs.filter(
+      (run) => run.includes("vault_keyring.json") && run.includes("openssl rand -base64 32"),
+    );
+    expect(keyringRuns.length).toBeGreaterThan(0);
+    expect(runs.some((run) => run.includes("node scripts/compose-smoke.mjs"))).toBe(true);
+    expect(runs.some((run) => run.includes("down --volumes"))).toBe(true);
+
+    expect(existsSync(join(repoRoot, "scripts", "compose-smoke.mjs"))).toBe(true);
+    const smokeScript = readFileSync(join(repoRoot, "scripts", "compose-smoke.mjs"), "utf8");
+    expect(smokeScript).toContain("HostConfig.Memory");
+    expect(smokeScript).toContain("worker-health");
+    expect(smokeScript).toContain("schema_migrations");
+    expect(smokeScript).toContain("secret-like value leaked");
+    expect(smokeScript).toContain("rotate-secrets");
+    expect(smokeScript).toContain("vault_keyring.json");
+    expect(smokeScript).toContain("providerFixtureBaseUrl");
+    expect(smokeScript).toContain("audit_events");
+    expect(smokeScript).toContain("vault.locked_denied");
+    expect(smokeScript).toContain("Secret Vault is locked");
+    expect(smokeScript).toContain("CHARTHEART_VAULT_KEY_FILE");
+    expect(smokeScript).toContain("provider.connection.tested");
+    expect(smokeScript).toContain("settingsBaseHeaders");
+    expect(smokeScript).toMatch(/method: "DELETE",\s+headers: settingsBaseHeaders/);
+    expect(smokeScript).toContain("compose.e2e.yaml");
+    expect(smokeScript).toContain("waitForQuoteSnapshot");
+    expect(smokeScript).toContain("quotePayloadMarker");
+    expect(smokeScript).toContain("/api/market/quote/BTC-USD");
+    expect(ciText).not.toContain("pull_request_target");
+    expect(ciText).not.toContain("self-hosted");
+  });
+
+  it("runs real Postgres integration tests and browser Playwright E2E in CI", () => {
+    const testJob = ci.jobs.test;
+    expect(testJob?.services?.postgres?.image).toBe("postgres:17-alpine");
+    expect(testJob?.env?.CHARTHEART_TEST_DATABASE_URL).toContain("@127.0.0.1:5432/");
+    const testRuns = (testJob?.steps ?? [])
+      .map((step) => step.run)
+      .filter((run): run is string => typeof run === "string");
+    expect(testRuns).toContain("pnpm test");
+
+    const e2e = ci.jobs.e2e;
+    expect(e2e).toBeDefined();
+    const e2eRuns = (e2e?.steps ?? [])
+      .map((step) => step.run)
+      .filter((run): run is string => typeof run === "string");
+    expect(e2eRuns.some((run) => run.includes("playwright install --with-deps chromium"))).toBe(
+      true,
+    );
+    expect(
+      e2eRuns.some(
+        (run) =>
+          run.includes("vault_keyring.json") &&
+          run.includes("openssl rand -base64 32"),
+      ),
+    ).toBe(true);
+    expect(e2eRuns.some((run) => run.includes("docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e up"))).toBe(
+      true,
+    );
+    expect(e2eRuns).toContain("pnpm test:e2e");
+    expect(e2eRuns.some((run) => run.includes("down --volumes --remove-orphans"))).toBe(true);
+    expect(e2e?.env?.CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS).toBe("8");
+    expect(String(e2e?.env?.CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS)).toBe("30");
+    expect(String(e2e?.env?.CHARTHEART_SETUP_RATE_LIMIT_MAX)).toBe("100");
+    expect(String(e2e?.env?.CHARTHEART_LOGIN_RATE_LIMIT_MAX)).toBe("1000");
+    expect(e2e?.env?.E2E_VAULT_KEYRING_PATH).toBe("secrets/vault_keyring.json");
+    expect(e2e?.env?.E2E_COMPOSE_PROJECT).toBe("chartheart-e2e");
+    expect(e2e?.env?.CHARTHEART_FIXTURE_PORT).toBe("18080");
+    expect(e2e?.env?.E2E_COINBASE_FIXTURE_URL).toBe("http://127.0.0.1:18080");
+    expect(existsSync(join(repoRoot, "e2e", "auth.spec.ts"))).toBe(true);
+    expect(existsSync(join(repoRoot, "e2e", "settings.spec.ts"))).toBe(true);
+    expect(existsSync(join(repoRoot, "e2e", "market-pulse.spec.ts"))).toBe(true);
+    expect(existsSync(join(repoRoot, "playwright.config.ts"))).toBe(true);
+  });
+});
