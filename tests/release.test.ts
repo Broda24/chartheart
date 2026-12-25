@@ -231,6 +231,7 @@ describe("release workflow", () => {
     expect(releaseText).toContain("file: addons/pinets/Dockerfile");
     expect(releaseText).toContain("chartheart-pinets-${{ needs.validate.outputs.version }}.spdx.json");
     expect(releaseText).toContain("release-sbom-pinets");
+    expect(releaseText).toContain("scripts/generate-pinets-sbom.mjs");
     expect(releaseText).toContain("scripts/check-sbom-boundary.mjs --mode core");
     expect(releaseText).toContain("scripts/check-sbom-boundary.mjs --mode addon");
     expect(publishRuns).toContain("imagetools inspect");
@@ -1012,6 +1013,9 @@ describe("M0 gate scripts and documentation", () => {
     expect(
       existsSync(join(repoRoot, "scripts", "check-sbom-boundary.mjs")),
     ).toBe(true);
+    expect(
+      existsSync(join(repoRoot, "scripts", "generate-pinets-sbom.mjs")),
+    ).toBe(true);
 
     const sbomCore = makeTempDir("chartheart-sbom-core-");
     const coreSbom = join(sbomCore, "core.spdx.json");
@@ -1150,5 +1154,22 @@ describe("M0 gate scripts and documentation", () => {
     ]);
     expect(addonFail.status).not.toBe(0);
     expect(addonFail.stderr).toContain("missing the expected PineTS packages");
+
+    const generatedAddon = join(sbomCore, "chartheart-pinets-generated.spdx.json");
+    const generate = runNode("generate-pinets-sbom.mjs", [
+      "--output",
+      generatedAddon,
+    ]);
+    expect(generate.status).toBe(0);
+    expect(generate.stdout).toContain("SPDX-2.3");
+    expect(generate.stdout).toContain("license=AGPL-3.0-only");
+    const generatedPass = runNode("check-sbom-boundary.mjs", [
+      "--mode",
+      "addon",
+      "--file",
+      generatedAddon,
+    ]);
+    expect(generatedPass.status).toBe(0);
+    expect(generatedPass.stdout).toContain("AGPL-3.0-only");
   });
 });

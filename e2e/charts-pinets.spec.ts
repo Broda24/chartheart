@@ -421,7 +421,9 @@ test("opt-in AGPL Pine preview loads a sample indicator, strategy markers and va
   // Invalid custom Pine script fails cleanly with a visible alert, no stack
   // frames or paths, and leaves the preview usable for a valid script.
   const scriptInput = frame.getByTestId("pinets-script-input");
-  await expect(frame.getByLabel("Pine script")).toBeVisible();
+  await expect(
+    frame.getByLabel("Pine script", { exact: true }),
+  ).toBeVisible();
   await scriptInput.fill('//@version=6\nindicator("Broken Preview", overlay=true\nplot(close)');
   await frame.getByRole("button", { name: "Run Pine script" }).click();
   const scriptError = frame.getByTestId("pinets-script-error");
@@ -520,7 +522,9 @@ test("opt-in preview follows theme and viewports accessibly with no forbidden or
   await expect(frame.getByTestId("pinets-agpl-badge")).toContainText(
     "AGPL-3.0-only add-on",
   );
-  await expect(frame.getByLabel("Pine script")).toBeVisible();
+  await expect(
+    frame.getByLabel("Pine script", { exact: true }),
+  ).toBeVisible();
   await expect(frame.getByRole("button", { name: "Run Pine script" })).toBeVisible();
   await expect(frame.getByTestId("pinets-source-link")).toHaveAttribute(
     "href",

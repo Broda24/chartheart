@@ -134,15 +134,10 @@ jobs:
             --image chartheart-pinets:ci \
             --expected-version "${CHARTHEART_VERSION}" \
             --port 18090
-      - name: Generate add-on SPDX SBOM
-        uses: anchore/sbom-action@v0
-        with:
-          image: docker:chartheart-pinets:ci
-          format: spdx-json
-          output-file: chartheart-pinets-${{ env.CHARTHEART_VERSION }}.spdx.json
-          upload-artifact: false
-          upload-release-assets: false
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Generate add-on SPDX SBOM from pinned lockfile
+        run: |
+          node scripts/generate-pinets-sbom.mjs \
+            --output "chartheart-pinets-${CHARTHEART_VERSION}.spdx.json"
       - name: Validate add-on SBOM boundary
         run: |
           node scripts/check-sbom-boundary.mjs \

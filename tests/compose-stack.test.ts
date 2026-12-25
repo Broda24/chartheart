@@ -497,6 +497,7 @@ describe("container build and CI smoke guards", () => {
     expect(pinetsRuns).toContain("npm ci");
     expect(pinetsRuns).toContain("npm test");
     expect(pinetsRuns).toContain("verify-pinets-image.mjs");
+    expect(pinetsRuns).toContain("generate-pinets-sbom.mjs");
     expect(pinetsRuns).toContain("check-sbom-boundary.mjs");
     expect(ciText).toContain("check-license-boundary.mjs");
   });

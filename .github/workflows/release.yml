@@ -221,14 +221,12 @@ jobs:
           upload-release-assets: false
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Generate SPDX SBOM for published AGPL add-on image
-        uses: anchore/sbom-action@v0
-        with:
-          image: ${{ steps.pinets-meta.outputs.image }}@${{ steps.build-pinets.outputs.digest }}
-          format: spdx-json
-          output-file: chartheart-pinets-${{ needs.validate.outputs.version }}.spdx.json
-          upload-artifact: false
-          upload-release-assets: false
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/generate-pinets-sbom.mjs \
+            --output "chartheart-pinets-${VERSION}.spdx.json"
       - name: Validate SBOM outputs and AGPL boundary
         env:
           VERSION: ${{ needs.validate.outputs.version }}

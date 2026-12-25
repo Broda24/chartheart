@@ -197,11 +197,12 @@ the orchestrator after integration/tag runs.
   `@luxalgo/vela-pinets` 0.3.8, `pinets` 0.13.2. The core manifests,
   `pnpm-lock.yaml`, `.dockerignore`/`deploy/Dockerfile`, core image and core
   SBOM contain no `pinets`, `@luxalgo/vela-pinets` or `@vela-pinets`;
-  `scripts/check-license-boundary.mjs` validates both sides of the boundary
-  and `scripts/check-sbom-boundary.mjs` validates core (no PineTS) and add-on
-  (AGPL/PineTS) SPDX SBOMs. Measured add-on budgets: main preview bundle
+  `scripts/check-license-boundary.mjs` validates both sides of the boundary;
+  `scripts/generate-pinets-sbom.mjs` generates the add-on SPDX SBOM from its
+  pinned lockfile and `scripts/check-sbom-boundary.mjs` validates core (no
+  PineTS) and add-on (AGPL/PineTS) SPDX SBOMs. Measured add-on budgets: main preview bundle
   ≤1,100,000 B gzip and self-hosted `pine-worker.js` Pine chunk ≤600,000 B
-  gzip (measured add-on preview `718,201 B` gzip; worker `273,089 B` gzip;
+  gzip (measured add-on preview `715,457 B` gzip; worker `273,089 B` gzip;
   separate from the core chart chunk); the worker is loaded via `workerUrl` under
   `worker-src 'self'` (no `blob:` worker), and the Vite build strips the
   unused inline Blob worker literal from the main bundle.
