@@ -207,16 +207,19 @@ describe("release workflow", () => {
   it("publishes immutable tags, OCI labels, SBOM, Cosign signature and verified clean install", () => {
     const publishRuns = runStepRuns(release.jobs["publish-image"]).join("\n");
     expect(releaseText).toContain("platforms: linux/amd64");
-    expect(releaseText).toContain("docker/build-push-action@v6");
-    expect(releaseText).toContain("docker/login-action@v3");
+    expect(releaseText).toMatch(/uses: docker\/build-push-action@v\d+/);
+    expect(releaseText).toMatch(/uses: docker\/login-action@v\d+/);
+    expect(releaseText).toMatch(/uses: docker\/setup-buildx-action@v\d+/);
+    expect(releaseText).toMatch(/uses: actions\/upload-artifact@v\d+/);
+    expect(releaseText).toMatch(/uses: actions\/download-artifact@v\d+/);
     expect(releaseText).toContain("org.opencontainers.image.source");
     expect(releaseText).toContain("org.opencontainers.image.revision");
     expect(releaseText).toContain("org.opencontainers.image.version");
     expect(publishRuns).toContain("imagetools inspect");
     expect(publishRuns).toContain("refusing to overwrite");
-    expect(releaseText).toContain("anchore/sbom-action@v0");
+    expect(releaseText).toMatch(/uses: anchore\/sbom-action@v\d+/);
     expect(releaseText).toContain("format: spdx-json");
-    expect(releaseText).toContain("sigstore/cosign-installer@v3");
+    expect(releaseText).toMatch(/uses: sigstore\/cosign-installer@v\d+/);
     expect(releaseText).toContain("cosign sign --yes");
     expect(releaseText).toContain("cosign verify");
     expect(releaseText).toContain('ghcr.io/${owner}/chartheart');
