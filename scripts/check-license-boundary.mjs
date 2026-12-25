@@ -109,6 +109,54 @@ function checkLockfile(root) {
   return violationLines;
 }
 
+function checkVelaNotices(root) {
+  const requiredFiles = [
+    ["THIRD-PARTY-NOTICES.md", ["Vela", "LuxAlgo", "ATTRIBUTION REQUIREMENT"]],
+    ["licenses/vela/LICENSE", ["Apache License", "Version 2.0"]],
+    ["licenses/vela/NOTICE", ["LuxAlgo", "ATTRIBUTION REQUIREMENT"]],
+    ["apps/web/public/third-party-notices.txt", ["Vela", "LuxAlgo"]],
+    ["apps/web/public/vela-NOTICE.txt", ["LuxAlgo"]],
+    ["apps/web/public/vela-LICENSE.txt", ["Apache License"]],
+  ];
+  for (const [relativePath, markers] of requiredFiles) {
+    const filePath = join(root, relativePath);
+    if (!existsSync(filePath)) {
+      fail(`missing Vela attribution file: ${relativePath}`);
+    }
+    const text = readFileSync(filePath, "utf8");
+    for (const marker of markers) {
+      if (!text.includes(marker)) {
+        fail(`Vela attribution file ${relativePath} is missing marker: ${marker}`);
+      }
+    }
+  }
+  const dockerfilePath = join(root, "deploy", "Dockerfile");
+  if (!existsSync(dockerfilePath)) {
+    fail("missing deploy/Dockerfile for Vela notice shipment check");
+  }
+  const dockerfile = readFileSync(dockerfilePath, "utf8");
+  for (const marker of [
+    "COPY THIRD-PARTY-NOTICES.md ./",
+    "COPY licenses ./licenses",
+  ]) {
+    if (!dockerfile.includes(marker)) {
+      fail(`deploy/Dockerfile must ship Vela notices (${marker})`);
+    }
+  }
+  const webManifestPath = join(root, "apps", "web", "package.json");
+  if (existsSync(webManifestPath)) {
+    const manifest = JSON.parse(readFileSync(webManifestPath, "utf8"));
+    for (const name of ["@luxalgo/vela", "@luxalgo/vela-ui"]) {
+      const version = manifest.dependencies?.[name];
+      if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version)) {
+        fail(
+          `apps/web/package.json must pin an exact stable ${name} version (found ${String(version)})`,
+        );
+      }
+    }
+  }
+}
+
 function main() {
   const options = parseArgs(process.argv.slice(2));
   const root = resolve(options.root);
@@ -124,8 +172,9 @@ function main() {
       `forbidden optional AGPL packages in pnpm-lock.yaml: ${lockfileViolations.slice(0, 5).join(" | ")}`,
     );
   }
+  checkVelaNotices(root);
   process.stdout.write(
-    `license-boundary: PASS (checked ${String(checked)} manifest(s) and pnpm-lock.yaml; no pinets or @luxalgo/vela-pinets in the core workspace)\n`,
+    `license-boundary: PASS (checked ${String(checked)} manifest(s), pnpm-lock.yaml and Vela attribution/NOTICE/LICENSE files; no pinets or @luxalgo/vela-pinets in the core workspace)\n`,
   );
 }
 

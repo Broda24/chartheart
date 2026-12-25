@@ -371,6 +371,50 @@ async function main() {
     fail("release news calendar endpoint returned an invalid snapshot shape");
   }
 
+  const chartUnauth = await fetchText(
+    `${baseUrl}/api/market/chart/bars?symbol=BTC-USD&timeframe=1h`,
+  );
+  if (chartUnauth.status !== 401) {
+    fail("release chart history endpoint is accessible without a session");
+  }
+  const chartResponse = await fetchText(
+    `${baseUrl}/api/market/chart/bars?symbol=BTC-USD&timeframe=1h`,
+    { headers: { cookie: loginCookie } },
+  );
+  if (chartResponse.status === 200) {
+    const chartHistory = parseJson(chartResponse.body, "release chart history");
+    if (
+      chartHistory.symbol !== "BTC-USD" ||
+      chartHistory.timeframe !== "1h" ||
+      chartHistory.source !== "coinbase" ||
+      chartHistory.venue !== "Coinbase" ||
+      !Array.isArray(chartHistory.bars) ||
+      !["ready", "empty"].includes(chartHistory.status)
+    ) {
+      fail("release chart history endpoint returned an invalid shape");
+    }
+  } else if (chartResponse.status === 502 || chartResponse.status === 503) {
+    const chartError = parseJson(chartResponse.body, "release chart error");
+    if (
+      typeof chartError.error?.code !== "string" ||
+      typeof chartError.error?.message !== "string"
+    ) {
+      fail("release chart history endpoint returned an invalid provider error");
+    }
+  } else {
+    fail(
+      `release chart history endpoint failed with status ${chartResponse.status}`,
+    );
+  }
+  const noticesResponse = await fetchText(`${baseUrl}/third-party-notices.txt`);
+  if (
+    noticesResponse.status !== 200 ||
+    !noticesResponse.body.includes("LuxAlgo") ||
+    !noticesResponse.body.includes("ATTRIBUTION REQUIREMENT")
+  ) {
+    fail("release image did not serve the Vela attribution notice");
+  }
+
   const migrated = parseJson(
     composeOut(["exec", "-T", "app", "node", "packages/db/dist/cli.js", "migrate"]),
     "migrate",

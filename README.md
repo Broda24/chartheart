@@ -25,9 +25,13 @@ milestone.
 > worker, three-container Compose stack (`app`, `worker`, `postgres`) with
 > resource caps, Argon2id sessions with reset CLI/rate limiting, AES-256-GCM
 > Secret Vault with keyring Docker secret/rotation CLI, provider settings,
-> append-only Audit Log and keyless Coinbase quote feed. Charts and Quant views
-> arrive in later milestones. M0 live release details, digest and runbooks are
-> preserved in [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md).
+> append-only Audit Log and keyless Coinbase quote feed. The M2 Chart
+> Workspace foundation now embeds Vela™ behind a lazy Charts route, fed by the
+> authenticated server-side Coinbase bar bridge with dark/light host themes,
+> attribution/license notices and loading/error/empty states; deeper history,
+> live streaming and symbol search follow in M2 tickets. M0 live release
+> details, digest and runbooks are preserved in
+> [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md).
 
 ## Repository layout
 
@@ -69,8 +73,8 @@ pnpm typecheck      # TypeScript strict typecheck across all workspaces
 pnpm lint           # typed ESLint across the repository
 pnpm test           # Vitest unit/integration tests
 pnpm build          # build web app and TypeScript workspaces
-pnpm bundle-budget  # shell + Market Pulse JS gzip budget ≤300 kB
-pnpm license-boundary # core manifests/lockfile exclude pinets AGPL add-on
+pnpm bundle-budget  # shell + Market Pulse ≤300 kB and lazy Chart route ≤650 kB gzip
+pnpm license-boundary # AGPL boundary plus Vela attribution/NOTICE/LICENSE shipment
 pnpm secret-scan    # deterministic local secret scan of tracked/staged files
 pnpm verify         # all checks in CI order incl. build, bundle and license gates
 ```
@@ -553,10 +557,44 @@ validation/display foundation (`packages/shared/src/market-snapshot.ts`,
   snapshot data (BYOK). Without Alpaca credentials the US group is an explicit
   gap with no rows; sparse valid provider payloads report partial coverage and
   missing symbols without fabricating missing rows.
-- **Chart route shell** (`/charts?symbol=...`): the SPA chart route reads the
-  requested symbol context and renders an explicit M2 Vela placeholder; Watchlist
-  and Top Movers symbols link to it from Market Pulse and the top bar includes a
-  Charts link. Live chart rendering arrives in M2.
+- **Chart Workspace foundation** (`/charts`, `/charts?symbol=...`): the
+  Charts route lazy-loads the Vela workspace chunk only when opened, so Market
+  Pulse does not load the chart bundle. The default symbol is `BTC-USD`;
+  Watchlist and Top Movers symbols link to the route with their symbol context.
+  Writes nothing to provider APIs from the browser: the Vela `DataProvider`
+  reads `GET /api/market/chart/bars?symbol=BTC-USD&timeframe=1h` (Admin
+  session required, `Cache-Control: no-store`), which returns canonical
+  validated Coinbase bars with source, venue, symbol, timeframe, delay tier,
+  freshness, as-of/fetched timestamps and snapshot identity. Provider failures
+  return explicit safe errors (HTTP 502/503 with `code`/`reason`/`message`) and
+  cached validated bars are labelled stale, never live. The host legend/status
+  renders accessible DOM labels for symbol, timeframe, venue, source,
+  freshness, delay, last price, OHLC, bar count and timestamp; Vela renders
+  candles on canvas with its default attribution mark visible, plus host
+  “Vela™”/Apache-2.0/license-notice footer links. The host theme switch calls
+  `ws.setTheme` with Chartheart dark/light tokens (`#131722` / `#ffffff`).
+  Loading, provider error and empty states preserve the workspace panel and
+  name the missing dependency (Chartheart API, Coinbase provider, empty bar
+  series, or unsupported catalog symbol); unsupported symbols such as
+  Alpaca-backed equities show an explicit gap instead of fabricated candles.
+  Deeper pagination, live streaming and symbol search arrive in the next M2
+  ticket.
+- **Vela attribution and license shipment**: `@luxalgo/vela` 0.11.7 and
+  `@luxalgo/vela-ui` 0.4.7 are pinned exact versions (Apache-2.0, no
+  `pinets`/`@luxalgo/vela-pinets`). `THIRD-PARTY-NOTICES.md`,
+  `licenses/vela/{LICENSE,NOTICE}` and the web-served
+  `/third-party-notices.txt`, `/vela-LICENSE.txt` and `/vela-NOTICE.txt` are
+  shipped by the Docker image and Vite dist; `pnpm license-boundary` checks
+  them and the exact Vela pins.
+- **Chart fixtures & tests**: `scripts/coinbase-fixture-server.mjs` exposes
+  `/__fixture/chart?symbol=BTC-USD&timeframe=1h` with the same deterministic
+  25-bar series as its Coinbase candle endpoint. `apps/server/test/chart-history.test.ts`,
+  `apps/web/test/chart-workspace.test.tsx` and `e2e/charts.spec.ts` cover route
+  auth/validation, canonical bar/freshness/error/stale handling, parser/theme
+  tokens/state panels, lazy chunk loading, fixture candle equality, DOM legend
+  values, dark/light themes and viewports, attribution/NOTICE serving and
+  intercepted loading/provider-error/empty states with no console errors in
+  the normal flow.
 - **Offline fixtures & tests**: provider contract tests cover malformed,
   duplicate, out-of-order, unaligned, precision-overflow, OHLC-invariant and
   stale-data cases; Postgres integration tests cover watchlist persistence and
@@ -568,7 +606,9 @@ validation/display foundation (`packages/shared/src/market-snapshot.ts`,
   (`CHARTHEART_ALPACA_BASE_URL`, `CHARTHEART_TREASURY_YIELD_BASE_URL`,
   `CHARTHEART_FED_H10_BASE_URL`, and `CHARTHEART_MARKETDATA_FED_H10_BASE_URL`
   when market data and macro fixtures differ); production defaults remain the
-  official hosts. No live network is used by tests.
+  official hosts. No live network is used by tests. The chart bridge uses the
+  same `CHARTHEART_COINBASE_BASE_URL` fixture override for its validated 1h
+  BTC-USD bars.
 
 See [`deploy/README.md`](deploy/README.md) for the service topology, memory
 caps, healthchecks, Postgres migrations, job queue CLI, secret-file setup,
@@ -604,19 +644,26 @@ Market Pulse navigation; provider settings save/store/test/replace/delete with
 offline fixture, rate-limit retry guidance, optional-key BLS state/gap updates,
 Settings state/capability gaps matching the server API fixture data for the
 full M1 provider registry, locked-vault UI/API denial, secret-absence checks in
-API/DOM/logs and append-only audit rows; the compact design gate in
+API/DOM/logs and append-only audit rows; the M2 Charts workspace
+`e2e/charts.spec.ts` (lazy Vela chunk only on Charts, validated fixture
+candle/legend equality, venue/timeframe/attribution labels, dark/light themes at
+1366×768 and 1920×1080 with no console errors, plus intercepted
+loading/provider-error/empty states); the compact design gate in
 `e2e/design-gate.spec.ts` checking login, Settings and the complete Market
 Pulse at 1366×768 and 1920×1080 in dark/light themes for overflow, accessible
 controls/names/labels, theme switching, WCAG contrast tokens and keyboard
 focus indicators; and the warm-cache startpage performance budget
 `e2e/performance.spec.ts` ≤2.5 s) in the `e2e` job. The `compose-smoke` job also
 exercises the authenticated quote REST snapshot, validation, stale error and
-recovery path, the authenticated macro regime snapshot/score/gaps and the
-news/release calendar snapshot/placeholders/gaps against the same test fixture
-override. The `build` job additionally runs `pnpm bundle-budget` (shell + Market
-Pulse ≤300 kB gzip; measured 95,917 B gzip in v0.2.0 CI run `51801069392`;
-v0.1.0 was 79,044 B) and `pnpm license-boundary` (core manifests/lockfile exclude
-`pinets`/`@luxalgo/vela-pinets`).
+recovery path, the authenticated chart history fixture bars, the authenticated
+macro regime snapshot/score/gaps and the news/release calendar
+snapshot/placeholders/gaps against the same test fixture override. The `build`
+job additionally runs `pnpm bundle-budget` (shell + Market Pulse ≤300 kB gzip
+and lazy Chart route ≤650 kB gzip; v0.2.0 shell measured 95,917 B gzip in CI
+run `51801069392`, v0.1.0 was 79,044 B; the current M2 build measures
+**97,340 B** shell and **509,792 B** Chart route gzip in this worktree) and
+`pnpm license-boundary` (core manifests/lockfile exclude
+`pinets`/`@luxalgo/vela-pinets` and Vela notices/license files ship).
 
 The secret scan exits non-zero on detected credentials or forbidden tracked
 paths (for example `.env` or private key files) and never prints the detected

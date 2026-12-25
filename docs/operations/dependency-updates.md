@@ -20,13 +20,14 @@ Weekly Dependabot checks cover the root pnpm workspace and GitHub Actions:
 | `vela-pine` | `@luxalgo/*`, `pinets` | **Vela/Pine stack treated as one review/update group** |
 | GitHub Actions | `github-actions` ecosystem | Workflow action version bumps |
 
-The `vela-pine` group is deliberately defined even before Vela/Pine arrive in
-M2 so the Vela core and optional Pine packages (`@luxalgo/vela`,
-`@luxalgo/vela-pinets`, `pinets`) are updated and reviewed together as a unit.
-The optional AGPL PineTS add-on remains a separately packaged image/profile
-with its own lockfile/SBOM; the core workspace lockfile and release image must
-stay free of `pinets` and `@luxalgo/vela-pinets` (enforced by
-`pnpm license-boundary`).
+The `vela-pine` group updates the core Vela chart packages (`@luxalgo/vela`,
+`@luxalgo/vela-ui`) and the optional Pine packages (`@luxalgo/vela-pinets`,
+`pinets`) together as one review unit; core Vela and Vela UI are pinned to
+exact stable versions (`0.11.7` / `0.4.7` at ticket 34) and the optional AGPL
+PineTS add-on remains a separately packaged image/profile with its own
+lockfile/SBOM. The core workspace lockfile and release image must stay free of
+`pinets` and `@luxalgo/vela-pinets` (enforced by `pnpm license-boundary`, which
+also checks that Vela attribution/NOTICE/LICENSE files are shipped).
 
 ## Merge, auto-merge and red-CI policy
 
@@ -65,8 +66,10 @@ stay free of `pinets` and `@luxalgo/vela-pinets` (enforced by
 ## Review notes
 
 - Check changelogs/breaking changes for Vela/Pine updates and verify core
-  bundle budgets (shell + Market Pulse ≤300 kB; future lazy Chart core
-  ≤650 kB, Pine chunk separate ≤600 kB).
+  bundle budgets (shell + Market Pulse ≤300 kB; lazy Chart route ≤650 kB;
+  browser Pine chunk separate ≤600 kB). `pnpm bundle-budget` enforces the shell
+  ≤300 kB and lazy Chart route ≤650 kB budgets and rejects chart chunks
+  preloaded by `index.html`.
 - Confirm `pnpm license-boundary` still passes after every dependency change.
 - Dependency changes never introduce local secrets, provider payloads or
   committed build artifacts; the deterministic secret scan remains blocking.

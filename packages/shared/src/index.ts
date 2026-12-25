@@ -269,6 +269,16 @@ export {
 } from "./market-snapshot.js";
 
 export {
+  CHART_HISTORY_SUPPORTED_TIMEFRAMES,
+  chartBarSchema,
+  chartHistoryResponseSchema,
+  isChartHistoryTimeframe,
+  type ChartBar,
+  type ChartHistoryResponse,
+  type ChartHistoryTimeframe,
+} from "./chart.js";
+
+export {
   MARKET_TIMEFRAMES,
   TIMEFRAME_DURATION_MS,
   alignTimestampToTimeframe,

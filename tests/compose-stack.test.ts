@@ -293,6 +293,20 @@ describe("Compose core stack topology", () => {
 });
 
 describe("container build and CI smoke guards", () => {
+  it("ships Vela attribution notices and license files in the Docker image", () => {
+    expect(dockerfileText).toContain("COPY THIRD-PARTY-NOTICES.md ./");
+    expect(dockerfileText).toContain("COPY licenses ./licenses");
+    expect(
+      existsSync(join(repoRoot, "apps", "web", "public", "third-party-notices.txt")),
+    ).toBe(true);
+    expect(
+      existsSync(join(repoRoot, "apps", "web", "public", "vela-LICENSE.txt")),
+    ).toBe(true);
+    expect(
+      existsSync(join(repoRoot, "apps", "web", "public", "vela-NOTICE.txt")),
+    ).toBe(true);
+  });
+
   it("builds one shared core image with a non-root runtime user", () => {
     expect(dockerfileText).toContain("pnpm install --frozen-lockfile");
     expect(dockerfileText).toContain("pnpm build");
@@ -348,6 +362,7 @@ describe("container build and CI smoke guards", () => {
     expect(smokeScript).toContain("waitForQuoteSnapshot");
     expect(smokeScript).toContain("quotePayloadMarker");
     expect(smokeScript).toContain("/api/market/quote/BTC-USD");
+    expect(smokeScript).toContain("/api/market/chart/bars");
     expect(smokeScript).toContain("/api/macro/regime");
     expect(smokeScript).toContain("macro regime snapshot did not match");
     expect(ciText).not.toContain("pull_request_target");
@@ -402,6 +417,7 @@ describe("container build and CI smoke guards", () => {
       existsSync(join(repoRoot, "e2e", "market-snapshot-watchlist.spec.ts")),
     ).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "news-calendar.spec.ts"))).toBe(true);
+    expect(existsSync(join(repoRoot, "e2e", "charts.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "performance.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "playwright.config.ts"))).toBe(true);
   });

@@ -573,6 +573,7 @@ export function WorkspaceShell({
         <main className="workspace workspace-charts">
           <ChartsPage
             symbol={searchParam(path, "symbol")}
+            theme={theme}
             {...(onNavigate === undefined ? {} : { onNavigate })}
           />
         </main>

@@ -485,6 +485,37 @@ function marketFailure(response) {
   return false;
 }
 
+function buildFixtureChart(symbol, timeframe) {
+  if (timeframe !== "1h") {
+    return null;
+  }
+  const spec = CRYPTO_SPECS[symbol];
+  if (spec === undefined) {
+    return null;
+  }
+  const nowHourMs = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
+  const series = buildSeries(spec, spec.precision, nowHourMs);
+  return {
+    symbol,
+    name: spec.name,
+    timeframe,
+    source: "coinbase",
+    sourceLabel: "Coinbase",
+    venue: "Coinbase",
+    delayTier: "real-time",
+    precision: spec.precision,
+    currency: "USD",
+    bars: series.ascending.map((bar) => ({
+      timestampMs: bar.timestampMs,
+      open: formatScaledFixed(bar.openScaled, spec.precision),
+      high: formatScaledFixed(bar.highScaled, spec.precision),
+      low: formatScaledFixed(bar.lowScaled, spec.precision),
+      close: formatScaledFixed(bar.closeScaled, spec.precision),
+      volume: String(bar.volume),
+    })),
+  };
+}
+
 function handleCryptoCandles(response, symbol) {
   requestCount += 1;
   if (marketFailure(response)) {
@@ -726,6 +757,17 @@ const server = createServer((request, response) => {
     }
     if (request.method === "GET" && url.pathname === "/__fixture/market") {
       sendJson(response, 200, buildMarketSummary());
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/__fixture/chart") {
+      const symbol = url.searchParams.get("symbol") ?? "BTC-USD";
+      const timeframe = url.searchParams.get("timeframe") ?? "1h";
+      const chart = buildFixtureChart(symbol, timeframe);
+      if (chart === null) {
+        sendJson(response, 404, { error: "unsupported fixture chart" });
+        return;
+      }
+      sendJson(response, 200, chart);
       return;
     }
     if (request.method === "POST" && url.pathname === "/__fixture/state") {

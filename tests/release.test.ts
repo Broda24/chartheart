@@ -255,7 +255,9 @@ describe("release workflow", () => {
       "/api/auth/login",
       "/api/settings/providers",
       "/api/market/quote/BTC-USD",
+      "/api/market/chart/bars",
       "/api/news/calendar",
+      "/third-party-notices.txt",
       "HostConfig.Memory",
       "worker-health",
     ]) {
@@ -460,6 +462,162 @@ describe("M0 gate scripts and documentation", () => {
     ]);
     expect(fail.status).not.toBe(0);
     expect(fail.stderr).toContain("gzip budget exceeded");
+  });
+
+  it("enforces the lazy Chart route gzip budget and detects eagerly referenced chart chunks", () => {
+    const passDist = makeTempDir("chartheart-chart-budget-pass-");
+    mkdirSync(join(passDist, "assets"), { recursive: true });
+    mkdirSync(join(passDist, ".vite"), { recursive: true });
+    writeFileSync(
+      join(passDist, "index.html"),
+      '<div id="root"></div><script type="module" src="/assets/index.js"></script>',
+      "utf8",
+    );
+    writeFileSync(join(passDist, "assets", "index.js"), "console.log('shell');\n");
+    writeFileSync(
+      join(passDist, "assets", "ChartsWorkspace-abc.js"),
+      "console.log('lazy chart');\n",
+    );
+    writeFileSync(
+      join(passDist, ".vite", "manifest.json"),
+      JSON.stringify({
+        "index.html": {
+          file: "assets/index.js",
+          isEntry: true,
+          dynamicImports: ["src/chart/ChartsWorkspace.tsx"],
+        },
+        "src/chart/ChartsWorkspace.tsx": {
+          file: "assets/ChartsWorkspace-abc.js",
+          isDynamicEntry: true,
+          imports: ["index.html"],
+        },
+      }),
+      "utf8",
+    );
+    const pass = runNode("check-bundle-budget.mjs", ["--dist-dir", passDist]);
+    expect(pass.status).toBe(0);
+    expect(pass.stdout).toContain("shell+Market Pulse");
+    expect(pass.stdout).toContain("chart route");
+    expect(pass.stdout).toContain("ChartsWorkspace-abc.js");
+
+    const failDist = makeTempDir("chartheart-chart-budget-fail-");
+    mkdirSync(join(failDist, "assets"), { recursive: true });
+    mkdirSync(join(failDist, ".vite"), { recursive: true });
+    writeFileSync(
+      join(failDist, "index.html"),
+      '<script type="module" src="/assets/index.js"></script>',
+      "utf8",
+    );
+    writeFileSync(join(failDist, "assets", "index.js"), "console.log('shell');\n");
+    writeFileSync(
+      join(failDist, "assets", "ChartsWorkspace-large.js"),
+      randomBytes(660_000),
+    );
+    writeFileSync(
+      join(failDist, ".vite", "manifest.json"),
+      JSON.stringify({
+        "index.html": {
+          file: "assets/index.js",
+          isEntry: true,
+          dynamicImports: ["src/chart/ChartsWorkspace.tsx"],
+        },
+        "src/chart/ChartsWorkspace.tsx": {
+          file: "assets/ChartsWorkspace-large.js",
+          isDynamicEntry: true,
+          imports: ["index.html"],
+        },
+      }),
+      "utf8",
+    );
+    const overBudget = runNode("check-bundle-budget.mjs", [
+      "--dist-dir",
+      failDist,
+    ]);
+    expect(overBudget.status).not.toBe(0);
+    expect(overBudget.stderr).toContain("chart route gzip budget exceeded");
+
+    const eagerDist = makeTempDir("chartheart-chart-budget-eager-");
+    mkdirSync(join(eagerDist, "assets"), { recursive: true });
+    mkdirSync(join(eagerDist, ".vite"), { recursive: true });
+    writeFileSync(
+      join(eagerDist, "index.html"),
+      '<script type="module" src="/assets/index.js"></script>' +
+        '<link rel="modulepreload" href="/assets/ChartsWorkspace-abc.js">',
+      "utf8",
+    );
+    writeFileSync(join(eagerDist, "assets", "index.js"), "console.log('shell');\n");
+    writeFileSync(
+      join(eagerDist, "assets", "ChartsWorkspace-abc.js"),
+      "console.log('lazy chart');\n",
+    );
+    const eager = runNode("check-bundle-budget.mjs", ["--dist-dir", eagerDist]);
+    expect(eager.status).not.toBe(0);
+    expect(eager.stderr).toContain("would load eagerly");
+    writeFileSync(
+      join(eagerDist, ".vite", "manifest.json"),
+      JSON.stringify({
+        "index.html": {
+          file: "assets/index.js",
+          isEntry: true,
+          dynamicImports: ["src/chart/ChartsWorkspace.tsx"],
+        },
+        "src/chart/ChartsWorkspace.tsx": {
+          file: "assets/ChartsWorkspace-abc.js",
+          isDynamicEntry: true,
+          imports: ["index.html"],
+        },
+      }),
+      "utf8",
+    );
+    const eagerManifest = runNode("check-bundle-budget.mjs", [
+      "--dist-dir",
+      eagerDist,
+    ]);
+    expect(eagerManifest.status).not.toBe(0);
+    expect(eagerManifest.stderr).toContain("would load eagerly");
+  });
+
+  it("pins Vela versions and ships attribution, NOTICE and LICENSE with the core image and web distribution", () => {
+    const webPackage = JSON.parse(
+      readFileSync(join(repoRoot, "apps", "web", "package.json"), "utf8"),
+    ) as { dependencies?: Record<string, string> };
+    expect(webPackage.dependencies?.["@luxalgo/vela"]).toBe("0.11.7");
+    expect(webPackage.dependencies?.["@luxalgo/vela-ui"]).toBe("0.4.7");
+    expect(webPackage.dependencies?.["@luxalgo/vela-pinets"]).toBeUndefined();
+    expect(webPackage.dependencies?.pinets).toBeUndefined();
+
+    for (const [path, expected] of [
+      ["THIRD-PARTY-NOTICES.md", ["Vela", "LuxAlgo", "ATTRIBUTION REQUIREMENT"]],
+      ["licenses/vela/LICENSE", ["Apache License", "Version 2.0"]],
+      ["licenses/vela/NOTICE", ["ATTRIBUTION REQUIREMENT", "LuxAlgo"]],
+      ["apps/web/public/third-party-notices.txt", ["Vela", "LuxAlgo"]],
+      ["apps/web/public/vela-NOTICE.txt", ["LuxAlgo"]],
+      ["apps/web/public/vela-LICENSE.txt", ["Apache License"]],
+    ] as const) {
+      expect(existsSync(join(repoRoot, path))).toBe(true);
+      const text = readFileSync(join(repoRoot, path), "utf8");
+      for (const marker of expected) {
+        expect(text, path).toContain(marker);
+      }
+    }
+
+    const dockerfile = readFileSync(join(repoRoot, "deploy", "Dockerfile"), "utf8");
+    expect(dockerfile).toContain("COPY THIRD-PARTY-NOTICES.md ./");
+    expect(dockerfile).toContain("COPY licenses ./licenses");
+
+    const workspaceSource = readFileSync(
+      join(repoRoot, "apps", "web", "src", "chart", "ChartsWorkspace.tsx"),
+      "utf8",
+    );
+    for (const marker of [
+      "https://velacharts.dev",
+      "Vela™",
+      "/third-party-notices.txt",
+      "setTheme",
+      "chartheartVelaTheme",
+    ]) {
+      expect(workspaceSource).toContain(marker);
+    }
   });
 
   it("configures grouped Vela/Pine Dependabot updates and documents the policy", () => {

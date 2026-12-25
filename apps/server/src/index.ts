@@ -60,7 +60,10 @@ export type {
   ProviderConnectionTestResult,
 } from "./provider/index.js";
 export { MarketDataService } from "./marketdata/service.js";
-export type { MarketDataServiceOptions } from "./marketdata/service.js";
+export type {
+  ChartHistoryLookup,
+  MarketDataServiceOptions,
+} from "./marketdata/service.js";
 export {
   DEFAULT_ALPACA_BASE_URL,
   DEFAULT_FED_H10_BASE_URL,

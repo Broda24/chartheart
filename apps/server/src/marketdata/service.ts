@@ -3,8 +3,13 @@ import {
   ProviderDataError,
   SNAPSHOT_TILE_LABELS,
   catalogInstrumentFor,
+  chartHistoryResponseSchema,
   compareDecimalStrings,
   createSnapshotIdentity,
+  isChartHistoryTimeframe,
+  type ChartHistoryResponse,
+  type ChartHistoryTimeframe,
+  type Logger,
   cryptoMajorInstruments,
   evaluateFreshness,
   marketSnapshotResponseSchema,
@@ -36,7 +41,6 @@ import {
   type TopMoversResponse,
   type WatchlistItem,
   type WatchlistResponse,
-  type Logger,
 } from "@chartheart/shared";
 import { MarketProviderError, toMarketSurfaceError } from "./errors.js";
 import {
@@ -314,6 +318,17 @@ function gapMoverGroup(
     error,
   };
 }
+
+export type ChartHistoryLookup =
+  | {
+      readonly ok: true;
+      readonly history: ChartHistoryResponse;
+    }
+  | {
+      readonly ok: false;
+      readonly error: MarketProviderError;
+      readonly occurredAt: string;
+    };
 
 export class MarketDataService {
   readonly #clock: () => Date;
@@ -1071,6 +1086,132 @@ export class MarketDataService {
       generatedAt: safeDate(this.#clock).toISOString(),
       tiles,
     });
+  }
+
+  async getChartHistory(
+    instrument: MarketInstrumentDefinition,
+    timeframe: ChartHistoryTimeframe,
+  ): Promise<ChartHistoryLookup> {
+    if (instrument.source !== "coinbase" || !isChartHistoryTimeframe(timeframe)) {
+      return {
+        ok: false,
+        occurredAt: safeDate(this.#clock).toISOString(),
+        error: new MarketProviderError({
+          code: "invalid_payload",
+          reason: "unsupported_timeframe",
+          message: "The requested chart history series is not supported.",
+          retryable: false,
+        }),
+      };
+    }
+    const lookup = await this.#loadCoinbase(instrument);
+    if (!lookup.ok) {
+      return {
+        ok: false,
+        error: lookup.error,
+        occurredAt: lookup.occurredAt,
+      };
+    }
+    const snapshot = lookup.value;
+    if (snapshot.timeframe !== timeframe) {
+      return {
+        ok: false,
+        occurredAt: lookup.occurredAt,
+        error: new MarketProviderError({
+          code: "invalid_payload",
+          reason: "timeframe_mismatch",
+          message: "The provider returned a different chart timeframe than requested.",
+          retryable: false,
+        }),
+      };
+    }
+    const generatedAt = safeDate(this.#clock).toISOString();
+    const staleAfterMs = staleAfterMsForBar(snapshot.source, snapshot.timeframe);
+    const error =
+      lookup.refreshError === null
+        ? null
+        : toMarketSurfaceError(lookup.refreshError, lookup.occurredAt);
+    if (snapshot.bars.length === 0) {
+      const empty: ChartHistoryResponse = chartHistoryResponseSchema.parse({
+        status: "empty",
+        generatedAt,
+        symbol: instrument.symbol,
+        name: instrument.name,
+        assetClass: instrument.assetClass,
+        precision: instrument.precision,
+        currency: instrument.currency,
+        tickSize: instrument.tickSize,
+        timeframe: snapshot.timeframe,
+        source: snapshot.source,
+        sourceLabel: instrument.sourceLabel,
+        venue: snapshot.venue,
+        delayTier: snapshot.delayTier,
+        freshness: "missing",
+        asOf: null,
+        fetchedAt: null,
+        staleAfterMs,
+        snapshotId: null,
+        snapshotHash: null,
+        dataOrigin: snapshot.dataOrigin,
+        demoLabel: snapshot.demoLabel,
+        bars: [],
+        error,
+      });
+      return { ok: true, history: empty };
+    }
+    const bars = snapshot.bars.map((bar) => ({
+      timestampMs: bar.timestampMs,
+      open: bar.open,
+      high: bar.high,
+      low: bar.low,
+      close: bar.close,
+      volume: bar.volume,
+    }));
+    const latest = snapshot.bars[snapshot.bars.length - 1];
+    if (latest === undefined) {
+      return {
+        ok: false,
+        occurredAt: lookup.occurredAt,
+        error: new MarketProviderError({
+          code: "invalid_payload",
+          reason: "empty_series",
+          message: "Coinbase returned no validated chart bars.",
+          retryable: false,
+        }),
+      };
+    }
+    const assessment = this.#assessment(
+      latest.timestampMs,
+      staleAfterMs,
+      snapshot.delayTier,
+      lookup.refreshError !== null,
+    );
+    const history = chartHistoryResponseSchema.parse({
+      status: "ready",
+      generatedAt,
+      symbol: instrument.symbol,
+      name: instrument.name,
+      assetClass: instrument.assetClass,
+      precision: instrument.precision,
+      currency: instrument.currency,
+      tickSize: instrument.tickSize,
+      timeframe: snapshot.timeframe,
+      source: snapshot.source,
+      sourceLabel: instrument.sourceLabel,
+      venue: snapshot.venue,
+      delayTier: snapshot.delayTier,
+      freshness: assessment.state,
+      asOf: iso(latest.timestampMs),
+      fetchedAt: iso(lookup.fetchedAtMs),
+      staleAfterMs,
+      snapshotId: snapshot.snapshotId,
+      snapshotHash: snapshot.snapshotHash,
+      dataOrigin: snapshot.dataOrigin,
+      demoLabel: snapshot.demoLabel,
+      bars,
+      error,
+    });
+    return { ok: true, history };
   }
 
   async getWatchlist(symbols: readonly string[]): Promise<WatchlistResponse> {
