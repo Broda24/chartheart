@@ -6,13 +6,15 @@ auditable AI Quant without order execution. This repository holds the pnpm
 TypeScript monorepo that will deliver the Docker Compose stack milestone by
 milestone.
 
-> **Status:** Walking-skeleton core stack (tickets 23–24): pnpm workspace,
-> React/Vite SPA shell served by Fastify, `/health` with Postgres status,
-> expand/contract Postgres migrations, a Postgres-backed job queue and worker
-> heartbeat, and the three-container Compose stack (`app`, `worker`,
-> `postgres`) with resource caps. Product features, auth, Secret Vault and
-> market providers arrive in later tickets. Live GitHub repository hardening
-> status is recorded in the GitHub hardening runbook.
+> **Status:** Walking-skeleton core stack (tickets 23–25): pnpm workspace,
+> React/Vite SPA shell served by Fastify with first-run setup, login and a
+> protected workspace shell, `/health` with Postgres status, expand/contract
+> Postgres migrations, a Postgres-backed job queue and worker heartbeat, the
+> three-container Compose stack (`app`, `worker`, `postgres`) with resource
+> caps, and hardened single-Admin sessions with a container password-reset CLI.
+> Secret Vault, market providers and product views arrive in later tickets.
+> Live GitHub repository hardening status is recorded in the GitHub hardening
+> runbook.
 
 ## Repository layout
 
@@ -61,16 +63,70 @@ GitHub-hosted runner):
 
 ```bash
 cp .env.example .env   # local placeholders only; never commit .env
+export CHARTHEART_SETUP_TOKEN="$(openssl rand -hex 32)"
 docker compose up -d --wait
 curl --fail http://127.0.0.1:3000/health
-docker compose down
 ```
 
+Open `http://127.0.0.1:3000` and create the single Admin with the configured
+setup token. The token is required only for first-run setup; once the Admin
+exists setup is permanently closed (even if the token is removed). Remove the
+token from the environment after setup (`docker compose down` first if you
+exported it in your shell). Only the app port is published.
+
+For file/secret delivery, mount a secret file and set
+`CHARTHEART_SETUP_TOKEN_FILE=/run/secrets/chartheart_setup_token` instead of the
+env variable; see [`deploy/README.md`](deploy/README.md) for the Compose override
+snippet. Never commit tokens, passwords or real `.env` values.
+
+### Admin authentication, sessions and password reset
+
+Chartheart has exactly one Admin account and no signup, registration or
+user-management routes. First-run setup requires the configured one-time setup
+token (timing-safe comparison); passwords need at least 12 characters and are
+stored as Argon2id hashes. Login failures are throttled with exponential backoff
+persisted in Postgres; sessions rotate on login, are stored hashed in Postgres,
+and enforce a 12-hour idle timeout plus a 7-day absolute expiry. The session
+cookie is `HttpOnly`, `SameSite=Lax`, `Path=/`, and `Secure` when
+`CHARTHEART_PUBLIC_ORIGIN` uses `https://` (or behind a trusted TLS proxy).
+Mutating API requests require matching `Origin` and `Sec-Fetch-Site: same-origin`
+plus the session CSRF token (`X-CSRF-Token`) for authenticated actions; no
+wildcard CORS is configured.
+
+Reset the Admin password from the host through the container CLI. Provide the
+new password on stdin (recommended; never as a process argument) or via
+`CHARTHEART_NEW_ADMIN_PASSWORD`:
+
+```bash
+printf '%s\n' "$NEW_PASSWORD" | \
+  docker compose exec -T app node packages/db/dist/cli.js reset-password
+```
+
+The CLI validates ≥12 characters, rehashes with Argon2id, revokes all sessions
+and clears login throttling. Workspace routes redirect to `/setup` before first
+run and to `/login` otherwise; `/health` stays public.
+
 See [`deploy/README.md`](deploy/README.md) for the service topology, memory
-caps, healthchecks, Postgres migrations, job queue CLI and
-`scripts/compose-smoke.mjs`. The core stack has `app` (SPA + API), `worker`
-and `postgres` containers; only the app port is published and Postgres data is
-stored in a named volume.
+caps, healthchecks, Postgres migrations, job queue CLI, reverse-proxy/TLS
+configuration and `scripts/compose-smoke.mjs`. The core stack has `app` (SPA +
+API), `worker` and `postgres` containers; only the app port is published and
+Postgres data is stored in a named volume.
+
+`pnpm test` runs unit/API tests and skips the real Postgres integration tests
+when `CHARTHEART_TEST_DATABASE_URL` is unset. CI supplies a Postgres service so
+those integration tests run for real. Browser E2E uses Playwright against the
+Compose stack:
+
+```bash
+# Requires Chromium (pnpm exec playwright install chromium) and a fresh stack
+# started with CHARTHEART_SETUP_TOKEN, CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS=8,
+# CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS=30 and CHARTHEART_PUBLIC_ORIGIN.
+E2E_SETUP_TOKEN="$CHARTHEART_SETUP_TOKEN" pnpm test:e2e
+```
+
+CI runs the Playwright auth suite (setup, login, protected-route redirects,
+logout/logout-all, expired session rejection and login throttling) in the `e2e`
+job.
 
 The secret scan exits non-zero on detected credentials or forbidden tracked
 paths (for example `.env` or private key files) and never prints the detected

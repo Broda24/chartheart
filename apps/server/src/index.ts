@@ -4,13 +4,16 @@ import { fileURLToPath } from "node:url";
 import fastifyStatic from "@fastify/static";
 import Fastify from "fastify";
 import type { FastifyBaseLogger, FastifyError, FastifyInstance } from "fastify";
+import type { AuthStore } from "@chartheart/db";
 import {
   APP_NAME,
   createLogger,
   healthResponseSchema,
+  type AuthRuntimeConfig,
   type HealthResponse,
   type Logger,
 } from "@chartheart/shared";
+import { registerAuth } from "./auth.js";
 
 export const SERVER_SERVICE_ID = "app" as const;
 
@@ -21,6 +24,8 @@ export interface BuildServerOptions {
   readonly webDistDir?: string;
   readonly logger?: Logger;
   readonly clock?: () => Date;
+  readonly authStore: AuthStore;
+  readonly authConfig: AuthRuntimeConfig;
 }
 
 function errorCodeOf(error: unknown): string {
@@ -53,7 +58,7 @@ function isSpaRoute(url: string): boolean {
   return !/\.[a-z0-9]+$/i.test(path);
 }
 
-export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
+export function buildServer(options: BuildServerOptions): FastifyInstance {
   const logger = options.logger ?? createLogger();
   const clock = options.clock ?? (() => new Date());
   const databaseCheck: DatabaseHealthCheck =
@@ -64,6 +69,13 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   const app = Fastify({
     loggerInstance: fastifyLogger,
     bodyLimit: 64 * 1024,
+    trustProxy: options.authConfig.trustProxy,
+  });
+
+  registerAuth(app, {
+    store: options.authStore,
+    config: options.authConfig,
+    clock,
   });
 
   if (webDistDir !== undefined) {

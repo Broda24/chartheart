@@ -18,6 +18,10 @@ const projectName = process.env.COMPOSE_PROJECT_NAME ?? "chartheart-smoke";
 const smokeUser = "chartheart_smoke";
 const smokeDb = "chartheart_smoke";
 const smokePassword = ["chartheart", "smoke", "placeholder"].join("-");
+const smokeSetupToken = `smoke-setup-${randomUUID()}-${randomUUID()}`;
+const smokeAdminPassword = ["chartheart", "smoke", "admin", "password", "123"].join("-");
+const smokeNewAdminPassword = ["chartheart", "smoke", "new", "password", "456"].join("-");
+const smokeAdminEmail = "smoke-operator@chartheart.invalid";
 const hostPort = process.env.CHARTHEART_SMOKE_PORT ?? "3000";
 
 const composeEnv = {
@@ -29,6 +33,8 @@ const composeEnv = {
   POSTGRES_PASSWORD: smokePassword,
   WORKER_ID: "smoke-worker",
   LOG_LEVEL: "info",
+  CHARTHEART_SETUP_TOKEN: smokeSetupToken,
+  CHARTHEART_PUBLIC_ORIGIN: `http://127.0.0.1:${hostPort}`,
 };
 
 function fail(message) {
@@ -42,6 +48,7 @@ function invoke(command, args, options = {}) {
     maxBuffer: 64 * 1024 * 1024,
     timeout: options.timeout ?? 300_000,
     env: options.env ?? process.env,
+    ...(options.input === undefined ? {} : { input: options.input }),
   });
   if (result.error) {
     throw new Error(`cannot execute ${command}: ${result.error.message}`);
@@ -238,6 +245,88 @@ async function main() {
     fail("SPA fallback route did not serve the app shell");
   }
 
+  step("checking first-run setup, protected sessions and CLI password reset");
+  const origin = new URL(baseUrl).origin;
+  const mutationHeaders = {
+    origin,
+    "sec-fetch-site": "same-origin",
+    "content-type": "application/json",
+  };
+  const setupResponse = await fetchText(`${baseUrl}/api/auth/setup`, {
+    method: "POST",
+    headers: mutationHeaders,
+    body: JSON.stringify({
+      setupToken: smokeSetupToken,
+      email: smokeAdminEmail,
+      password: smokeAdminPassword,
+    }),
+  });
+  if (setupResponse.status !== 201) {
+    fail(`first-run setup failed with status ${setupResponse.status}`);
+  }
+  const closedResponse = await fetchText(`${baseUrl}/api/auth/setup`, {
+    method: "POST",
+    headers: mutationHeaders,
+    body: JSON.stringify({
+      setupToken: smokeSetupToken,
+      email: smokeAdminEmail,
+      password: smokeAdminPassword,
+    }),
+  });
+  if (closedResponse.status !== 409) {
+    fail(`setup did not close after Admin creation (status ${closedResponse.status})`);
+  }
+  const loginResponse = await fetchText(`${baseUrl}/api/auth/login`, {
+    method: "POST",
+    headers: mutationHeaders,
+    body: JSON.stringify({ email: smokeAdminEmail, password: smokeAdminPassword }),
+  });
+  if (loginResponse.status !== 200) {
+    fail(`login failed with status ${loginResponse.status}`);
+  }
+  const loginCookie = (loginResponse.headers.get("set-cookie") ?? "").split(";")[0];
+  if (!loginCookie.startsWith("chartheart_session=")) {
+    fail("login did not set the session cookie");
+  }
+  const loginBody = parseJson(loginResponse.body, "login");
+  const protectedBefore = await fetchText(`${baseUrl}/api/auth/me`, {
+    headers: { cookie: loginCookie },
+  });
+  if (protectedBefore.status !== 200) {
+    fail(`protected route rejected a valid session (status ${protectedBefore.status})`);
+  }
+  const resetResult = parseJson(
+    composeOut(
+      ["exec", "-T", "app", "node", "packages/db/dist/cli.js", "reset-password"],
+      { input: `${smokeNewAdminPassword}\n` },
+    ),
+    "reset-password",
+  );
+  if (resetResult.adminUpdated !== true || Number(resetResult.sessionsRevoked) < 1) {
+    fail("CLI password reset did not update the Admin and revoke sessions");
+  }
+  const protectedAfterReset = await fetchText(`${baseUrl}/api/auth/me`, {
+    headers: { cookie: loginCookie },
+  });
+  if (protectedAfterReset.status !== 401) {
+    fail("old session was accepted after CLI password reset");
+  }
+  const newLoginResponse = await fetchText(`${baseUrl}/api/auth/login`, {
+    method: "POST",
+    headers: mutationHeaders,
+    body: JSON.stringify({ email: smokeAdminEmail, password: smokeNewAdminPassword }),
+  });
+  if (newLoginResponse.status !== 200) {
+    fail(`login with reset password failed with status ${newLoginResponse.status}`);
+  }
+  const newLoginCookie = (newLoginResponse.headers.get("set-cookie") ?? "").split(";")[0];
+  if (!newLoginCookie.startsWith("chartheart_session=")) {
+    fail("login after reset did not set a new session cookie");
+  }
+  if (typeof loginBody.csrfToken !== "string" || loginBody.csrfToken.length < 20) {
+    fail("login response did not include a CSRF token");
+  }
+
   step("checking expand/contract migrations are idempotent");
   const firstMigrate = parseJson(
     composeOut(["exec", "-T", "app", "node", "packages/db/dist/cli.js", "migrate"]),
@@ -267,7 +356,7 @@ async function main() {
       "SELECT count(*) FROM schema_migrations",
     ]),
   );
-  if (!Number.isFinite(migrationCount) || migrationCount < 2) {
+  if (!Number.isFinite(migrationCount) || migrationCount < 4) {
     fail("expected expand and contract migrations to be recorded");
   }
 
@@ -341,7 +430,22 @@ async function main() {
   const appLogs = invoke("docker", ["logs", appId]);
   const workerLogs = invoke("docker", ["logs", workerId]);
   const combinedLogs = `${appLogs.stdout}\n${appLogs.stderr}\n${workerLogs.stdout}\n${workerLogs.stderr}`;
-  for (const secret of [smokePassword, authToken, cookieValue]) {
+  const rawLoginToken = loginCookie.split("=")[1] ?? "";
+  const rawNewLoginToken = newLoginCookie.split("=")[1] ?? "";
+  for (const secret of [
+    smokePassword,
+    smokeSetupToken,
+    smokeAdminPassword,
+    smokeNewAdminPassword,
+    rawLoginToken,
+    rawNewLoginToken,
+    typeof loginBody.csrfToken === "string" ? loginBody.csrfToken : "",
+    authToken,
+    cookieValue,
+  ]) {
+    if (secret.length === 0) {
+      continue;
+    }
     if (combinedLogs.includes(secret)) {
       fail("secret-like value leaked into container logs");
     }
@@ -379,6 +483,24 @@ async function main() {
   );
   if (persisted.status !== "succeeded" || persisted.result?.echoedMessage !== smokeMessage) {
     fail("job state did not persist across shutdown/restart");
+  }
+  const persistedSession = await fetchText(`${baseUrl}/api/auth/me`, {
+    headers: { cookie: newLoginCookie },
+  });
+  if (persistedSession.status !== 200) {
+    fail("Admin session did not persist across shutdown/restart");
+  }
+  const setupClosedAfterRestart = await fetchText(`${baseUrl}/api/auth/setup`, {
+    method: "POST",
+    headers: mutationHeaders,
+    body: JSON.stringify({
+      setupToken: smokeSetupToken,
+      email: smokeAdminEmail,
+      password: smokeAdminPassword,
+    }),
+  });
+  if (setupClosedAfterRestart.status !== 409) {
+    fail("setup did not stay closed after restart");
   }
   compose(["down", "--timeout", "15"]);
 

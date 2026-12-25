@@ -1,11 +1,13 @@
 import process from "node:process";
 import {
   createDatabasePool,
+  createPostgresAuthStore,
   runMigrations,
   waitForDatabase,
 } from "@chartheart/db";
 import { createLogger, parseServerConfig } from "@chartheart/shared";
 import type { Logger } from "@chartheart/shared";
+import { logAuthConfigState } from "./auth.js";
 import { buildServer } from "./index.js";
 
 function formatConfigError(error: unknown): string {
@@ -44,6 +46,7 @@ async function main(): Promise<void> {
   }
 
   const logger: Logger = createLogger({ level: config.logLevel });
+  logAuthConfigState(logger, config.auth);
   const pool = createDatabasePool(config.databaseUrl);
   pool.on("error", (error) => {
     logger.error(
@@ -56,6 +59,8 @@ async function main(): Promise<void> {
     );
   });
   const app = buildServer({
+    authStore: createPostgresAuthStore(pool),
+    authConfig: config.auth,
     databaseCheck: async () => {
       await pool.query("SELECT 1");
       return true;

@@ -1,4 +1,14 @@
+import { readFileSync } from "node:fs";
 import { z } from "zod";
+import {
+  DEFAULT_LOGIN_THROTTLE,
+  DEFAULT_SESSION_ABSOLUTE_TIMEOUT_MS,
+  DEFAULT_SESSION_IDLE_TIMEOUT_MS,
+  SETUP_TOKEN_MIN_LENGTH,
+  normalizeSetupToken,
+  parsePublicOrigin,
+  type LoginThrottleConfig,
+} from "./auth.js";
 import { LOG_LEVELS, type LogLevel } from "./constants.js";
 
 export const databaseUrlSchema = z
@@ -17,6 +27,39 @@ const databaseEnvSchema = z.object({
   DATABASE_URL: databaseUrlSchema,
 });
 
+const emptyToUndefined = (value: unknown): unknown => {
+  if (typeof value === "string" && value.trim() === "") {
+    return undefined;
+  }
+  return value;
+};
+
+const optionalTrimmedString = z.preprocess(emptyToUndefined, z.string().trim().min(1).optional());
+
+const optionalSeconds = z.preprocess(
+  emptyToUndefined,
+  z.coerce.number().int().min(1).max(31_536_000).optional(),
+);
+
+const optionalBoolean = z.preprocess((value) => {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === "") {
+      return undefined;
+    }
+    if (["true", "1", "yes", "on"].includes(normalized)) {
+      return true;
+    }
+    if (["false", "0", "no", "off"].includes(normalized)) {
+      return false;
+    }
+  }
+  return value;
+}, z.boolean().optional());
+
 const portSchema = z.coerce.number().int().min(1).max(65535);
 const intervalSchema = z.coerce.number().int().min(10).max(600_000);
 const logLevelSchema = z.enum(LOG_LEVELS);
@@ -25,9 +68,26 @@ const serverEnvSchema = z.object({
   DATABASE_URL: databaseUrlSchema,
   CHARTHEART_PORT: portSchema.default(3000),
   CHARTHEART_HOST: z.string().min(1).default("0.0.0.0"),
-  CHARTHEART_WEB_DIST: z.string().min(1).optional(),
+  CHARTHEART_WEB_DIST: optionalTrimmedString,
   LOG_LEVEL: logLevelSchema.default("info"),
+  CHARTHEART_SETUP_TOKEN: optionalTrimmedString,
+  CHARTHEART_SETUP_TOKEN_FILE: optionalTrimmedString,
+  CHARTHEART_PUBLIC_ORIGIN: optionalTrimmedString,
+  CHARTHEART_TRUST_PROXY: optionalBoolean,
+  CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS: optionalSeconds,
+  CHARTHEART_SESSION_ABSOLUTE_TIMEOUT_SECONDS: optionalSeconds,
+  CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS: optionalSeconds,
+  CHARTHEART_LOGIN_BACKOFF_MAX_SECONDS: optionalSeconds,
 });
+
+export interface AuthRuntimeConfig {
+  readonly setupToken?: string;
+  readonly publicOrigin?: string;
+  readonly trustProxy: boolean;
+  readonly sessionIdleTimeoutMs: number;
+  readonly sessionAbsoluteTimeoutMs: number;
+  readonly loginThrottle: LoginThrottleConfig;
+}
 
 export interface ServerConfig {
   readonly databaseUrl: string;
@@ -35,6 +95,7 @@ export interface ServerConfig {
   readonly host: string;
   readonly logLevel: LogLevel;
   readonly webDistDir?: string;
+  readonly auth: AuthRuntimeConfig;
 }
 
 export interface WorkerConfig {
@@ -57,11 +118,100 @@ const workerEnvSchema = z.object({
 
 export type EnvRecord = Readonly<Record<string, string | undefined>>;
 
+export interface ParseServerConfigOptions {
+  readonly readFile?: (path: string) => string;
+}
+
 export function parseDatabaseUrl(env: EnvRecord): string {
   return databaseEnvSchema.parse(env).DATABASE_URL;
 }
 
-export function parseServerConfig(env: EnvRecord): ServerConfig {
+function parseSetupToken(
+  parsed: z.infer<typeof serverEnvSchema>,
+  options: ParseServerConfigOptions,
+): string | undefined {
+  let rawToken: string | undefined;
+  if (parsed.CHARTHEART_SETUP_TOKEN_FILE !== undefined) {
+    const readFile = options.readFile ?? ((path: string) => readFileSync(path, "utf8"));
+    try {
+      rawToken = readFile(parsed.CHARTHEART_SETUP_TOKEN_FILE);
+    } catch {
+      throw new Error("CHARTHEART_SETUP_TOKEN_FILE could not be read");
+    }
+  } else if (parsed.CHARTHEART_SETUP_TOKEN !== undefined) {
+    rawToken = parsed.CHARTHEART_SETUP_TOKEN;
+  }
+
+  if (rawToken === undefined) {
+    return undefined;
+  }
+  const token = normalizeSetupToken(rawToken);
+  if (token.length < SETUP_TOKEN_MIN_LENGTH) {
+    throw new Error(
+      `CHARTHEART setup token must be at least ${SETUP_TOKEN_MIN_LENGTH} characters`,
+    );
+  }
+  return token;
+}
+
+function parseAuthConfig(
+  parsed: z.infer<typeof serverEnvSchema>,
+  options: ParseServerConfigOptions,
+): AuthRuntimeConfig {
+  const sessionIdleTimeoutMs =
+    parsed.CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS !== undefined
+      ? parsed.CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS * 1_000
+      : DEFAULT_SESSION_IDLE_TIMEOUT_MS;
+  const sessionAbsoluteTimeoutMs =
+    parsed.CHARTHEART_SESSION_ABSOLUTE_TIMEOUT_SECONDS !== undefined
+      ? parsed.CHARTHEART_SESSION_ABSOLUTE_TIMEOUT_SECONDS * 1_000
+      : DEFAULT_SESSION_ABSOLUTE_TIMEOUT_MS;
+  if (sessionIdleTimeoutMs > sessionAbsoluteTimeoutMs) {
+    throw new Error("Session idle timeout must not exceed the absolute timeout");
+  }
+
+  const baseDelayMs = (parsed.CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS ?? 2) * 1_000;
+  const maxDelayMs = (parsed.CHARTHEART_LOGIN_BACKOFF_MAX_SECONDS ?? 300) * 1_000;
+  if (baseDelayMs > maxDelayMs) {
+    throw new Error("Login backoff base must not exceed the maximum backoff");
+  }
+
+  const publicOrigin =
+    parsed.CHARTHEART_PUBLIC_ORIGIN === undefined
+      ? undefined
+      : parsePublicOrigin(parsed.CHARTHEART_PUBLIC_ORIGIN);
+  const setupToken = parseSetupToken(parsed, options);
+
+  const auth: {
+    setupToken?: string;
+    publicOrigin?: string;
+    trustProxy: boolean;
+    sessionIdleTimeoutMs: number;
+    sessionAbsoluteTimeoutMs: number;
+    loginThrottle: LoginThrottleConfig;
+  } = {
+    trustProxy: parsed.CHARTHEART_TRUST_PROXY ?? false,
+    sessionIdleTimeoutMs,
+    sessionAbsoluteTimeoutMs,
+    loginThrottle: {
+      baseDelayMs,
+      maxDelayMs,
+      freeAttempts: DEFAULT_LOGIN_THROTTLE.freeAttempts,
+    },
+  };
+  if (setupToken !== undefined) {
+    auth.setupToken = setupToken;
+  }
+  if (publicOrigin !== undefined) {
+    auth.publicOrigin = publicOrigin;
+  }
+  return auth;
+}
+
+export function parseServerConfig(
+  env: EnvRecord,
+  options: ParseServerConfigOptions = {},
+): ServerConfig {
   const parsed = serverEnvSchema.parse(env);
   const config: {
     databaseUrl: string;
@@ -69,11 +219,13 @@ export function parseServerConfig(env: EnvRecord): ServerConfig {
     host: string;
     logLevel: LogLevel;
     webDistDir?: string;
+    auth: AuthRuntimeConfig;
   } = {
     databaseUrl: parsed.DATABASE_URL,
     port: parsed.CHARTHEART_PORT,
     host: parsed.CHARTHEART_HOST,
     logLevel: parsed.LOG_LEVEL,
+    auth: parseAuthConfig(parsed, options),
   };
   if (parsed.CHARTHEART_WEB_DIST !== undefined) {
     config.webDistDir = parsed.CHARTHEART_WEB_DIST;

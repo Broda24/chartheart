@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { Pool } from "pg";
+import { Pool, type PoolClient } from "pg";
 
 export interface DatabasePoolOptions {
   readonly max?: number;
@@ -8,6 +8,7 @@ export interface DatabasePoolOptions {
 }
 
 export type DatabasePool = ReturnType<typeof createDatabasePool>;
+export type DatabaseClient = PoolClient;
 
 export function createDatabasePool(
   connectionString: string,

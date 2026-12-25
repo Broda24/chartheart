@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 import process from "node:process";
+import { pathToFileURL } from "node:url";
+import type { Pool } from "pg";
 import { parseDatabaseUrl } from "@chartheart/shared";
 import {
   createDatabasePool,
   enqueueJob,
   getJob,
   getWorkerHealth,
+  resetAdminPassword,
   runMigrations,
   waitForJob,
 } from "./index.js";
@@ -20,7 +23,30 @@ Commands:
   job <id>                              Print a job record as JSON
   wait <id> [--timeout-ms N]            Wait for a job to reach succeeded/failed
   worker-health [--ttl-ms N]            Exit 0 when the latest worker heartbeat is fresh
+  reset-password                        Reset the Admin password (stdin or CHARTHEART_NEW_ADMIN_PASSWORD)
 `;
+
+export interface CliWriter {
+  write(chunk: string): unknown;
+}
+
+export interface CliIo {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly stdin: AsyncIterable<string | Uint8Array>;
+  readonly stdout: CliWriter;
+  readonly stderr: CliWriter;
+  readonly isStdinTty: boolean;
+}
+
+function defaultIo(): CliIo {
+  return {
+    env: process.env,
+    stdin: process.stdin,
+    stdout: process.stdout,
+    stderr: process.stderr,
+    isStdinTty: process.stdin.isTTY === true,
+  };
+}
 
 function sanitizeMessage(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
@@ -66,24 +92,63 @@ function parsePayload(raw: string | undefined): unknown {
   }
 }
 
-async function main(): Promise<number> {
-  const [command, ...args] = process.argv.slice(2);
+async function readStdinText(stdin: AsyncIterable<string | Uint8Array>): Promise<string> {
+  let text = "";
+  for await (const chunk of stdin) {
+    text += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+  }
+  return text;
+}
+
+async function resolveNewPassword(args: readonly string[], io: CliIo): Promise<string> {
+  if (args.length > 0) {
+    throw new Error(
+      "reset-password does not accept arguments; provide the password via stdin or CHARTHEART_NEW_ADMIN_PASSWORD",
+    );
+  }
+  const fromEnv = io.env.CHARTHEART_NEW_ADMIN_PASSWORD;
+  if (fromEnv !== undefined) {
+    if (fromEnv.length === 0) {
+      throw new Error("CHARTHEART_NEW_ADMIN_PASSWORD must not be empty");
+    }
+    return fromEnv;
+  }
+  if (io.isStdinTty) {
+    throw new Error(
+      "Provide the new password via stdin (pipe) or CHARTHEART_NEW_ADMIN_PASSWORD",
+    );
+  }
+  const input = await readStdinText(io.stdin);
+  const password = input.replace(/\r?\n$/, "");
+  if (password.length === 0) {
+    throw new Error(
+      "New password must be provided via stdin or CHARTHEART_NEW_ADMIN_PASSWORD",
+    );
+  }
+  return password;
+}
+
+export async function runCli(
+  argv: readonly string[],
+  io: CliIo = defaultIo(),
+): Promise<number> {
+  const [command, ...args] = argv;
 
   if (command === undefined || command === "--help" || command === "-h") {
-    process.stdout.write(USAGE);
+    io.stdout.write(USAGE);
     return command === undefined ? 2 : 0;
   }
 
   let exitCode = 0;
-  let pool: ReturnType<typeof createDatabasePool> | undefined;
+  let pool: Pool | undefined;
 
   try {
-    pool = createDatabasePool(parseDatabaseUrl(process.env));
+    pool = createDatabasePool(parseDatabaseUrl(io.env));
 
     switch (command) {
       case "migrate": {
         const result = await runMigrations(pool);
-        process.stdout.write(`${JSON.stringify(result)}\n`);
+        io.stdout.write(`${JSON.stringify(result)}\n`);
         break;
       }
       case "enqueue": {
@@ -93,7 +158,7 @@ async function main(): Promise<number> {
         }
         const payload = parsePayload(args[1]);
         const job = await enqueueJob(pool, { type, payload });
-        process.stdout.write(`${JSON.stringify(job)}\n`);
+        io.stdout.write(`${JSON.stringify(job)}\n`);
         break;
       }
       case "job": {
@@ -103,10 +168,10 @@ async function main(): Promise<number> {
         }
         const job = await getJob(pool, id);
         if (job === null) {
-          process.stderr.write("Job not found\n");
+          io.stderr.write("Job not found\n");
           exitCode = 1;
         } else {
-          process.stdout.write(`${JSON.stringify(job)}\n`);
+          io.stdout.write(`${JSON.stringify(job)}\n`);
         }
         break;
       }
@@ -117,7 +182,7 @@ async function main(): Promise<number> {
         }
         const timeoutMs = parseIntegerFlag(args.slice(1), "--timeout-ms", 15_000);
         const job = await waitForJob(pool, id, { timeoutMs });
-        process.stdout.write(`${JSON.stringify(job)}\n`);
+        io.stdout.write(`${JSON.stringify(job)}\n`);
         if (job.status !== "succeeded") {
           exitCode = 1;
         }
@@ -125,21 +190,27 @@ async function main(): Promise<number> {
       }
       case "worker-health": {
         const fallbackTtl =
-          parsePositiveInteger(process.env.WORKER_HEARTBEAT_TTL_MS, "WORKER_HEARTBEAT_TTL_MS") ??
+          parsePositiveInteger(io.env.WORKER_HEARTBEAT_TTL_MS, "WORKER_HEARTBEAT_TTL_MS") ??
           DEFAULT_TTL_MS;
         const ttlMs = parseIntegerFlag(args, "--ttl-ms", fallbackTtl);
         const health = await getWorkerHealth(pool, ttlMs);
-        process.stdout.write(`${JSON.stringify(health)}\n`);
+        io.stdout.write(`${JSON.stringify(health)}\n`);
         if (!health.healthy) {
           exitCode = 1;
         }
+        break;
+      }
+      case "reset-password": {
+        const newPassword = await resolveNewPassword(args, io);
+        const result = await resetAdminPassword(pool, newPassword);
+        io.stdout.write(`${JSON.stringify(result)}\n`);
         break;
       }
       default:
         throw new Error(`Unknown command: ${command}`);
     }
   } catch (error) {
-    process.stderr.write(`${sanitizeMessage(error)}\n`);
+    io.stderr.write(`${sanitizeMessage(error)}\n`);
     exitCode = 1;
   } finally {
     await pool?.end();
@@ -148,4 +219,7 @@ async function main(): Promise<number> {
   return exitCode;
 }
 
-process.exitCode = await main();
+const entry = process.argv[1];
+if (entry !== undefined && import.meta.url === pathToFileURL(entry).href) {
+  process.exitCode = await runCli(process.argv.slice(2));
+}
