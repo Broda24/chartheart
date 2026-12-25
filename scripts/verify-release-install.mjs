@@ -600,6 +600,83 @@ async function main() {
   ) {
     fail("release chart layouts did not persist in Postgres");
   }
+  step("checking optional PineTS add-on is disabled by default and the core image is Pine-free");
+  const pinetsStatusUnauth = await fetchText(
+    `${baseUrl}/api/market/chart/pinets/status`,
+  );
+  if (pinetsStatusUnauth.status !== 401) {
+    fail("release PineTS add-on status endpoint is accessible without a session");
+  }
+  const pinetsStatusResponse = await fetchText(
+    `${baseUrl}/api/market/chart/pinets/status`,
+    { headers: { cookie: loginCookie } },
+  );
+  if (pinetsStatusResponse.status !== 200) {
+    fail(
+      `release PineTS add-on status failed with status ${pinetsStatusResponse.status}`,
+    );
+  }
+  const pinetsStatus = parseJson(pinetsStatusResponse.body, "release pinets status");
+  if (
+    pinetsStatus.status !== "disabled" ||
+    pinetsStatus.enabled !== false ||
+    pinetsStatus.license !== "AGPL-3.0-only" ||
+    pinetsStatus.previewUrl !== null
+  ) {
+    fail("release stack did not report the optional PineTS add-on as disabled by default");
+  }
+  const pinetsProxyUnauth = await fetchText(`${baseUrl}/pinets-addon/index.html`);
+  if (pinetsProxyUnauth.status !== 401) {
+    fail("release PineTS proxy is accessible without a session");
+  }
+  const pinetsProxyDisabled = await fetchText(`${baseUrl}/pinets-addon/index.html`, {
+    headers: { cookie: loginCookie },
+  });
+  if (pinetsProxyDisabled.status !== 404) {
+    fail("release PineTS proxy answered while the optional add-on was disabled");
+  }
+  const appEnv = parseJson(inspect(appId, "{{json .Config.Env}}"), "release app env");
+  if (
+    Array.isArray(appEnv) &&
+    appEnv.some(
+      (entry) =>
+        typeof entry === "string" &&
+        entry.startsWith("CHARTHEART_PINETS_ADDON_URL=") &&
+        entry !== "CHARTHEART_PINETS_ADDON_URL=",
+    )
+  ) {
+    fail("release core-only app must not receive a configured PineTS add-on URL");
+  }
+  const runningServices = composeOut(["ps", "--services", "--status", "running"])
+    .split(/\r?\n/)
+    .filter(Boolean);
+  if (runningServices.includes("pinets-worker")) {
+    fail("release stack started the optional pinets-worker without opting in");
+  }
+  const coreImageProbe = runOut("docker", [
+    "run",
+    "--rm",
+    "--entrypoint",
+    "node",
+    expectedImageValue,
+    "-e",
+    [
+      "const fs=require('node:fs');",
+      "if(fs.existsSync('/app/addons')){console.error('addons directory present');process.exit(2)}",
+      "for(const file of ['/app/package.json','/app/pnpm-lock.yaml']){",
+      "const text=fs.readFileSync(file,'utf8');",
+      "if(/(^|[^A-Za-z0-9_-])(pinets|@luxalgo\\/vela-pinets|@vela-pinets)(?=$|[^A-Za-z0-9_-])/.test(text)){console.error('PineTS reference in '+file);process.exit(3)}",
+      "}",
+      "for(const path of ['/app/node_modules/pinets','/app/node_modules/@luxalgo/vela-pinets','/app/apps/web/node_modules/pinets','/app/apps/web/node_modules/@luxalgo/vela-pinets']){",
+      "if(fs.existsSync(path)){console.error('PineTS package present: '+path);process.exit(4)}",
+      "}",
+      "console.log('release-core-image-pine-free');",
+    ].join(""),
+  ]);
+  if (coreImageProbe !== "release-core-image-pine-free") {
+    fail(`release core image contains PineTS add-on files or dependencies: ${coreImageProbe}`);
+  }
+
   const noticesResponse = await fetchText(`${baseUrl}/third-party-notices.txt`);
   if (
     noticesResponse.status !== 200 ||
@@ -673,7 +750,7 @@ async function main() {
 
   const marker = randomBytes(8).toString("hex");
   process.stdout.write(
-    `release-install: PASS (${expectedImageValue}; health, SPA, setup/login, vault, Market Pulse, news calendar, chart workspace, DB migrations, queue/worker, caps, secret isolation; marker=${marker})\n`,
+    `release-install: PASS (${expectedImageValue}; health, SPA, setup/login, vault, Market Pulse, news calendar, chart workspace, DB migrations, queue/worker, optional PineTS add-on disabled by default, core image Pine-free, caps, secret isolation; marker=${marker})\n`,
   );
 }
 

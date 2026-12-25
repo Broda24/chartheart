@@ -6,35 +6,38 @@ auditable AI Quant without order execution. This repository holds the pnpm
 TypeScript monorepo that will deliver the Docker Compose stack milestone by
 milestone.
 
-> **Status:** **v0.2.0 M1 Market Pulse released** on 2026-12-25
+> **Status:** **v0.3.0 M2 Chart Workspace release candidate** (tag, final CI
+> evidence, immutable GHCR digests and GitHub Release publication are
+> finalized by the orchestrator after integration; see
+> [`docs/releases/v0.3.0.md`](docs/releases/v0.3.0.md)). M2 adds the lazy Vela™
+> chart workspace with validated Coinbase/Alpaca bridges, live SSE, cross-market
+> search, indicators/drawings/object tree, Watchlist/Data Window/News panels,
+> per-Operator Postgres workspace persistence, 2×2 multi-chart grid with shared
+> feed and named saved layouts, and the optional **AGPL-3.0-only PineTS
+> add-on** (`addons/pinets`, separate `pinets-worker` image/profile disabled
+> by default, opt-in browser `PineWorkerEngine` preview with sample Pine v6
+> EMA indicator/strategy markers, self-hosted worker under `worker-src 'self'`,
+> strict license/SBOM separation and separate SPDX SBOM).
+>
+> **v0.2.0 M1 Market Pulse released** on 2026-12-25
 > ([GitHub Release v0.2.0](https://github.com/Broda24/chartheart/releases/tag/v0.2.0),
 > image digest
 > `sha256:c9b5a377348f51aa3434c66614bd15cfba28185e51afba72f1fcb10450a3576d`;
 > see [`docs/releases/v0.2.0.md`](docs/releases/v0.2.0.md)): deterministic
 > Macro-Regime-Score home, BTC-USD live Coinbase quote, validated six-tile
 > cross-asset snapshot, persisted Postgres Watchlist, Top Movers and an
-> official news & macro-release calendar (`GET /api/news/calendar`) with
-> official Federal Reserve RSS attribution, validated Treasury/Fed H.10/BLS/BEA
-> release details and explicit BLS/BEA key-missing placeholders. Market Pulse
-> works fully without an LLM and is checked in dark/light themes at 1366×768
-> and 1920×1080, with keyboard/focus/contrast gates and a ≤2.5 s warm-cache
-> startpage budget in Playwright E2E. M0 (v0.1.0, 2026-12-25) remains the
-> published foundation: pnpm workspace, React/Vite SPA shell served by Fastify
-> with first-run setup, login and protected workspace routes, `/health` with
-> Postgres status, expand/contract Postgres migrations, Postgres job queue and
-> worker, three-container Compose stack (`app`, `worker`, `postgres`) with
-> resource caps, Argon2id sessions with reset CLI/rate limiting, AES-256-GCM
-> Secret Vault with keyring Docker secret/rotation CLI, provider settings,
-> append-only Audit Log and keyless Coinbase quote feed. The M2 Chart
-> Workspace foundation now embeds Vela™ behind a lazy Charts route, fed by the
-> authenticated server-side bridge for Coinbase crypto and Alpaca BYOK US
-> equities/ETFs (paginating deep 1h/3M history, deterministic aggregated
-> Coinbase timeframes, direct Alpaca 5m/15m/1h/1d bars and quotes/live updates,
-> cross-market symbol search and live SSE updates with stale/reconnect
-> recovery), dark/light host themes, attribution/license notices and
-> loading/error/empty states. M0 live release
-> details, digest and runbooks are preserved in
-> [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md).
+> official news & macro-release calendar (`GET /api/news/calendar`). Market
+> Pulse works without an LLM and is checked in both themes at 1366×768 and
+> 1920×1080 with a ≤2.5 s warm-cache startpage budget. M0 (v0.1.0, 2026-12-25)
+> remains the published foundation: pnpm workspace, React/Vite SPA shell
+> served by Fastify with first-run setup, login and protected workspace
+> routes, `/health` with Postgres status, expand/contract Postgres migrations,
+> Postgres job queue and worker, three-container Compose stack (`app`,
+> `worker`, `postgres`) with resource caps, Argon2id sessions with reset
+> CLI/rate limiting, AES-256-GCM Secret Vault with keyring Docker
+> secret/rotation CLI, provider settings, append-only Audit Log and keyless
+> Coinbase quote feed. M0 live release details, digest and runbooks are
+> preserved in [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md).
 
 ## Repository layout
 
@@ -46,12 +49,13 @@ milestone.
 | `packages/shared` | Shared contracts, Zod schemas, env config and pino logging |
 | `packages/db` | Postgres pool, expand/contract migrations, job queue, heartbeat and CLI |
 | `packages/widget-catalog` | Governed widget catalog placeholder (empty registry) |
-| `services/pinets-worker` | Optional PineTS worker placeholder; disabled by default, separate AGPL add-on later |
-| `deploy/` | Shared container Dockerfile (OCI labels) and Compose operations documentation |
-| `compose.yaml` | Three-container core stack (`app`, `worker`, `postgres`) for local builds |
-| `compose.release.yaml` | Clean-host release stack using the published GHCR image (no build) |
-| `scripts/` | Compose smoke check, release checks (metadata, install, bundle budget, license boundary), secret scan and GitHub hardening verifier |
-| `docs/releases/` | Milestone release notes and gate evidence (`v0.1.0.md`, `v0.2.0.md`) |
+| `services/pinets-worker` | Core-workspace placeholder for the optional PineTS worker; contains no PineTS runtime dependency |
+| `addons/pinets` | **Separate AGPL-3.0-only optional PineTS add-on** (outside pnpm workspace): own npm lockfile, Vite preview app, self-hosted worker, static/health server, Dockerfile, LICENSE/NOTICE and build checks |
+| `deploy/` | Shared core container Dockerfile (OCI labels) and Compose operations documentation |
+| `compose.yaml` | Core stack (`app`, `worker`, `postgres`) for local builds plus optional `pinets-worker` under disabled-by-default profile `pinets` |
+| `compose.release.yaml` | Clean-host release stack using published GHCR images (no build); optional add-on image/profile disabled by default |
+| `scripts/` | Compose smoke check, release checks (metadata, install, add-on image, bundle budget, license boundary, SBOM boundary), secret scan and GitHub hardening verifier |
+| `docs/releases/` | Milestone release notes and gate evidence (`v0.1.0.md`, `v0.2.0.md`, `v0.3.0.md`) |
 | `docs/operations/` | Install, update, dependency, hardening and release gate runbooks |
 | `.github/` | CI/release workflows and Dependabot configuration |
 
@@ -81,6 +85,22 @@ pnpm license-boundary # AGPL boundary plus Vela attribution/NOTICE/LICENSE shipm
 pnpm secret-scan    # deterministic local secret scan of tracked/staged files
 pnpm verify         # all checks in CI order incl. build, bundle and license gates
 ```
+
+Optional AGPL PineTS add-on (separate npm project, outside the pnpm workspace):
+
+```bash
+cd addons/pinets
+npm ci
+npm run typecheck
+npm test            # build, worker emission, budgets, AGPL license/notice/security checks
+node server.mjs     # http://127.0.0.1:8090/health (standalone add-on preview)
+```
+
+The core `pnpm verify`/CI `license-boundary` check keeps `pinets`,
+`@luxalgo/vela-pinets` and `@vela-pinets` out of core manifests,
+`pnpm-lock.yaml`, Docker build context/image and core SBOM; the add-on has its
+own `package-lock.json`, `LICENSE` (AGPL-3.0-only), `NOTICE`/Vela notices,
+Dockerfile, image and SBOM.
 
 Stack commands (Docker/Podman required; CI runs the smoke check on a
 GitHub-hosted runner):
@@ -119,13 +139,22 @@ snippet. Never commit tokens, passwords or real `.env` values.
 Milestone releases are published from version tags `vX.Y.Z` by the tag-only
 [`.github/workflows/release.yml`](.github/workflows/release.yml) workflow. It
 validates `tag == v<package.json version>` and release notes, re-runs
-verification, pushes the core image to
-`ghcr.io/broda24/chartheart` (documented `linux/amd64`, immutable SemVer tag +
-`sha-<short>` + stable-only `latest` pointer, OCI labels), refuses to overwrite
-an existing SemVer tag, generates an SPDX SBOM, signs and verifies the image
-digest with keyless Cosign, verifies a fresh-runner install from the published
-digest via [`compose.release.yaml`](compose.release.yaml), and creates the
-GitHub Release with notes, digest link and SBOM asset.
+verification (including the add-on `npm ci`/typecheck/`npm test`), pushes the
+core image to `ghcr.io/broda24/chartheart` and the separate AGPL-3.0-only
+add-on image to `ghcr.io/broda24/chartheart-pinets` (documented `linux/amd64`,
+immutable SemVer tags + `sha-<short>` + stable-only `latest` pointer, OCI
+labels incl. AGPL license), refuses to overwrite existing SemVer tags,
+generates separate SPDX SBOMs (`chartheart-<version>.spdx.json` and
+`chartheart-pinets-<version>.spdx.json`), validates that the core SBOM has no
+PineTS packages and the add-on SBOM has PineTS/AGPL, signs and verifies both
+image digests with keyless Cosign, verifies a fresh-runner core install
+(core-only, add-on disabled by default) and the published add-on container, and
+creates the GitHub Release with notes, both digests and both SBOM assets.
+
+`compose.release.yaml` defaults to `ghcr.io/broda24/chartheart:0.3.0` and
+`ghcr.io/broda24/chartheart-pinets:0.3.0` for the optional `pinets-worker`
+profile (disabled by default; `CHARTHEART_PINETS_IMAGE` overrides the add-on
+image, `CHARTHEART_PINETS_ADDON_URL` stays empty for core-only installs).
 
 **Live v0.2.0 (2026-12-25):** PR #15 merged M1 (`integration`) into `main` at
 `ebf0301` with CI and CodeQL green, and tag `v0.2.0` was created on that
@@ -165,6 +194,9 @@ GitHub-hosted runner with an anonymous pull, release Compose stack
 (`--pull never`), health/auth/vault/Market Pulse/migrations/worker/caps: PASS.
 Future tag releases run the corrected release workflow end-to-end.
 
+- [Release notes v0.3.0 (M2)](docs/releases/v0.3.0.md) — M2 Chart Workspace
+  and optional AGPL PineTS add-on release gate (final tag/CI/digest evidence
+  recorded by the orchestrator)
 - [Release notes v0.2.0 (M1)](docs/releases/v0.2.0.md) — published release
   with run IDs, digest and clean-host verification evidence
 - [Release notes v0.1.0 (M0)](docs/releases/v0.1.0.md) and
@@ -679,6 +711,38 @@ validation/display foundation (`packages/shared/src/market-snapshot.ts`,
   `/third-party-notices.txt`, `/vela-LICENSE.txt` and `/vela-NOTICE.txt` are
   shipped by the Docker image and Vite dist; `pnpm license-boundary` checks
   them and the exact Vela pins.
+- **Optional AGPL PineTS add-on (disabled by default)**: `addons/pinets` is a
+  separate AGPL-3.0-only npm project/image (`chartheart-pinets`) and optional
+  Compose profile `pinets` with its own lockfile, LICENSE/NOTICE, SBOM and
+  caps (768 MB, 1.0 CPU; internal `core` network only, no host ports, no
+  vault/DB secrets). Core manifests, `pnpm-lock.yaml`, core Dockerfile/build
+  context/image and core SBOM contain no PineTS runtime. Set
+  `CHARTHEART_PINETS_ADDON_URL=http://pinets-worker:8090` and start with
+  `--profile pinets` to opt in; `GET /api/market/chart/pinets/status` stays
+  `disabled` otherwise. The Charts workspace shows a clearly labelled
+  `PineTS preview · AGPL-3.0-only · opt-in` panel; only after the Operator
+  opts in does it load the iframe preview under `/pinets-addon/*`. The
+  authenticated restricted proxy offers only safe GET static assets (no
+  traversal/internal files, strips cookies/auth/CSRF headers, timeouts/size
+  limits) with strict CSP (`default-src 'none'`, `script-src 'self'`,
+  `style-src 'self' 'unsafe-inline'`, `connect-src 'self'`, `worker-src
+  'self'`, `frame-ancestors 'self'`, no-store, `x-frame-options: SAMEORIGIN`).
+  The preview runs `PineWorkerEngine` in a self-hosted Web Worker
+  (`/pinets-addon/pine-worker.js`, no `blob:` worker); dedicated workers use
+  their own response CSP (`default-src 'none'; script-src 'self'
+  'unsafe-eval'; connect-src 'none'; worker-src 'none'`) because PineTS
+  evaluates transpiled scripts inside the worker, while the preview document
+  CSP stays eval-free and the worker has no network/DOM/secret access. It
+  fetches validated bars
+  only from `/api/market/chart/bars`, renders sample Pine v6 indicator
+  `Chartheart EMA 20` and strategy `Chartheart EMA Cross` trade markers,
+  exposes visible diagnostics, and offers a custom Pine v6 script editor with
+  input length cap, timeouts, worker restart on timeout and sanitised
+  `role=alert` errors (no stack/paths/secrets). Preview only — no server
+  backtests yet. Verify with `e2e/charts-pinets.spec.ts` (CI E2E runs
+  `--profile pinets` with `CHARTHEART_PINETS_ADDON_URL=http://pinets-worker:8090`;
+  `compose.e2e.yaml` leaves the URL empty when core-only), `scripts/verify-pinets-image.mjs`,
+  `scripts/check-license-boundary.mjs` and `scripts/check-sbom-boundary.mjs`.
 - **Chart fixtures & tests**: `scripts/coinbase-fixture-server.mjs` exposes
   deterministic deep Coinbase candle pages (300 rows/page), `/products`,
   deterministic deep Alpaca 5m/15m/1h/1d bars with page tokens for every
@@ -806,10 +870,15 @@ snapshot/score/gaps and the news/release calendar
 snapshot/placeholders/gaps against the same test fixture override. The `build`
 job additionally runs `pnpm bundle-budget` (shell + Market Pulse ≤300 kB gzip
 and lazy Chart route ≤650 kB gzip; v0.2.0 shell measured 95,917 B gzip in CI
-run `51801069392`, v0.1.0 was 79,044 B; the ticket-38 build measures
-**97,834 B** shell and **537,030 B** Chart route gzip via `pnpm bundle-budget`)
-and `pnpm license-boundary` (core manifests/lockfile exclude
-`pinets`/`@luxalgo/vela-pinets` and Vela notices/license files ship).
+run `51801069392`, v0.1.0 was 79,044 B; final v0.3.0 local build measures
+**97,833 B** shell and **538,265 B** Chart route gzip via `pnpm bundle-budget`,
+including the opt-in Pine panel) and `pnpm license-boundary` (core
+manifests/lockfile/Dockerfile/image exclude `pinets`/`@luxalgo/vela-pinets`
+and Vela notices/license files ship, while `addons/pinets` is validated as a
+separate AGPL-3.0-only add-on with its own lockfile/notices/pins). The
+`pinets-addon` CI job builds/tests the add-on, verifies the AGPL image and
+generates/validates a separate SPDX SBOM; `e2e/charts-pinets.spec.ts` runs
+against the real `pinets` profile with fixture data.
 
 Chart workspace indicators, drawings, panel layout, drawing-tool modes,
 watchlist context and the single/2×2 grid cell state persist per Operator in
@@ -869,9 +938,10 @@ Runbooks:
 - [Public-release hygiene runbook](docs/operations/public-release-hygiene.md)
   — history audit, private staging verification and the final switch to public
   visibility.
-- [Release notes v0.2.0 (M1)](docs/releases/v0.2.0.md),
+- [Release notes v0.3.0 (M2)](docs/releases/v0.3.0.md),
+  [release notes v0.2.0 (M1)](docs/releases/v0.2.0.md),
   [release notes v0.1.0 (M0)](docs/releases/v0.1.0.md),
-  [release gates (M0 + M1)](docs/operations/release-gates.md),
+  [release gates (M0 + M1 + M2)](docs/operations/release-gates.md),
   [clean-host install](docs/operations/release-install.md),
   [Arcane click-update and rollback](docs/operations/arcane-updates.md) and
   [dependency update policy](docs/operations/dependency-updates.md).
@@ -892,6 +962,11 @@ with the release verification fix); protected `main` requires the five CI check
 contexts. Issues and pull requests stay enabled, but creation is restricted to
 collaborators only. Do not disable the Pull requests feature entirely: it
 blocks merges to protected `main` for the Operator too.
+
+**M2 release candidate status:** `v0.3.0` is prepared with final tag/CI/digest
+publication pending orchestrator finalization in
+[`docs/releases/v0.3.0.md`](docs/releases/v0.3.0.md) and
+[`docs/operations/release-gates.md`](docs/operations/release-gates.md).
 
 **Live release status (M1):** `v0.2.0` is published at
 [GitHub Release v0.2.0](https://github.com/Broda24/chartheart/releases/tag/v0.2.0)

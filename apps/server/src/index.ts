@@ -30,6 +30,7 @@ import { registerChartWorkspaceRoutes } from "./chart-workspace/routes.js";
 import { registerChartLayoutRoutes } from "./chart-layouts/routes.js";
 import { registerMarketDataRoutes } from "./marketdata/routes.js";
 import type { MarketDataService } from "./marketdata/service.js";
+import { isPinetsProxyPath, registerPinetsRoutes } from "./pinets/routes.js";
 import type { ProviderTransport } from "./providers.js";
 import { ProviderSettingsService, registerSettingsRoutes } from "./settings.js";
 
@@ -90,6 +91,19 @@ export {
   type MarketDataEndpointOverrides,
   type MarketDataEndpoints,
 } from "./marketdata/config.js";
+export {
+  PINETS_ADDON_LICENSE,
+  PINETS_ADDON_SOURCE_URL,
+  PINETS_ADDON_VERSION,
+  PINETS_PREVIEW_CSP,
+  PINETS_PREVIEW_PATH,
+  PINETS_PROXY_PREFIX,
+  PINETS_STATUS_PATH,
+  PINETS_WORKER_CSP,
+  PINETS_WORKER_PATH,
+  isPinetsProxyPath,
+  pinetsCspForPath,
+} from "./pinets/routes.js";
 
 export type DatabaseHealthCheck = () => Promise<boolean>;
 
@@ -114,6 +128,9 @@ export interface BuildServerOptions {
   readonly chartWorkspaceStore?: ChartWorkspaceStore;
   readonly chartLayoutStore?: ChartLayoutStore;
   readonly marketDataService?: MarketDataService;
+  readonly pinetsAddonUrl?: string;
+  readonly pinetsAddonTimeoutMs?: number;
+  readonly pinetsAddonMaxBytes?: number;
 }
 
 function errorCodeOf(error: unknown): string {
@@ -140,7 +157,7 @@ function isSpaRoute(url: string): boolean {
   if (path.startsWith("/api/") || path === "/health" || path.startsWith("/health/")) {
     return false;
   }
-  if (path.startsWith("/assets/")) {
+  if (path.startsWith("/assets/") || isPinetsProxyPath(url)) {
     return false;
   }
   return !/\.[a-z0-9]+$/i.test(path);
@@ -242,6 +259,22 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
         : { chartStreamLookaheadMs: options.chartStreamLookaheadMs }),
     });
   }
+
+  registerPinetsRoutes(app, {
+    authStore: options.authStore,
+    authConfig: options.authConfig,
+    clock,
+    logger,
+    ...(options.pinetsAddonUrl === undefined
+      ? {}
+      : { addonUrl: options.pinetsAddonUrl }),
+    ...(options.pinetsAddonTimeoutMs === undefined
+      ? {}
+      : { timeoutMs: options.pinetsAddonTimeoutMs }),
+    ...(options.pinetsAddonMaxBytes === undefined
+      ? {}
+      : { maxBytes: options.pinetsAddonMaxBytes }),
+  });
 
   if (webDistDir !== undefined) {
     app.register(fastifyStatic, {

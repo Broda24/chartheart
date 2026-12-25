@@ -9,35 +9,49 @@ and security alerts/updates are enabled by the repository hardening baseline
 
 ## Configured update groups
 
-Weekly Dependabot checks cover the root pnpm workspace and GitHub Actions:
+Weekly Dependabot checks cover the root pnpm workspace, the separate
+`/addons/pinets` npm package (lockfile `addons/pinets/package-lock.json`) and
+GitHub Actions:
 
-| Group | Patterns / scope | Purpose |
-| --- | --- | --- |
-| `typescript-tooling` | TypeScript, ESLint, Node types | One PR for toolchain bumps |
-| `testing` | Vitest | Test runner updates |
-| `web` | React, Vite and type packages | SPA stack updates |
-| `server` | Fastify | API server updates |
-| `vela-pine` | `@luxalgo/*`, `pinets` | **Vela/Pine stack treated as one review/update group** |
-| GitHub Actions | `github-actions` ecosystem | Workflow action version bumps |
+| Ecosystem / directory | Group | Patterns / scope | Purpose |
+| --- | --- | --- | --- |
+| npm `/` (pnpm) | `typescript-tooling` | TypeScript, ESLint, Node types | One PR for toolchain bumps |
+| npm `/` (pnpm) | `testing` | Vitest | Test runner updates |
+| npm `/` (pnpm) | `web` | React, Vite and type packages | SPA stack updates |
+| npm `/` (pnpm) | `server` | Fastify | API server updates |
+| npm `/` (pnpm) | `vela-pine` | `@luxalgo/*`, `pinets` | **Core Vela/Pine stack review/update group** |
+| npm `/addons/pinets` (npm) | `vela-pine` | `@luxalgo/*`, `pinets` | **Add-on Vela/Pine stack review/update group** |
+| npm `/addons/pinets` (npm) | `typescript-tooling` | TypeScript, Node types | Add-on build toolchain |
+| GitHub Actions `/` | `github-actions` | workflow actions | Action version bumps |
 
-The `vela-pine` group updates the core Vela chart packages (`@luxalgo/vela`,
-`@luxalgo/vela-ui`) and the optional Pine packages (`@luxalgo/vela-pinets`,
-`pinets`) together as one review unit; core Vela and Vela UI are pinned to
-exact stable versions (`0.11.7` / `0.4.7` at ticket 34) and the optional AGPL
-PineTS add-on remains a separately packaged image/profile with its own
-lockfile/SBOM. The core workspace lockfile and release image must stay free of
-`pinets` and `@luxalgo/vela-pinets` (enforced by `pnpm license-boundary`, which
-also checks that Vela attribution/NOTICE/LICENSE files are shipped).
+The `vela-pine` group updates the Vela/Pine stack as one review unit across
+**both** lockfiles: core Vela (`@luxalgo/vela` 0.11.7, `@luxalgo/vela-ui`
+0.4.7) in `pnpm-lock.yaml`, and the optional AGPL add-on (`@luxalgo/vela`
+0.11.7 matching core, `@luxalgo/vela-ui` 0.4.7, `@luxalgo/vela-pinets` 0.3.8,
+`pinets` 0.13.2) in `addons/pinets/package-lock.json`. Because
+`@luxalgo/vela-pinets` peers on Vela `^0.11.0`, Vela and Pine versions must
+move together; do not bump core Vela without the add-on peer check or vice
+versa. The optional AGPL PineTS add-on remains a separately packaged
+`pinets-worker` image/profile with its own npm lockfile, AGPL-3.0-only
+LICENSE/NOTICE and separate SPDX SBOM. The core workspace manifests,
+`pnpm-lock.yaml`, core image and core SBOM must stay free of `pinets`,
+`@luxalgo/vela-pinets` and `@vela-pinets` (enforced by `pnpm license-boundary`,
+which also checks that Vela attribution/NOTICE/LICENSE files are shipped and
+that the add-on has its own lockfile/licenses/pins; `scripts/check-sbom-boundary.mjs`
+checks core/add-on SBOMs).
 
 ## Merge, auto-merge and red-CI policy
 
 1. **Newest stable only**: Dependabot PRs update to the latest stable version
-   and include the regenerated `pnpm-lock.yaml`; no prerelease or arbitrary
-   range widening without review.
+   and include the regenerated lockfile (`pnpm-lock.yaml` for core or
+   `addons/pinets/package-lock.json` for the add-on); no prerelease or
+   arbitrary range widening without review. Vela/Pine packages stay pinned to
+   exact stable versions in both manifests.
 2. **Green required**: all required checks (`typecheck`, `lint`, `test`,
    `build`, `secret-scan`) and the additional CI gates (`compose-smoke`,
-   `e2e`, bundle budget and license boundary in `build`) must pass. Never
-   merge a red dependency PR and never bypass the `main` ruleset.
+   `pinets-addon` add-on build/image/SBOM, `e2e`, bundle budget, SBOM boundary
+   and license boundary in `build`) must pass. Never merge a red dependency PR
+   and never bypass the `main` ruleset.
 3. **Green auto-merge (Operator-enabled)**: enable GitHub's native auto-merge
    for the repository once (no custom write-token workflow is used):
 
@@ -57,11 +71,13 @@ also checks that Vela attribution/NOTICE/LICENSE files are shipped).
    closes the PR; never force-merge. Security updates take priority and, when
    urgent, ship as a new patch release.
 5. **Reproducibility**: releases are reproducible from the committed
-   `pnpm-lock.yaml` (frozen install in CI/Docker), pinned Node/pnpm/tooling
-   versions and the immutable GHCR image digest. After a dependency update
-   lands, the next release publishes a new SemVer tag/digest; old images are
-   never overwritten. The release workflow uses lockfile-frozen installs and
-   SBOM/Cosign artifacts for the exact image.
+   `pnpm-lock.yaml` (frozen install in CI/Docker), the committed add-on
+   `addons/pinets/package-lock.json` (`npm ci` in CI/add-on Docker), pinned
+   Node/pnpm/tooling versions and the immutable GHCR image digests. After a
+   dependency update lands, the next release publishes new SemVer tag/digests
+   for the core and optional add-on images; old images are never overwritten.
+   The release workflow uses lockfile-frozen installs and separate
+   SBOM/Cosign artifacts for the exact core and `pinets-worker` images.
 
 ## Review notes
 
@@ -69,7 +85,10 @@ also checks that Vela attribution/NOTICE/LICENSE files are shipped).
   bundle budgets (shell + Market Pulse ≤300 kB; lazy Chart route ≤650 kB;
   browser Pine chunk separate ≤600 kB). `pnpm bundle-budget` enforces the shell
   ≤300 kB and lazy Chart route ≤650 kB budgets and rejects chart chunks
-  preloaded by `index.html`.
-- Confirm `pnpm license-boundary` still passes after every dependency change.
+  preloaded by `index.html`. The add-on's own `npm test` enforces the separate
+  preview bundle ≤1.1 MB gzip and self-hosted Pine worker chunk ≤600 kB gzip.
+- Confirm `pnpm license-boundary` and `check-sbom-boundary.mjs` still pass
+  after every dependency change, and that the add-on lockfile/license/version
+  pins agree with the core Vela pin.
 - Dependency changes never introduce local secrets, provider payloads or
   committed build artifacts; the deterministic secret scan remains blocking.

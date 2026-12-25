@@ -168,6 +168,9 @@ async function main(): Promise<void> {
     chartStreamPollIntervalMs: config.chartStreamPollIntervalMs,
     chartStreamLookaheadMs: config.chartStreamLookaheadMs,
     ...(config.webDistDir === undefined ? {} : { webDistDir: config.webDistDir }),
+    ...(config.pinetsAddonUrl === undefined
+      ? {}
+      : { pinetsAddonUrl: config.pinetsAddonUrl }),
   });
 
   let shuttingDown = false;
@@ -221,6 +224,7 @@ async function main(): Promise<void> {
         marketStaleAfterMs: config.coinbase.staleAfterMs,
         chartStreamPollIntervalMs: config.chartStreamPollIntervalMs,
         chartStreamLookaheadMs: config.chartStreamLookaheadMs,
+        pinetsAddonEnabled: config.pinetsAddonUrl !== undefined,
         macroRefreshMs: macroConfig.refreshMs,
       },
       "app service listening",

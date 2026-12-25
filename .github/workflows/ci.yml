@@ -101,6 +101,61 @@ jobs:
           node-version-file: .nvmrc
       - run: node scripts/secret-scan.mjs
 
+  pinets-addon:
+    name: pinets-addon
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: addons/pinets/package-lock.json
+      - name: Resolve version for SBOM artifacts
+        run: echo "CHARTHEART_VERSION=$(node -p "require('./package.json').version")" >> "$GITHUB_ENV"
+      - name: Install, typecheck, build and check optional AGPL PineTS add-on
+        working-directory: addons/pinets
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+      - name: Check AGPL license boundary
+        run: node scripts/check-license-boundary.mjs
+      - name: Build optional AGPL add-on image
+        run: |
+          docker build \
+            --build-arg VERSION="${CHARTHEART_VERSION}" \
+            -t chartheart-pinets:ci \
+            addons/pinets
+      - name: Verify AGPL add-on image (health, caps, license, worker, CSP)
+        run: |
+          node scripts/verify-pinets-image.mjs \
+            --image chartheart-pinets:ci \
+            --expected-version "${CHARTHEART_VERSION}" \
+            --port 18090
+      - name: Generate add-on SPDX SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          image: docker:chartheart-pinets:ci
+          format: spdx-json
+          output-file: chartheart-pinets-${{ env.CHARTHEART_VERSION }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Validate add-on SBOM boundary
+        run: |
+          node scripts/check-sbom-boundary.mjs \
+            --mode addon \
+            --file "chartheart-pinets-${CHARTHEART_VERSION}.spdx.json"
+      - name: Upload add-on SBOM artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-sbom-pinets
+          path: chartheart-pinets-${{ env.CHARTHEART_VERSION }}.spdx.json
+          if-no-files-found: error
+          retention-days: 7
+
   compose-smoke:
     name: compose-smoke
     runs-on: ubuntu-latest
@@ -110,6 +165,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
+      - name: Resolve version for SBOM artifacts
+        run: echo "CHARTHEART_VERSION=$(node -p "require('./package.json').version")" >> "$GITHUB_ENV"
       - name: Generate ephemeral synthetic vault keyring
         run: |
           mkdir -p secrets
@@ -119,8 +176,31 @@ jobs:
         run: |
           docker compose -f compose.yaml config --quiet
           docker compose -f compose.yaml -f compose.e2e.yaml config --quiet
+          docker compose -f compose.yaml --profile pinets config --quiet
+          docker compose -f compose.yaml -f compose.e2e.yaml --profile pinets config --quiet
       - name: Build core image locally
         run: docker compose -f compose.yaml build
+      - name: Generate core image SPDX SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          image: docker:chartheart-core:local
+          format: spdx-json
+          output-file: chartheart-${{ env.CHARTHEART_VERSION }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Validate core SBOM contains no PineTS packages
+        run: |
+          node scripts/check-sbom-boundary.mjs \
+            --mode core \
+            --file "chartheart-${CHARTHEART_VERSION}.spdx.json"
+      - name: Upload core SBOM artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-sbom-core
+          path: chartheart-${{ env.CHARTHEART_VERSION }}.spdx.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Run Compose integration smoke check
         run: node scripts/compose-smoke.mjs
       - name: Tear down Compose stack
@@ -144,6 +224,7 @@ jobs:
       E2E_VAULT_KEYRING_PATH: secrets/vault_keyring.json
       CHARTHEART_FIXTURE_PORT: "18080"
       CHARTHEART_MACRO_FIXTURE_PORT: "18081"
+      CHARTHEART_PINETS_ADDON_URL: http://pinets-worker:8090
       E2E_COINBASE_FIXTURE_URL: http://127.0.0.1:18080
       E2E_MACRO_FIXTURE_URL: http://127.0.0.1:18081
       E2E_STARTPAGE_BUDGET_MS: "2500"
@@ -168,13 +249,13 @@ jobs:
           mkdir -p secrets
           printf '{"activeVersion":1,"keys":{"1":"%s"}}\n' "$(openssl rand -base64 32)" > secrets/vault_keyring.json
           chmod 0644 secrets/vault_keyring.json
-      - name: Start Compose stack
-        run: docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e up -d --build --wait --wait-timeout 180
-      - name: Run Playwright auth E2E
+      - name: Start Compose stack with optional AGPL PineTS profile
+        run: docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e --profile pinets up -d --build --wait --wait-timeout 180
+      - name: Run Playwright E2E
         run: pnpm test:e2e
       - name: Collect Compose logs on failure
         if: failure()
-        run: docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e logs --no-color
+        run: docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e --profile pinets logs --no-color
       - name: Tear down Compose stack
         if: always()
-        run: docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e down --volumes --remove-orphans
+        run: docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e --profile pinets down --volumes --remove-orphans

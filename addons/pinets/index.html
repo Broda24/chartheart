@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Chartheart PineTS preview — AGPL-3.0-only opt-in add-on</title>
+  </head>
+  <body data-theme="dark">
+    <div class="pine-shell" data-testid="pinets-preview-shell">
+      <header class="pine-top">
+        <div class="pine-top-left">
+          <span class="pine-logo" aria-hidden="true">C</span>
+          <span class="pine-brand">Chartheart</span>
+          <span class="pine-badge pine-badge-agpl" data-testid="pinets-agpl-badge">
+            AGPL-3.0-only add-on · opt-in preview
+          </span>
+        </div>
+        <div class="pine-top-right">
+          <span class="pine-pill" id="preview-status" data-testid="pinets-preview-status" data-tone="warn" role="status">
+            booting Pine preview…
+          </span>
+        </div>
+      </header>
+
+      <main class="pine-main">
+        <section class="pine-chart-pane" aria-label="Pine preview chart">
+          <div id="chart" class="pine-chart" data-testid="pinets-chart"></div>
+          <div id="loading-note" class="pine-empty" data-testid="pinets-loading-note">
+            Loading validated bars from the Chartheart chart adapter…
+          </div>
+        </section>
+
+        <aside class="pine-sidebar" aria-label="Pine preview diagnostics and script editor">
+          <section class="pine-card" aria-labelledby="pinets-diag-title">
+            <h2 id="pinets-diag-title">Preview diagnostics</h2>
+            <div
+              id="diagnostics"
+              class="pine-diagnostics"
+              data-testid="pinets-diagnostics"
+              data-state="booting"
+              data-symbol=""
+              data-timeframe=""
+              data-range=""
+              data-theme="dark"
+              data-bars="0"
+              data-worker-mode="self-hosted"
+              data-worker-url="/pinets-addon/pine-worker.js"
+              data-engine="pine-worker"
+              data-indicator-errors="0"
+              data-indicator-plots="0"
+              data-strategy-trades="0"
+              data-strategy-markers="0"
+              data-script-state="idle"
+              data-script-error=""
+            >
+              <p>
+                <span class="pine-label">Symbol</span>
+                <span class="mono" id="diag-context" data-testid="pinets-diag-context">—</span>
+              </p>
+              <p>
+                <span class="pine-label">Pine worker</span>
+                <span class="mono" data-testid="pinets-diag-worker">self-hosted · /pinets-addon/pine-worker.js</span>
+              </p>
+              <p data-testid="pinets-sample-indicator">
+                Sample indicator: <strong>Chartheart EMA 20</strong>
+                <span class="pine-state" id="diag-indicator-state" data-testid="pinets-indicator-state">pending</span>
+              </p>
+              <p data-testid="pinets-indicator-plots">
+                EMA 20 plots: <span class="mono" id="diag-plot-count" data-testid="pinets-plot-count">0</span>
+              </p>
+              <p data-testid="pinets-last-ema">
+                Last EMA 20: <span class="mono" id="diag-last-ema" data-testid="pinets-last-ema">—</span>
+              </p>
+              <p data-testid="pinets-sample-strategy">
+                Sample strategy: <strong>Chartheart EMA Cross</strong>
+                <span class="pine-state" id="diag-strategy-state" data-testid="pinets-strategy-state">pending</span>
+              </p>
+              <p data-testid="pinets-trade-markers">
+                Strategy trade markers: <span class="mono" id="diag-trade-count" data-testid="pinets-trade-count">0</span>
+              </p>
+              <p data-testid="pinets-bars">
+                Validated bars: <span class="mono" id="diag-bar-count" data-testid="pinets-bar-count">0</span>
+              </p>
+              <p data-testid="pinets-last-close">
+                Last validated close: <span class="mono" id="diag-last-close" data-testid="pinets-last-close-value">—</span>
+              </p>
+              <ul class="pine-script-list" data-testid="pinets-loaded-scripts" aria-label="Loaded Pine scripts">
+                <li data-testid="pinets-loaded-indicator">Chartheart EMA 20 (indicator) — pending</li>
+                <li data-testid="pinets-loaded-strategy">Chartheart EMA Cross (strategy) — pending</li>
+              </ul>
+            </div>
+            <p id="preview-error" class="pine-alert pine-alert-error" role="alert" data-testid="pinets-preview-error" hidden></p>
+          </section>
+
+          <section class="pine-card" aria-labelledby="pinets-script-title">
+            <h2 id="pinets-script-title">Custom Pine v6 script</h2>
+            <p class="pine-hint">
+              Untrusted preview-only script. Runs in the Pine Web Worker with no secrets
+              and no provider access.
+            </p>
+            <label class="pine-label" for="script-input">Pine script</label>
+            <textarea
+              id="script-input"
+              class="pine-textarea mono"
+              data-testid="pinets-script-input"
+              maxlength="16000"
+              rows="7"
+              spellcheck="false"
+              autocomplete="off"
+              aria-describedby="script-hint script-error"
+              placeholder="//@version=6&#10;indicator(&quot;My EMA&quot;, overlay=true)&#10;plot(ta.ema(close, 10), &quot;EMA 10&quot;)"
+            ></textarea>
+            <div class="pine-actions">
+              <button
+                type="button"
+                class="pine-button"
+                id="run-script"
+                data-testid="pinets-run-script"
+              >
+                Run Pine script
+              </button>
+              <span class="pine-hint mono" id="script-hint" data-testid="pinets-script-hint">0 / 16000 chars</span>
+            </div>
+            <p id="script-error" class="pine-alert pine-alert-error" role="alert" data-testid="pinets-script-error" hidden></p>
+            <p id="script-status" class="pine-alert pine-alert-ok" role="status" data-testid="pinets-script-status" hidden></p>
+          </section>
+
+          <section class="pine-card pine-legal" aria-labelledby="pinets-legal-title">
+            <h2 id="pinets-legal-title">License and source</h2>
+            <p data-testid="pinets-license-label">
+              Optional AGPL-3.0-only add-on. Not part of the Apache-2.0 Chartheart/Vela core.
+            </p>
+            <p class="pine-links">
+              <a href="/pinets-addon/NOTICE" target="_blank" rel="noopener noreferrer">NOTICE</a>
+              ·
+              <a href="/pinets-addon/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0 license</a>
+              ·
+              <a
+                href="https://github.com/Broda24/chartheart/tree/v0.3.0/addons/pinets"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="pinets-source-link"
+              >Corresponding source</a>
+            </p>
+            <p class="pine-hint">
+              Charts rendered by Vela™ (Apache-2.0). Pine Script® is a trademark of TradingView.
+              Browser results are previews only and never authoritative backtests.
+            </p>
+          </section>
+        </aside>
+      </main>
+
+      <footer class="pine-foot">
+        <span>Preview only · Web Worker · no secrets · no server backtest</span>
+        <span>
+          <a href="https://velacharts.dev" target="_blank" rel="noopener noreferrer">Vela™</a>
+          · Apache-2.0 core · AGPL-3.0-only add-on
+        </span>
+      </footer>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

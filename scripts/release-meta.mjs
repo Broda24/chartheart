@@ -3,12 +3,13 @@
  * Validates release metadata for a version tag push.
  *
  * Checks that the git tag is exactly `v<package.json version>`, that the
- * version is valid SemVer, that all workspace manifests and the Dockerfile
- * default version agree with the root version, and that the matching release
- * notes file exists and is non-empty. Fails closed with a non-zero exit code.
+ * version is valid SemVer, that all workspace manifests, the optional PineTS
+ * add-on manifest/Dockerfile/status constant and the core Dockerfile default
+ * version agree with the root version, and that the matching release notes
+ * file exists and is non-empty. Fails closed with a non-zero exit code.
  *
  * Usage:
- *   node scripts/release-meta.mjs --tag v0.1.0 [--root .] [--github-output]
+ *   node scripts/release-meta.mjs --tag v0.3.0 [--root .] [--github-output]
  */
 import { appendFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -87,6 +88,18 @@ function collectWorkspaceManifests(root) {
   return manifests;
 }
 
+function dockerfileVersion(path, label) {
+  if (!existsSync(path)) {
+    fail(`missing ${label}`);
+  }
+  const dockerfile = readFileSync(path, "utf8");
+  const version = /^ARG VERSION=(\S+)\s*$/m.exec(dockerfile)?.[1];
+  if (version === undefined) {
+    fail(`${label} is missing ARG VERSION=...`);
+  }
+  return version;
+}
+
 function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.tag === null || options.tag.length === 0) {
@@ -116,16 +129,64 @@ function main() {
     }
   }
 
-  const dockerfilePath = join(root, "deploy", "Dockerfile");
-  if (!existsSync(dockerfilePath)) {
-    fail("missing deploy/Dockerfile");
+  const addonManifestPath = join(root, "addons", "pinets", "package.json");
+  if (existsSync(addonManifestPath)) {
+    const addonManifest = readJson(addonManifestPath, "addons/pinets/package.json");
+    if (addonManifest.version !== version) {
+      fail(
+        `addons/pinets/package.json version ${String(addonManifest.version)} does not match root package.json version ${version}`,
+      );
+    }
+    const addonDockerVersion = dockerfileVersion(
+      join(root, "addons", "pinets", "Dockerfile"),
+      "addons/pinets/Dockerfile",
+    );
+    if (addonDockerVersion !== version) {
+      fail(
+        `addons/pinets/Dockerfile ARG VERSION default (${addonDockerVersion}) does not match root package.json version ${version}`,
+      );
+    }
   }
-  const dockerfile = readFileSync(dockerfilePath, "utf8");
-  const dockerVersion = /^ARG VERSION=(\S+)\s*$/m.exec(dockerfile)?.[1];
+
+  const dockerVersion = dockerfileVersion(
+    join(root, "deploy", "Dockerfile"),
+    "deploy/Dockerfile",
+  );
   if (dockerVersion !== version) {
     fail(
-      `deploy/Dockerfile ARG VERSION default (${String(dockerVersion)}) does not match root package.json version ${version}`,
+      `deploy/Dockerfile ARG VERSION default (${dockerVersion}) does not match root package.json version ${version}`,
     );
+  }
+
+  const constantsPath = join(root, "apps", "server", "src", "pinets", "constants.ts");
+  if (existsSync(constantsPath)) {
+    const constants = readFileSync(constantsPath, "utf8");
+    const constantVersion = /PINETS_ADDON_VERSION\s*=\s*"([^"]+)"/.exec(constants)?.[1];
+    if (constantVersion !== version) {
+      fail(
+        `apps/server/src/pinets/constants.ts PINETS_ADDON_VERSION (${String(constantVersion)}) does not match root package.json version ${version}`,
+      );
+    }
+    if (!constants.includes(`/tree/v${version}/addons/pinets`)) {
+      fail(
+        `apps/server/src/pinets/constants.ts PINETS_ADDON_SOURCE_URL must reference tag v${version}`,
+      );
+    }
+  }
+
+  const releaseComposePath = join(root, "compose.release.yaml");
+  if (existsSync(releaseComposePath)) {
+    const compose = readFileSync(releaseComposePath, "utf8");
+    if (!compose.includes(`ghcr.io/broda24/chartheart:${version}`)) {
+      fail(
+        `compose.release.yaml default core image tag does not match version ${version}`,
+      );
+    }
+    if (!compose.includes(`ghcr.io/broda24/chartheart-pinets:${version}`)) {
+      fail(
+        `compose.release.yaml default pinets add-on image tag does not match version ${version}`,
+      );
+    }
   }
 
   const notesFile = `docs/releases/v${version}.md`;

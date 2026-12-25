@@ -34,6 +34,22 @@ updates:
       server:
         patterns:
           - "fastify"
+  - package-ecosystem: "npm"
+    directory: "/addons/pinets"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+    labels:
+      - "dependencies"
+    groups:
+      typescript-tooling:
+        patterns:
+          - "typescript"
+          - "@types/node"
+      vela-pine:
+        patterns:
+          - "@luxalgo/*"
+          - "pinets"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

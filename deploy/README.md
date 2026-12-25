@@ -13,12 +13,20 @@ build step. The shared application image is built from
 
 - Release workflow: [`.github/workflows/release.yml`](../.github/workflows/release.yml)
   runs only on `v*.*.*` tag pushes under the protected `release` environment.
-  It validates tag/version/release notes, refuses an existing immutable SemVer
-  tag, publishes `ghcr.io/<owner>/chartheart` (`linux/amd64`) with immutable
-  SemVer tag + `sha-<short>` + stable-only `latest`, generates an SPDX SBOM,
-  signs/verifies the digest with keyless Cosign, verifies a fresh-runner
-  install from the published image, and creates the GitHub Release with notes,
-  digest link and SBOM asset.
+  It validates tag/version/release notes, refuses existing immutable SemVer
+  tags, publishes `ghcr.io/<owner>/chartheart` (core) and the separate AGPL
+  optional `ghcr.io/<owner>/chartheart-pinets` add-on (`linux/amd64`) with
+  immutable SemVer tags + `sha-<short>` + stable-only `latest`, generates
+  separate SPDX SBOMs (`chartheart-<version>.spdx.json` without PineTS and
+  `chartheart-pinets-<version>.spdx.json` with AGPL PineTS), validates both
+  SBOM boundaries, signs/verifies both digests with keyless Cosign, verifies a
+  fresh-runner core install (core-only, add-on disabled by default) and the
+  published add-on container, and creates the GitHub Release with notes, both
+  digests and both SBOM assets.
+- Optional AGPL-3.0-only PineTS add-on: [`addons/pinets`](../addons/pinets)
+  (separate npm project/lockfile, Dockerfile, LICENSE/NOTICE, SBOM; Compose
+  profile `pinets`, disabled by default; built image `chartheart-pinets:local`
+  locally or `ghcr.io/broda24/chartheart-pinets:0.3.0` in release).
 - Clean-host install, placeholder env/secret files and upgrade path:
   [`docs/operations/release-install.md`](../docs/operations/release-install.md).
 - Arcane click-update (no auto-deploy) and rollback via previous image
@@ -26,30 +34,75 @@ build step. The shared application image is built from
   [`docs/operations/arcane-updates.md`](../docs/operations/arcane-updates.md).
 - Dependency update policy (Dependabot, grouped Vela/Pine stack, green gates):
   [`docs/operations/dependency-updates.md`](../docs/operations/dependency-updates.md).
-- v0.2.0 M1 release notes (release candidate; live publication pending
-  orchestrator) and M0/M1 gates:
+- v0.3.0 M2 release notes (release candidate; final tag/CI/digest evidence
+  recorded by orchestrator) and M2/M1/M0 gates:
+  [`docs/releases/v0.3.0.md`](../docs/releases/v0.3.0.md),
   [`docs/releases/v0.2.0.md`](../docs/releases/v0.2.0.md),
   [`docs/operations/release-gates.md`](../docs/operations/release-gates.md).
 - v0.1.0 release notes and M0 gates:
   [`docs/releases/v0.1.0.md`](../docs/releases/v0.1.0.md),
   [`docs/operations/release-gates.md`](../docs/operations/release-gates.md).
 
-## Core services
+## Core services and optional add-on
 
-| Service | Build / image | Host port | Memory cap | Healthcheck |
-| --- | --- | --- | --- | --- |
-| `app` | `chartheart-core:local` (local build) / `${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.2.0}` in `compose.release.yaml` (server command) | `${CHARTHEART_PORT:-3000}` → `3000` | 768 MB | HTTP `GET /health` |
-| `worker` | same image as `app` (worker command) | none | 512 MB | Postgres worker heartbeat via `worker-health` |
-| `postgres` | `postgres:17-alpine` | none | 768 MB | `pg_isready` |
+| Service | Build / image | Profile | Host port | Memory cap | Healthcheck |
+| --- | --- | --- | --- | --- | --- |
+| `app` | `chartheart-core:local` (local build) / `${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.3.0}` in `compose.release.yaml` (server command) | default | `${CHARTHEART_PORT:-3000}` → `3000` | 768 MB | HTTP `GET /health` |
+| `worker` | same core image as `app` (worker command) | default | none | 512 MB | Postgres worker heartbeat via `worker-health` |
+| `postgres` | `postgres:17-alpine` | default | none | 768 MB | `pg_isready` |
+| `pinets-worker` | `chartheart-pinets:local` built from [`addons/pinets`](../addons/pinets) locally / `${CHARTHEART_PINETS_IMAGE:-ghcr.io/broda24/chartheart-pinets:0.3.0}` in `compose.release.yaml` | **`pinets` (disabled by default)** | none | 768 MB, `cpus: 1.0` | HTTP `GET /health` (port 8090) |
 
-Only `app` publishes a port to the host. `postgres` and `worker` share the
-internal `core` network and stay unreachable from outside the Docker host.
-Reverse proxy/TLS terminates outside the core stack.
+Only `app` publishes a port to the host. `postgres`, `worker` and the optional
+`pinets-worker` share the internal `core` network and stay unreachable from
+outside the Docker host. Reverse proxy/TLS terminates outside the core stack.
 
 The total core memory cap is 768 + 768 + 512 = 2048 MB, leaving headroom
 inside the 2 vCPU / 4 GB home-server Docker budget for Docker, Arcane, the
-reverse proxy and page cache. The optional PineTS add-on later adds 768 MB
-(2.75 GB total). Compose sets both `mem_limit` and `memswap_limit` to the cap.
+reverse proxy and page cache. The optional `pinets-worker` profile adds 768 MB
+(2048 + 768 = **2,816 MB = 2.75 GB total**), still inside the 4 GB budget.
+Compose sets both `mem_limit` and `memswap_limit` to the cap.
+
+### Optional AGPL-3.0-only PineTS preview add-on (opt-in)
+
+The `pinets-worker` service and image are **AGPL-3.0-only** and disabled by
+default. The core image, default stack and core SBOM contain no `pinets` or
+`@luxalgo/vela-pinets` code. Only enable the profile after reviewing the
+licence/source notice in `addons/pinets/NOTICE` and `LICENSE`. The add-on
+receives no vault secret, database credentials or host port, and runs as the
+non-root `node` user with a `/health` endpoint, AGPL LICENSE/NOTICE/SOURCE
+files and preview assets.
+
+```bash
+# Optional AGPL add-on (separate image, internal core network only):
+export CHARTHEART_PINETS_ADDON_URL=http://pinets-worker:8090
+docker compose --profile pinets up -d --wait
+# Release stack: pull the pinned AGPL add-on digest and start the profile:
+#   CHARTHEART_PINETS_IMAGE=ghcr.io/broda24/chartheart-pinets@sha256:<digest>
+docker compose -f compose.release.yaml --profile pinets up -d --wait
+```
+
+The core app status route `GET /api/market/chart/pinets/status` (Admin
+session, `Cache-Control: no-store`) reports `disabled` when
+`CHARTHEART_PINETS_ADDON_URL` is empty and `enabled` with preview/worker URL,
+source URL, version `0.3.0` and `AGPL-3.0-only` when configured. The Charts
+workspace exposes a clearly labelled `PineTS preview · AGPL-3.0-only · opt-in`
+control; no preview iframe loads until the Operator opts in. The authenticated
+restricted `/pinets-addon/*` proxy forwards only safe GET static paths, strips
+cookies/auth/CSRF headers toward the add-on, blocks traversal/internal files,
+enforces upstream timeout and response-size limits and applies strict CSP
+(`default-src 'none'`, `script-src 'self'`, `style-src 'self'
+'unsafe-inline'`, `connect-src 'self'`, `worker-src 'self'`, `frame-ancestors
+'self'`, no-store, `x-frame-options: SAMEORIGIN`). The preview runs
+`PineWorkerEngine` in a self-hosted Web Worker (`/pinets-addon/pine-worker.js`,
+no `blob:` worker). The dedicated worker response has its own tighter CSP
+(`default-src 'none'; script-src 'self' 'unsafe-eval'; connect-src 'none';
+worker-src 'none'`) because PineTS evaluates transpiled code inside the worker;
+the preview document CSP stays eval-free and the worker has no network, DOM or
+secret access. The preview reads validated bars only through
+`/api/market/chart/bars`, renders sample Pine v6 EMA indicator/strategy trade
+markers and offers a capped/timeouted custom script editor with clean
+`role=alert` errors and no settings/secrets/network access beyond the chart
+data adapter. It is preview-only (no server backtests in M2).
 
 Postgres data lives in the named volume `chartheart_postgres_data` (mounted at
 `/var/lib/postgresql/data`). Backups stay external to the application stack;
@@ -454,8 +507,11 @@ docker compose build
 node scripts/compose-smoke.mjs
 ```
 
-`scripts/compose-smoke.mjs` starts an isolated `chartheart-smoke` project with
-an ephemeral synthetic vault keyring, asserts the memory caps and
+`scripts/compose-smoke.mjs` starts an isolated core-only `chartheart-smoke`
+project with an ephemeral synthetic vault keyring, asserts the optional
+`pinets` profile is off by default, the core image/package/lock contain no
+PineTS add-on files, the add-on status is `disabled` and `/pinets-addon/*` is
+unauthenticated 401 / disabled 404, asserts the memory caps and
 published-port boundary, checks app-only vault secret mounts and that the worker
 does not receive key material, checks the SPA shell, `/health`, first-run setup
 with the synthetic setup token, setup closure, protected `/api/auth/me`,
@@ -493,7 +549,8 @@ export CHARTHEART_SETUP_TOKEN="$(openssl rand -hex 32)"
 export CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS=8
 export CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS=30
 export CHARTHEART_FIXTURE_PORT=18080
-docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e up -d --build --wait
+export CHARTHEART_PINETS_ADDON_URL=http://pinets-worker:8090
+docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e --profile pinets up -d --build --wait
 E2E_BASE_URL=http://127.0.0.1:3000 \
 E2E_SETUP_TOKEN="$CHARTHEART_SETUP_TOKEN" \
 E2E_SESSION_IDLE_TIMEOUT_SECONDS=8 \
@@ -503,8 +560,15 @@ E2E_COINBASE_FIXTURE_URL=http://127.0.0.1:18080 \
 E2E_MACRO_FIXTURE_URL=http://127.0.0.1:18081 \
 E2E_STARTPAGE_BUDGET_MS=2500 \
   pnpm test:e2e
-docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e down --volumes --remove-orphans
+docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e --profile pinets down --volumes --remove-orphans
 ```
+
+CI E2E starts the optional AGPL profile with
+`CHARTHEART_PINETS_ADDON_URL=http://pinets-worker:8090` so
+`e2e/charts-pinets.spec.ts` exercises the real add-on container; `compose-smoke`
+and `verify-release-install` remain core-only and assert the add-on status is
+`disabled` by default. For a core-only local E2E run without `charts-pinets.spec.ts`,
+leave `CHARTHEART_PINETS_ADDON_URL` empty and omit `--profile pinets`.
 
 The E2E stack must start with a fresh Postgres volume because the first test
 creates the single Admin and setup closes permanently.
@@ -539,6 +603,8 @@ Compose reads these optional values from `.env` or the caller environment:
 | `CHARTHEART_TREASURY_YIELD_BASE_URL` | `https://home.treasury.gov` | Optional US Treasury base URL override for the official 10Y yield CSV |
 | `CHARTHEART_FED_H10_BASE_URL` | `https://www.federalreserve.gov` | Optional Federal Reserve base URL override for the official H.10 CSV (macro ingestion and market data default) |
 | `CHARTHEART_MARKETDATA_FED_H10_BASE_URL` | unset | Optional market-data-only Fed H.10 override that takes precedence over `CHARTHEART_FED_H10_BASE_URL` for snapshot/watchlist metrics |
+| `CHARTHEART_PINETS_ADDON_URL` | empty (disabled) | Core app URL of the optional AGPL PineTS add-on, e.g. `http://pinets-worker:8090`; empty keeps the add-on disabled by default |
+| `CHARTHEART_PINETS_IMAGE` | `ghcr.io/broda24/chartheart-pinets:0.3.0` | Release add-on image reference for the optional `pinets` profile (pin the published digest for production/rollback) |
 | `CHARTHEART_FIXTURE_PORT` | `18080` | Test-only host port used by `compose.e2e.yaml` for the fixture control endpoint |
 | `POSTGRES_USER` | `chartheart` | Postgres role (internal only) |
 | `POSTGRES_PASSWORD` | local placeholder | Postgres password (internal only) |

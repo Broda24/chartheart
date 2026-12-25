@@ -115,6 +115,7 @@ const serverEnvSchema = z.object({
     emptyToUndefined,
     z.coerce.number().int().min(0).max(86_400_000).optional(),
   ),
+  CHARTHEART_PINETS_ADDON_URL: optionalTrimmedString,
 });
 
 export const DEFAULT_CHART_STREAM_POLL_INTERVAL_MS = 3_000;
@@ -148,6 +149,7 @@ export interface ServerConfig {
   readonly coinbase: CoinbaseQuoteConfig;
   readonly chartStreamPollIntervalMs: number;
   readonly chartStreamLookaheadMs: number;
+  readonly pinetsAddonUrl?: string;
 }
 
 export interface WorkerConfig {
@@ -299,6 +301,31 @@ function normalizeCoinbaseBaseUrl(raw: string): string {
   return `${url.origin}${pathname}`;
 }
 
+function normalizePinetsAddonUrl(raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    throw new Error(
+      "CHARTHEART_PINETS_ADDON_URL must be a valid http:// or https:// URL",
+    );
+  }
+  if (
+    (url.protocol !== "http:" && url.protocol !== "https:") ||
+    url.username !== "" ||
+    url.password !== "" ||
+    url.hostname.length === 0 ||
+    url.search !== "" ||
+    url.hash !== ""
+  ) {
+    throw new Error(
+      "CHARTHEART_PINETS_ADDON_URL must be a valid http:// or https:// URL without credentials, query or fragment",
+    );
+  }
+  const pathname = trimTrailingSlashes(url.pathname);
+  return `${url.origin}${pathname}`;
+}
+
 function parseCoinbaseConfig(parsed: z.infer<typeof serverEnvSchema>): CoinbaseQuoteConfig {
   const baseUrl = normalizeCoinbaseBaseUrl(
     parsed.CHARTHEART_COINBASE_BASE_URL ?? DEFAULT_COINBASE_BASE_URL,
@@ -333,6 +360,7 @@ export function parseServerConfig(
     coinbase: CoinbaseQuoteConfig;
     chartStreamPollIntervalMs: number;
     chartStreamLookaheadMs: number;
+    pinetsAddonUrl?: string;
   } = {
     databaseUrl: parsed.DATABASE_URL,
     port: parsed.CHARTHEART_PORT,
@@ -352,6 +380,9 @@ export function parseServerConfig(
   }
   if (parsed.CHARTHEART_VAULT_KEY_FILE !== undefined) {
     config.vaultKeyFile = parsed.CHARTHEART_VAULT_KEY_FILE;
+  }
+  if (parsed.CHARTHEART_PINETS_ADDON_URL !== undefined) {
+    config.pinetsAddonUrl = normalizePinetsAddonUrl(parsed.CHARTHEART_PINETS_ADDON_URL);
   }
   return config;
 }

@@ -6,8 +6,12 @@
 #
 #   CHARTHEART_IMAGE=ghcr.io/broda24/chartheart@sha256:<digest>
 #
-# The default tag tracks the v0.2.0 release; `latest` is only a moving pointer
+# The default tag tracks the v0.3.0 release; `latest` is only a moving pointer
 # for stable releases and must not be used for reproducible rollbacks.
+#
+# The optional AGPL-3.0-only `pinets-worker` service is under the `pinets`
+# profile and is disabled by default. It is a separate image/SBOM and receives
+# no vault secret, database credentials or host port.
 name: chartheart
 
 services:
@@ -35,7 +39,7 @@ services:
     stop_grace_period: 15s
 
   app:
-    image: ${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.2.0}
+    image: ${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.3.0}
     restart: unless-stopped
     command: ["node", "apps/server/dist/main.js"]
     environment:
@@ -69,6 +73,7 @@ services:
       CHARTHEART_TREASURY_YIELD_BASE_URL: ${CHARTHEART_TREASURY_YIELD_BASE_URL:-https://home.treasury.gov}
       CHARTHEART_FED_H10_BASE_URL: ${CHARTHEART_FED_H10_BASE_URL:-https://www.federalreserve.gov}
       CHARTHEART_MARKETDATA_FED_H10_BASE_URL: ${CHARTHEART_MARKETDATA_FED_H10_BASE_URL:-}
+      CHARTHEART_PINETS_ADDON_URL: ${CHARTHEART_PINETS_ADDON_URL:-}
     secrets:
       - chartheart_vault_keyring
     ports:
@@ -93,7 +98,7 @@ services:
     stop_grace_period: 10s
 
   worker:
-    image: ${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.2.0}
+    image: ${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.3.0}
     restart: unless-stopped
     command: ["node", "apps/worker/dist/main.js"]
     environment:
@@ -121,6 +126,34 @@ services:
       start_period: 10s
     mem_limit: 512m
     memswap_limit: 512m
+    stop_grace_period: 10s
+
+  # Optional AGPL-3.0-only PineTS preview add-on (separate image/SBOM).
+  # Enable with `--profile pinets` and point app CHARTHEART_PINETS_ADDON_URL
+  # at http://pinets-worker:8090. Internal network only, no secrets, no ports.
+  pinets-worker:
+    image: ${CHARTHEART_PINETS_IMAGE:-ghcr.io/broda24/chartheart-pinets:0.3.0}
+    profiles:
+      - pinets
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "8090"
+    networks:
+      - core
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8090/health').then((response) => { if (!response.ok) process.exit(1); }).catch(() => process.exit(1))"
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    mem_limit: 768m
+    memswap_limit: 768m
+    cpus: 1.0
     stop_grace_period: 10s
 
 networks:

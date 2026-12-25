@@ -25,6 +25,8 @@ interface ComposeService {
   };
   readonly mem_limit?: string;
   readonly memswap_limit?: string;
+  readonly cpus?: number;
+  readonly profiles?: readonly string[];
   readonly stop_grace_period?: string;
   readonly depends_on?: Readonly<Record<string, unknown>>;
   readonly restart?: string;
@@ -69,8 +71,13 @@ function memoryMegabytes(limit: string | undefined): number {
 }
 
 describe("Compose core stack topology", () => {
-  it("defines exactly the app, worker and postgres core services", () => {
-    expect(Object.keys(compose.services).sort()).toEqual(["app", "postgres", "worker"]);
+  it("defines the core services plus the optional profiled AGPL pinets-worker add-on", () => {
+    expect(Object.keys(compose.services).sort()).toEqual([
+      "app",
+      "pinets-worker",
+      "postgres",
+      "worker",
+    ]);
     expect(compose.services.postgres?.image).toMatch(/^postgres:\d+-alpine$/);
     expect(compose.services.app?.command).toEqual(["node", "apps/server/dist/main.js"]);
     expect(compose.services.worker?.command).toEqual(["node", "apps/worker/dist/main.js"]);
@@ -89,12 +96,22 @@ describe("Compose core stack topology", () => {
     expect(compose.services.app?.depends_on?.postgres).toEqual({
       condition: "service_healthy",
     });
+    expect(compose.services["pinets-worker"]?.image).toBe("chartheart-pinets:local");
+    expect(compose.services["pinets-worker"]?.profiles).toEqual(["pinets"]);
+    expect(compose.services["pinets-worker"]?.build).toMatchObject({
+      context: "./addons/pinets",
+      dockerfile: "Dockerfile",
+    });
+    expect(compose.services.app?.profiles).toBeUndefined();
+    expect(compose.services.worker?.profiles).toBeUndefined();
+    expect(compose.services.postgres?.profiles).toBeUndefined();
   });
 
-  it("exposes only the app port and keeps postgres/worker internal on one network", () => {
+  it("exposes only the app port and keeps postgres/worker/pinets-worker internal on one network", () => {
     expect(compose.services.app?.ports).toEqual(["${CHARTHEART_PORT:-3000}:3000"]);
     expect(compose.services.postgres?.ports).toBeUndefined();
     expect(compose.services.worker?.ports).toBeUndefined();
+    expect(compose.services["pinets-worker"]?.ports).toBeUndefined();
     expect(compose.networks?.core).toBeDefined();
 
     for (const service of Object.values(compose.services)) {
@@ -102,14 +119,17 @@ describe("Compose core stack topology", () => {
     }
   });
 
-  it("defines healthchecks for all three containers", () => {
+  it("defines healthchecks for all core and optional add-on containers", () => {
     const postgresHealth = compose.services.postgres?.healthcheck?.test?.join(" ") ?? "";
     const appHealth = compose.services.app?.healthcheck?.test?.join(" ") ?? "";
     const workerHealth = compose.services.worker?.healthcheck?.test?.join(" ") ?? "";
+    const pinetsHealth =
+      compose.services["pinets-worker"]?.healthcheck?.test?.join(" ") ?? "";
 
     expect(postgresHealth).toContain("pg_isready");
     expect(appHealth).toContain("http://127.0.0.1:3000/health");
     expect(workerHealth).toContain("worker-health");
+    expect(pinetsHealth).toContain("http://127.0.0.1:8090/health");
     for (const service of Object.values(compose.services)) {
       expect(service.healthcheck?.interval).toBeDefined();
       expect(service.healthcheck?.timeout).toBeDefined();
@@ -117,13 +137,16 @@ describe("Compose core stack topology", () => {
     }
   });
 
-  it("enforces the 2 vCPU / 4 GB home-server memory caps", () => {
+  it("enforces the 2 vCPU / 4 GB home-server memory caps including the optional add-on", () => {
     expect(compose.services.postgres?.mem_limit).toBe("768m");
     expect(compose.services.app?.mem_limit).toBe("768m");
     expect(compose.services.worker?.mem_limit).toBe("512m");
     expect(compose.services.postgres?.memswap_limit).toBe("768m");
     expect(compose.services.app?.memswap_limit).toBe("768m");
     expect(compose.services.worker?.memswap_limit).toBe("512m");
+    expect(compose.services["pinets-worker"]?.mem_limit).toBe("768m");
+    expect(compose.services["pinets-worker"]?.memswap_limit).toBe("768m");
+    expect(compose.services["pinets-worker"]?.cpus).toBe(1);
 
     const totalMb =
       memoryMegabytes(compose.services.postgres?.mem_limit) +
@@ -131,6 +154,10 @@ describe("Compose core stack topology", () => {
       memoryMegabytes(compose.services.worker?.mem_limit);
     expect(totalMb).toBe(2048);
     expect(totalMb).toBeLessThanOrEqual(4096);
+    const totalWithPinetsMb =
+      totalMb + memoryMegabytes(compose.services["pinets-worker"]?.mem_limit);
+    expect(totalWithPinetsMb).toBe(2816);
+    expect(totalWithPinetsMb).toBeLessThanOrEqual(4096);
   });
 
   it("persists Postgres data in a named volume and supports clean shutdown", () => {
@@ -149,10 +176,14 @@ describe("Compose core stack topology", () => {
     expect(compose.services.app?.secrets).toContain("chartheart_vault_keyring");
     expect(compose.services.worker?.secrets).toBeUndefined();
     expect(compose.services.postgres?.secrets).toBeUndefined();
+    expect(compose.services["pinets-worker"]?.secrets).toBeUndefined();
     const workerEnv = compose.services.worker?.environment ?? {};
     expect(workerEnv.CHARTHEART_VAULT_KEY_FILE).toBeUndefined();
     expect(workerEnv.CHARTHEART_VAULT_KEYRING_FILE).toBeUndefined();
     expect(appEnv.CHARTHEART_VAULT_KEYRING_FILE).toBeUndefined();
+    const pinetsEnv = compose.services["pinets-worker"]?.environment ?? {};
+    expect(JSON.stringify(pinetsEnv)).not.toMatch(/DATABASE_URL|VAULT|SECRET|TOKEN|API_KEY/);
+    expect(pinetsEnv.PORT).toBe("8090");
     expect(compose.secrets?.chartheart_vault_keyring?.file).toBe(
       "${CHARTHEART_VAULT_KEYRING_FILE:-./secrets/vault_keyring.json}",
     );
@@ -228,6 +259,9 @@ describe("Compose core stack topology", () => {
     expect(appEnv.CHARTHEART_MARKETDATA_FED_H10_BASE_URL).toBe(
       "${CHARTHEART_MARKETDATA_FED_H10_BASE_URL:-}",
     );
+    expect(appEnv.CHARTHEART_PINETS_ADDON_URL).toBe(
+      "${CHARTHEART_PINETS_ADDON_URL:-}",
+    );
     expect(composeText).not.toContain("coinbase-fixture");
     expect(composeText).not.toContain("compose.e2e.yaml");
     for (const service of Object.values(compose.services)) {
@@ -274,6 +308,9 @@ describe("Compose core stack topology", () => {
       "http://coinbase-fixture:8080/fed",
     );
     expect(appEnv.CHARTHEART_COINBASE_STALE_AFTER_MS).toBe("3000");
+    expect(appEnv.CHARTHEART_PINETS_ADDON_URL).toBe(
+      "${CHARTHEART_PINETS_ADDON_URL:-}",
+    );
     for (const envName of [
       "CHARTHEART_TREASURY_BASE_URL",
       "CHARTHEART_FED_H10_BASE_URL",
@@ -311,7 +348,7 @@ describe("container build and CI smoke guards", () => {
     ).toBe(true);
   });
 
-  it("builds one shared core image with a non-root runtime user", () => {
+  it("builds one shared core image with a non-root runtime user and no PineTS add-on", () => {
     expect(dockerfileText).toContain("pnpm install --frozen-lockfile");
     expect(dockerfileText).toContain("pnpm build");
     expect(dockerfileText).toContain("pnpm prune --prod");
@@ -319,10 +356,22 @@ describe("container build and CI smoke guards", () => {
     expect(dockerfileText).toContain('CMD ["node", "apps/server/dist/main.js"]');
     expect(dockerfileText).not.toContain("COPY .env");
     expect(dockerfileText).not.toMatch(/\broot\b/);
+    expect(dockerfileText).not.toContain("addons");
+    expect(dockerfileText).not.toContain("pinets-worker");
+    expect(dockerfileText).not.toMatch(/\bpinets\b/);
+    expect(dockerfileText).not.toContain("@luxalgo/vela-pinets");
   });
 
-  it("excludes local environment, git and dependency state from the Docker build context", () => {
-    for (const entry of [".git", "node_modules", "**/node_modules", ".env", ".env.*", "secrets"]) {
+  it("excludes local environment, git, dependency state and the add-on from the core Docker build context", () => {
+    for (const entry of [
+      ".git",
+      "node_modules",
+      "**/node_modules",
+      ".env",
+      ".env.*",
+      "secrets",
+      "addons",
+    ]) {
       expect(dockerignoreText.split(/\r?\n/)).toContain(entry);
     }
   });
@@ -338,7 +387,9 @@ describe("container build and CI smoke guards", () => {
       .map((step) => step.run)
       .filter((run): run is string => typeof run === "string");
     expect(runs.some((run) => run.includes("docker compose -f compose.yaml config"))).toBe(true);
+    expect(runs.some((run) => run.includes("--profile pinets config --quiet"))).toBe(true);
     expect(runs.some((run) => run.includes("docker compose -f compose.yaml build"))).toBe(true);
+    expect(runs.some((run) => run.includes("check-sbom-boundary.mjs"))).toBe(true);
     const keyringRuns = runs.filter(
       (run) => run.includes("vault_keyring.json") && run.includes("openssl rand -base64 32"),
     );
@@ -400,10 +451,17 @@ describe("container build and CI smoke guards", () => {
           run.includes("openssl rand -base64 32"),
       ),
     ).toBe(true);
-    expect(e2eRuns.some((run) => run.includes("docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e up"))).toBe(
-      true,
-    );
+    expect(
+      e2eRuns.some(
+        (run) =>
+          run.includes("docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e") &&
+          run.includes("--profile pinets up"),
+      ),
+    ).toBe(true);
     expect(e2eRuns).toContain("pnpm test:e2e");
+    expect(e2e?.env?.CHARTHEART_PINETS_ADDON_URL).toBe(
+      "http://pinets-worker:8090",
+    );
     expect(e2eRuns.some((run) => run.includes("down --volumes --remove-orphans"))).toBe(true);
     expect(e2e?.env?.CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS).toBe("8");
     expect(String(e2e?.env?.CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS)).toBe("30");
@@ -426,7 +484,20 @@ describe("container build and CI smoke guards", () => {
     expect(existsSync(join(repoRoot, "e2e", "news-calendar.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "charts.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "charts-alpaca.spec.ts"))).toBe(true);
+    expect(existsSync(join(repoRoot, "e2e", "charts-pinets.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "performance.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "playwright.config.ts"))).toBe(true);
+
+    const pinetsJob = ci.jobs["pinets-addon"];
+    expect(pinetsJob).toBeDefined();
+    const pinetsRuns = (pinetsJob?.steps ?? [])
+      .map((step) => step.run)
+      .filter((run): run is string => typeof run === "string")
+      .join("\n");
+    expect(pinetsRuns).toContain("npm ci");
+    expect(pinetsRuns).toContain("npm test");
+    expect(pinetsRuns).toContain("verify-pinets-image.mjs");
+    expect(pinetsRuns).toContain("check-sbom-boundary.mjs");
+    expect(ciText).toContain("check-license-boundary.mjs");
   });
 });

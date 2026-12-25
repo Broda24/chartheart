@@ -6,7 +6,7 @@ run in `pnpm verify` and the CI workflow on every pull request and push to
 adds image publication, signing, SBOM and clean-install verification before a
 GitHub Release is created.
 
-## M2 Chart Workspace (v0.3.0) — tickets 34–38 core
+## M2 Chart Workspace (v0.3.0) — tickets 34–39 (core + optional Pine add-on)
 
 Tickets 34–37 land the lazy-loaded Vela single-chart workspace, own
 paginating Coinbase and Alpaca BYOK US equities/ETFs chart bridge, live chart
@@ -14,8 +14,12 @@ SSE stream, cross-market symbol search and timeframe/range/market switching,
 built-in indicator picker/settings, drawing tools/object tree, Watchlist/Data
 Window/News panels and per-Operator Postgres workspace persistence. Ticket 38
 adds the 2×2 grid, shared feed/SSE cache, named saved layouts, workspace
-schema v2 with v1 migration, performance gates and the live-update soak; the
-remaining M2 item (optional Pine add-on) continues in its own ticket.
+schema v2 with v1 migration, performance gates and the live-update soak.
+Ticket 39 completes the optional AGPL-3.0-only PineTS add-on (`pinets-worker`
+image/profile, opt-in browser `PineWorkerEngine` preview, strict
+license/SBOM separation and the v0.3.0 release gate). Final CI run IDs, image
+digests, Cosign verification and GitHub Release publication are recorded by
+the orchestrator after integration/tag runs.
 
 - [x] **Lazy route + budgets**: the Charts route dynamically imports
   `ChartsWorkspace` (Vela core + adapter); `e2e/charts.spec.ts` verifies the
@@ -25,7 +29,9 @@ remaining M2 item (optional Pine add-on) continues in its own ticket.
   Chart chunk referenced by `index.html`. Ticket 38 local `pnpm bundle-budget`
   measurement: **97,834 B** shell (`apps/web/dist/assets/index-*.js`) and
   **537,030 B** lazy Chart route (`ChartsWorkspace-*.js`, Vela 0.11.7 +
-  adapter), both within budget.
+  adapter), both within budget. Final v0.3.0 local measurement including the
+  opt-in Pine add-on panel: **97,833 B** shell and **538,265 B** lazy Chart
+  route, both within budget.
 - [x] **Validated provider bridge**: `GET /api/market/chart/bars?symbol=...&timeframe=...&range=...`
   (Admin session, no-store) serves own paginated Coinbase Exchange candles
   (bounded 300-row `start`/`end` windows, advancing by earliest returned
@@ -182,7 +188,102 @@ remaining M2 item (optional Pine add-on) continues in its own ticket.
   1920×1080, keyboard layout switching/focus and zero console/external network
   errors. README, deploy README and release-gates document routes, migrations,
   budgets, soak output and fallback semantics.
-- [ ] Remaining M2 exit item (optional Pine add-on) continues in its own ticket.
+- [x] **Optional AGPL PineTS add-on boundary (ticket 39)**: `addons/pinets` is
+  a standalone AGPL-3.0-only package outside the pnpm workspace with its own
+  npm `package-lock.json`, `LICENSE` (AGPL-3.0-only), `NOTICE`/Vela notices,
+  Vite build, self-hosted worker emission, Dockerfile and checks
+  (`npm ci && npm run typecheck && npm test`). Pinned versions:
+  `@luxalgo/vela` 0.11.7 (matching core), `@luxalgo/vela-ui` 0.4.7,
+  `@luxalgo/vela-pinets` 0.3.8, `pinets` 0.13.2. The core manifests,
+  `pnpm-lock.yaml`, `.dockerignore`/`deploy/Dockerfile`, core image and core
+  SBOM contain no `pinets`, `@luxalgo/vela-pinets` or `@vela-pinets`;
+  `scripts/check-license-boundary.mjs` validates both sides of the boundary
+  and `scripts/check-sbom-boundary.mjs` validates core (no PineTS) and add-on
+  (AGPL/PineTS) SPDX SBOMs. Measured add-on budgets: main preview bundle
+  ≤1,100,000 B gzip and self-hosted `pine-worker.js` Pine chunk ≤600,000 B
+  gzip (measured add-on preview `718,201 B` gzip; worker `273,089 B` gzip;
+  separate from the core chart chunk); the worker is loaded via `workerUrl` under
+  `worker-src 'self'` (no `blob:` worker), and the Vite build strips the
+  unused inline Blob worker literal from the main bundle.
+- [x] **Optional `pinets-worker` image and profile (ticket 39)**:
+  `compose.yaml` builds `chartheart-pinets:local` from `addons/pinets` under
+  profile `pinets` and `compose.release.yaml` uses
+  `${CHARTHEART_PINETS_IMAGE:-ghcr.io/broda24/chartheart-pinets:0.3.0}` with
+  no build section; the service is disabled by default, internal `core`
+  network only, no host ports, no vault/DB secrets, `mem_limit`/`memswap_limit`
+  768m, `cpus: 1.0`, `/health` check and stop grace. Optional caps add 768 MB
+  to the 2,048 MB core total = **2,816 MB (2.75 GB)** inside the 2 vCPU / 4 GB
+  budget. `scripts/verify-pinets-image.mjs` verifies the built/published image
+  (OCI AGPL labels, non-root user, caps, `/health`, `/LICENSE`, `/NOTICE`,
+  `/SOURCE`, self-hosted worker, CSP, static/traversal/method guards, no core
+  secrets); CI `pinets-addon` builds/starts it, verifies it and generates
+  `chartheart-pinets-0.3.0.spdx.json` (artifact `release-sbom-pinets`).
+- [x] **Core add-on status/proxy and security (ticket 39)**:
+  `CHARTHEART_PINETS_ADDON_URL` is empty/disabled by default (validated
+  http/https URL, no credentials/query/fragment). Authenticated no-store
+  `GET /api/market/chart/pinets/status` returns disabled by default or enabled
+  with preview/worker URL, source URL, version `0.3.0`, `AGPL-3.0-only` and
+  preview-only metadata. The authenticated restricted `/pinets-addon/*` proxy
+  allows only safe GET static paths (blocks traversal/encoded paths, internal
+  `package.json`/`server.mjs`/`scripts`/`src`, redirects and other methods),
+  forwards only minimal headers (no cookies/auth/CSRF/forwarded headers),
+  strips upstream cookies/internal headers, enforces upstream timeout and
+  response-size limits, and sets strict headers/CSP (`default-src 'none'`,
+  `script-src 'self'`, `style-src 'self' 'unsafe-inline'`, `connect-src
+  'self'`, `worker-src 'self'`, `frame-ancestors 'self'`, `base-uri 'none'`,
+  `form-action 'none'`, `object-src 'none'`, `x-frame-options: SAMEORIGIN`,
+  `cache-control: no-store`). The self-hosted `pine-worker.js` response gets
+  its own worker-only CSP (`default-src 'none'; script-src 'self'
+  'unsafe-eval'; connect-src 'none'; worker-src 'none'`) because PineTS
+  evaluates transpiled scripts inside the dedicated worker; the preview
+  document CSP remains eval-free and the worker has no network/DOM/secret
+  access (dedicated workers use response CSP, not the owner document policy).
+  `apps/server/test/pinets-routes.test.ts` covers
+  auth, disabled default, enabled metadata, header stripping, traversal,
+  timeout, oversized response, unreachable upstream and log secrecy; config
+  tests cover URL validation.
+- [x] **Browser Pine preview and opt-in UI (ticket 39)**: the Charts workspace
+  renders a clearly labelled `PineTS preview · AGPL-3.0-only · opt-in` panel
+  that stays hidden/iframe-free until the Operator opts in and the add-on is
+  configured; it shows source/NOTICE/licence links, preview-only notice and
+  coherent active-cell symbol/timeframe/range/theme context. The add-on
+  preview (`addons/pinets`) uses its own separate Vela instance +
+  `PineWorkerEngine` in a Web Worker, fetches only validated bars from
+  `/api/market/chart/bars` (same-origin session), runs sample Pine v6
+  indicator `Chartheart EMA 20` (EMA plots + last value diagnostics) and
+  strategy `Chartheart EMA Cross` (strategy trade markers from Vela inspect +
+  trade ledger, visible diagnostics/labels), and has a custom Pine v6 script
+  editor with 16,000-char input cap, execution timeouts, worker restart on
+  timeout and sanitised structured errors (`role=alert`, no stack/paths).
+  `e2e/charts-pinets.spec.ts` covers enabled/AGPL opt-in state, iframe load,
+  sample indicator + strategy marker DOM diagnostics, validated fixture bars
+  and last close equality, invalid script clean error + preview still usable,
+  CSP/worker attribute checks, network isolation (only chart data/static addon
+  requests; no settings/vault/auth/audit/external calls), themes/viewports,
+  keyboard opt-in and accessibility/no horizontal overflow. `compose.e2e.yaml`
+  keeps the URL empty by default; CI E2E exports
+  `CHARTHEART_PINETS_ADDON_URL=http://pinets-worker:8090` and starts
+  `--profile pinets`.
+- [x] **Core-only acceptance stays independent + release gate (ticket 39)**:
+  `compose-smoke` verifies the default Compose profile contains only
+  app/postgres/worker, the core image/package/lock are Pine-free, the add-on
+  status is `disabled` and `/pinets-addon/*` is 404/401; `verify-release-install.mjs`
+  verifies the same default-disabled state and core image Pine-free in the
+  published release; core bundle/lazy-chart/performance/soak/design gates are
+  unchanged when the add-on is disabled. Version bump to **0.3.0** across root
+  and workspace manifests (`services/pinets-worker`), `addons/pinets/package.json`,
+  `deploy/Dockerfile`, `addons/pinets/Dockerfile` and `compose.release.yaml`
+  defaults; `node scripts/release-meta.mjs --tag v0.3.0` validates add-on and
+  core versions/notes; `docs/releases/v0.3.0.md` records M2 highlights, gates,
+  artifacts/upgrade/rollback/known limits and the orchestrator-finalization
+  note. Release workflow validates add-on tests, publishes immutable
+  `ghcr.io/broda24/chartheart-pinets:0.3.0` with OCI AGPL labels, non-existence
+  precheck, separate SPDX SBOM `chartheart-pinets-0.3.0.spdx.json`
+  (`release-sbom-pinets`), keyless Cosign sign/verify and image verification,
+  and attaches both SBOMs/digests to the GitHub Release; `compose-smoke`/
+  release core SBOM (`chartheart-0.3.0.spdx.json`, `release-sbom-core`)
+  validates no PineTS. Dependabot has grouped `vela-pine` entries for `/` and
+  `/addons/pinets` so Vela/Pine updates cover both lockfiles together.
 
 ## M1 Market Pulse (v0.2.0) exit gates
 
@@ -505,10 +606,13 @@ green on the main PRs.
 ```bash
 pnpm install --frozen-lockfile
 pnpm verify                    # typecheck, lint, test, build, bundle budget, license boundary, secret scan
-pnpm test:e2e                  # Playwright E2E + design gate against Compose stack
-node scripts/compose-smoke.mjs # full stack smoke on Docker host (CI compose-smoke)
-node scripts/release-meta.mjs --tag v0.2.0
-node scripts/release-meta.mjs --tag v0.2.0
+(cd addons/pinets && npm ci && npm run typecheck && npm test)  # AGPL add-on build/checks/budgets
+pnpm test:e2e                  # Playwright E2E + design gate against Compose stack (CI: --profile pinets)
+node scripts/compose-smoke.mjs # core-only full stack smoke on Docker host (CI compose-smoke)
+node scripts/verify-pinets-image.mjs --image chartheart-pinets:local --expected-version 0.3.0 --port 18090
+node scripts/check-sbom-boundary.mjs --mode core --file chartheart-0.3.0.spdx.json
+node scripts/check-sbom-boundary.mjs --mode addon --file chartheart-pinets-0.3.0.spdx.json
+node scripts/release-meta.mjs --tag v0.3.0
 node scripts/verify-github-hardening.mjs --repo Broda24/chartheart --expect-visibility public
-gh workflow run verify-release.yml -f image_ref=ghcr.io/broda24/chartheart@sha256:c9b5a377348f51aa3434c66614bd15cfba28185e51afba72f1fcb10450a3576d
+gh workflow run verify-release.yml -f image_ref=ghcr.io/broda24/chartheart@sha256:<v0.3.0-core-digest>
 ```

@@ -72,6 +72,7 @@ const composeEnv = {
   CHARTHEART_PUBLIC_ORIGIN: `http://127.0.0.1:${hostPort}`,
   CHARTHEART_FIXTURE_PORT: fixturePort,
   CHARTHEART_MACRO_FIXTURE_PORT: process.env.CHARTHEART_SMOKE_MACRO_FIXTURE_PORT ?? "18082",
+  CHARTHEART_PINETS_ADDON_URL: "",
 };
 
 function fail(message) {
@@ -339,8 +340,54 @@ async function waitForHealth(baseUrl) {
 }
 
 async function main(providerFixture) {
+  step("checking the optional pinets profile is disabled by default");
+  const defaultServices = composeOut(["config", "--services"])
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .sort();
+  if (
+    defaultServices.includes("pinets-worker") ||
+    !["app", "postgres", "worker"].every((service) => defaultServices.includes(service))
+  ) {
+    fail(
+      `core Compose stack must keep pinets-worker disabled by default and include app/postgres/worker (got ${defaultServices.join(", ")})`,
+    );
+  }
+  const profiledServices = composeOut(["--profile", "pinets", "config", "--services"])
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .sort();
+  if (!profiledServices.includes("pinets-worker")) {
+    fail("pinets Compose profile does not include the pinets-worker add-on service");
+  }
+
   step("building core image");
   compose(["build"], { timeout: 600_000 });
+
+  step("checking the core image excludes the PineTS add-on");
+  const coreProbe = runOut("docker", [
+    "run",
+    "--rm",
+    "--entrypoint",
+    "node",
+    "chartheart-core:local",
+    "-e",
+    [
+      "const fs=require('node:fs');",
+      "if(fs.existsSync('/app/addons')){console.error('addons directory present');process.exit(2)}",
+      "for(const file of ['/app/package.json','/app/pnpm-lock.yaml']){",
+      "const text=fs.readFileSync(file,'utf8');",
+      "if(/(^|[^A-Za-z0-9_-])(pinets|@luxalgo\\/vela-pinets|@vela-pinets)(?=$|[^A-Za-z0-9_-])/.test(text)){console.error('PineTS reference in '+file);process.exit(3)}",
+      "}",
+      "for(const path of ['/app/node_modules/pinets','/app/node_modules/@luxalgo/vela-pinets','/app/apps/web/node_modules/pinets','/app/apps/web/node_modules/@luxalgo/vela-pinets']){",
+      "if(fs.existsSync(path)){console.error('PineTS package present: '+path);process.exit(4)}",
+      "}",
+      "console.log('core-image-pine-free');",
+    ].join(""),
+  ]);
+  if (coreProbe !== "core-image-pine-free") {
+    fail(`core image contains PineTS add-on files or dependencies: ${coreProbe}`);
+  }
 
   step("starting app, worker and postgres");
   compose(["up", "-d", "--wait", "--wait-timeout", "180"], { timeout: 240_000 });
@@ -588,9 +635,54 @@ async function main(providerFixture) {
     fail("expected expand and contract migrations to be recorded");
   }
 
-  step("checking Secret Vault provider settings, rotation, locked vault and Audit Log");
   const activeCookie = newLoginCookie;
   const activeCsrf = String(newLoginBody.csrfToken);
+
+  step("checking optional PineTS add-on is disabled in the core-only stack");
+  if (
+    Array.isArray(appEnv) &&
+    appEnv.some(
+      (entry) =>
+        typeof entry === "string" &&
+        entry.startsWith("CHARTHEART_PINETS_ADDON_URL=") &&
+        entry !== "CHARTHEART_PINETS_ADDON_URL=",
+    )
+  ) {
+    fail("core-only app must not receive a configured PineTS add-on URL");
+  }
+  const pinetsStatusResponse = await fetchText(
+    `${baseUrl}/api/market/chart/pinets/status`,
+    { headers: { cookie: activeCookie } },
+  );
+  if (pinetsStatusResponse.status !== 200) {
+    fail(
+      `PineTS add-on status failed with status ${pinetsStatusResponse.status}`,
+    );
+  }
+  const pinetsStatus = parseJson(
+    pinetsStatusResponse.body,
+    "pinets add-on status",
+  );
+  if (
+    pinetsStatus.status !== "disabled" ||
+    pinetsStatus.enabled !== false ||
+    pinetsStatus.license !== "AGPL-3.0-only" ||
+    pinetsStatus.previewUrl !== null
+  ) {
+    fail("core-only stack did not report the PineTS add-on as disabled by default");
+  }
+  const pinetsProxyUnauth = await fetchText(`${baseUrl}/pinets-addon/index.html`);
+  if (pinetsProxyUnauth.status !== 401) {
+    fail("PineTS proxy was accessible without an Admin session");
+  }
+  const pinetsProxyDisabled = await fetchText(`${baseUrl}/pinets-addon/index.html`, {
+    headers: { cookie: activeCookie },
+  });
+  if (pinetsProxyDisabled.status !== 404) {
+    fail("PineTS proxy was reachable while the add-on was disabled");
+  }
+
+  step("checking Secret Vault provider settings, rotation, locked vault and Audit Log");
   const settingsBaseHeaders = {
     origin,
     "sec-fetch-site": "same-origin",
@@ -2239,7 +2331,7 @@ async function main(providerFixture) {
   compose(["down", "--timeout", "15"]);
 
   process.stdout.write(
-    "compose-smoke: PASS (health, SPA, DB, migrations, vault/providers/audit, Coinbase quote feed/validation/stale/recovery, Alpaca BYOK chart history/search/stream/errors, chart workspace + saved layout persistence, chart stream live-update soak, macro regime fixture/score/gaps, queue/worker, caps, logs, shutdown, volume)\n",
+    "compose-smoke: PASS (health, SPA, DB, migrations, vault/providers/audit, Coinbase quote feed/validation/stale/recovery, Alpaca BYOK chart history/search/stream/errors, chart workspace + saved layout persistence, chart stream live-update soak, macro regime fixture/score/gaps, optional PineTS add-on disabled by default and core image free of PineTS, queue/worker, caps, logs, shutdown, volume)\n",
   );
 }
 

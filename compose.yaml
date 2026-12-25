@@ -69,6 +69,7 @@ services:
       CHARTHEART_TREASURY_YIELD_BASE_URL: ${CHARTHEART_TREASURY_YIELD_BASE_URL:-https://home.treasury.gov}
       CHARTHEART_FED_H10_BASE_URL: ${CHARTHEART_FED_H10_BASE_URL:-https://www.federalreserve.gov}
       CHARTHEART_MARKETDATA_FED_H10_BASE_URL: ${CHARTHEART_MARKETDATA_FED_H10_BASE_URL:-}
+      CHARTHEART_PINETS_ADDON_URL: ${CHARTHEART_PINETS_ADDON_URL:-}
     secrets:
       - chartheart_vault_keyring
     ports:
@@ -122,6 +123,41 @@ services:
       start_period: 10s
     mem_limit: 512m
     memswap_limit: 512m
+    stop_grace_period: 10s
+
+  # Optional AGPL-3.0-only PineTS preview add-on. Disabled by default: it only
+  # starts when the `pinets` profile is enabled explicitly, and the core image
+  # never contains PineTS packages. It receives no database/vault secrets and
+  # publishes no host port.
+  pinets-worker:
+    image: chartheart-pinets:local
+    build:
+      context: ./addons/pinets
+      dockerfile: Dockerfile
+      args:
+        NODE_VERSION: "26"
+        VERSION: "0.3.0"
+    profiles:
+      - pinets
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "8090"
+    networks:
+      - core
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8090/health').then((response) => { if (!response.ok) process.exit(1); }).catch(() => process.exit(1))"
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    mem_limit: 768m
+    memswap_limit: 768m
+    cpus: 1.0
     stop_grace_period: 10s
 
 networks:
