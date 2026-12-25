@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_ALPACA_BASE_URL,
+  DEFAULT_ALPACA_FEED,
   DEFAULT_FED_H10_BASE_URL,
   DEFAULT_MARKET_DATA_ENDPOINTS,
   DEFAULT_TREASURY_YIELD_BASE_URL,
+  parseAlpacaFeed,
   parseMarketDataEndpointOverrides,
   resolveMarketDataEndpoints,
 } from "@chartheart/server";
@@ -82,5 +84,18 @@ describe("market data endpoint overrides", () => {
       treasuryYieldBaseUrl: DEFAULT_TREASURY_YIELD_BASE_URL,
       fedH10BaseUrl: DEFAULT_FED_H10_BASE_URL,
     });
+  });
+
+  it("parses explicit Alpaca feed selection and rejects unknown feeds", () => {
+    expect(parseAlpacaFeed({})).toBe(DEFAULT_ALPACA_FEED);
+    expect(parseAlpacaFeed({ CHARTHEART_ALPACA_FEED: " " })).toBe("iex");
+    expect(parseAlpacaFeed({ CHARTHEART_ALPACA_FEED: "IEX" })).toBe("iex");
+    expect(parseAlpacaFeed({ CHARTHEART_ALPACA_FEED: "sip" })).toBe("sip");
+    expect(parseAlpacaFeed({ CHARTHEART_ALPACA_FEED: "delayed_sip" })).toBe(
+      "delayed_sip",
+    );
+    expect(() =>
+      parseAlpacaFeed({ CHARTHEART_ALPACA_FEED: "otc" }),
+    ).toThrow("CHARTHEART_ALPACA_FEED");
   });
 });

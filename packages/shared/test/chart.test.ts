@@ -156,13 +156,87 @@ describe("chart contract shared schemas", () => {
             precision: 2,
             currency: "USD",
             tickSize: "0.01",
+            source: "coinbase",
+            venue: "Coinbase",
+            delayTier: "real-time",
+            supportedTimeframes: [
+              "5m",
+              "15m",
+              "1h",
+              "2h",
+              "4h",
+              "6h",
+              "12h",
+              "1d",
+            ],
             tradable: true,
           },
+        ],
+        providers: [
+          { id: "coinbase", venue: "Coinbase", state: "ready", error: null },
+          { id: "alpaca", venue: "Alpaca", state: "ready", error: null },
         ],
         truncated: false,
         error: null,
       }).symbols[0]?.symbol,
     ).toBe("LINK-USD");
+
+    expect(
+      chartSymbolSearchResponseSchema.parse({
+        query: "aapl",
+        source: "alpaca",
+        venue: "Alpaca",
+        fetchedAt: "2026-12-25T10:00:00.000Z",
+        symbols: [
+          {
+            symbol: "AAPL",
+            name: "Apple",
+            base: "AAPL",
+            quote: "USD",
+            assetClass: "us_equity",
+            precision: 2,
+            currency: "USD",
+            tickSize: "0.01",
+            source: "alpaca",
+            venue: "Alpaca",
+            delayTier: "real-time",
+            supportedTimeframes: ["5m", "15m", "1h", "1d"],
+            tradable: true,
+          },
+        ],
+        providers: [
+          { id: "coinbase", venue: "Coinbase", state: "ready", error: null },
+          {
+            id: "alpaca",
+            venue: "Alpaca",
+            state: "gap",
+            error: {
+              code: "missing_credentials",
+              reason: "not_configured",
+              message: "Alpaca API key ID and API secret are not configured.",
+              occurredAt: "2026-12-25T10:00:00.000Z",
+              retryable: false,
+            },
+          },
+        ],
+        truncated: false,
+        error: null,
+      }).symbols[0]?.source,
+    ).toBe("alpaca");
+    expect(
+      chartSymbolSearchResponseSchema.safeParse({
+        query: "aapl",
+        source: "alpaca",
+        venue: "Alpaca",
+        fetchedAt: null,
+        symbols: [],
+        providers: [
+          { id: "alpaca", venue: "Alpaca", state: "gap", error: null },
+        ],
+        truncated: false,
+        error: null,
+      }).success,
+    ).toBe(false);
 
     expect(
       chartStreamMessageSchema.parse({
@@ -218,5 +292,42 @@ describe("chart contract shared schemas", () => {
         aggregation: directAggregation,
       }).success,
     ).toBe(false);
+    expect(
+      chartStreamMessageSchema.parse({
+        type: "status",
+        symbol: "AAPL",
+        timeframe: "1h",
+        state: "live",
+        freshness: "delayed",
+        error: null,
+        asOf: "2026-12-25T09:00:00.000Z",
+        fetchedAt: "2026-12-25T10:00:00.000Z",
+        occurredAt: "2026-12-25T10:00:00.000Z",
+        aggregation: {
+          aggregated: false,
+          sourceTimeframe: "1h",
+          providerGranularitySeconds: 3_600,
+          label: "Alpaca SIP 15m delayed 1h bars",
+        },
+      }).freshness,
+    ).toBe("delayed");
+    expect(
+      chartStreamMessageSchema.parse({
+        type: "bars",
+        symbol: "AAPL",
+        timeframe: "1h",
+        bars: [validHistory.bars[1]],
+        freshness: "delayed",
+        asOf: "2026-12-25T09:00:00.000Z",
+        fetchedAt: "2026-12-25T10:00:00.000Z",
+        updateSnapshotId: `sha256:${"c".repeat(64)}`,
+        aggregation: {
+          aggregated: false,
+          sourceTimeframe: "1h",
+          providerGranularitySeconds: 3_600,
+          label: "Alpaca SIP 15m delayed 1h bars",
+        },
+      }).freshness,
+    ).toBe("delayed");
   });
 });

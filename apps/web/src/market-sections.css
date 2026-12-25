@@ -596,9 +596,9 @@
 }
 
 .charts-symbol-option {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   width: 100%;
   padding: 6px 8px;
@@ -622,6 +622,15 @@
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.charts-symbol-option > .badge {
+  justify-self: end;
+}
+
+.charts-symbol-option-kind {
+  justify-self: end;
   white-space: nowrap;
 }
 

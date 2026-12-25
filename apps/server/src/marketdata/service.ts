@@ -1,14 +1,18 @@
 import type { SecretVaultStore } from "@chartheart/db";
 import {
+  ALPACA_CHART_TIMEFRAMES,
   DEFAULT_CHART_RANGE_PRESET,
   MAX_CHART_HISTORY_BARS,
   ProviderDataError,
   SNAPSHOT_TILE_LABELS,
+  alpacaMarketInstruments,
   catalogInstrumentFor,
   chartHistoryResponseSchema,
   chartSymbolSearchResponseSchema,
+  chartTimeframesForSource,
   compareDecimalStrings,
   createSnapshotIdentity,
+  isAlpacaChartTimeframe,
   isChartHistoryTimeframe,
   isChartRangePreset,
   normalizeCatalogSymbol,
@@ -17,6 +21,8 @@ import {
   type ChartHistoryResponse,
   type ChartHistoryTimeframe,
   type ChartRangePreset,
+  type ChartSymbol,
+  type ChartSymbolProviderStatus,
   type ChartSymbolSearchResponse,
   type DataFreshnessState,
   type FreshnessAssessment,
@@ -52,11 +58,16 @@ import {
 } from "@chartheart/shared";
 import { MarketProviderError, toMarketSurfaceError } from "./errors.js";
 import {
+  alpacaChartAggregationMetadata,
+  alpacaFeedLabel,
   fetchAlpacaBars,
+  fetchAlpacaChartHistory,
   fetchAlpacaSnapshots,
+  type AlpacaChartHistoryResult,
   type AlpacaValidatedSnapshot,
 } from "./alpaca.js";
 import {
+  coinbaseAggregationMetadata,
   coinbaseProductToInstrument,
   fetchCoinbaseCandles,
   fetchCoinbaseChartHistory,
@@ -69,7 +80,9 @@ import {
   type AlpacaCredentials,
 } from "./credentials.js";
 import {
+  DEFAULT_ALPACA_FEED,
   DEFAULT_MARKET_DATA_ENDPOINTS,
+  type AlpacaFeed,
   type MarketDataEndpoints,
 } from "./config.js";
 import { fetchFedH10BroadDollar, type FedH10BroadDollarValue } from "./fed-h10.js";
@@ -84,6 +97,7 @@ export interface MarketDataServiceOptions {
   readonly vaultKeyFile?: string;
   readonly readKeyFile?: (path: string) => string;
   readonly endpoints?: Partial<MarketDataEndpoints>;
+  readonly alpacaFeed?: AlpacaFeed;
 }
 
 interface CachedResource<T> {
@@ -386,6 +400,7 @@ export class MarketDataService {
   readonly #vaultKeyFile: string | undefined;
   readonly #readKeyFile: ((path: string) => string) | undefined;
   readonly #endpoints: MarketDataEndpoints;
+  readonly #alpacaFeed: AlpacaFeed;
 
   readonly #coinbaseCache = new Map<string, CachedResource<CanonicalBarSnapshot>>();
   readonly #coinbaseChartCache = new Map<
@@ -395,6 +410,10 @@ export class MarketDataService {
   readonly #coinbaseProductsCache = new Map<
     string,
     CachedResource<readonly CoinbaseProduct[]>
+  >();
+  readonly #alpacaChartCache = new Map<
+    string,
+    CachedResource<AlpacaChartHistoryResult>
   >();
   readonly #alpacaSnapshotsCache = new Map<
     string,
@@ -421,6 +440,7 @@ export class MarketDataService {
       ...DEFAULT_MARKET_DATA_ENDPOINTS,
       ...(options.endpoints ?? {}),
     };
+    this.#alpacaFeed = options.alpacaFeed ?? DEFAULT_ALPACA_FEED;
   }
 
   async #loadCached<T>(
@@ -593,6 +613,7 @@ export class MarketDataService {
           credentials: credentials.credentials,
           instruments,
           fetchedAtMs,
+          feed: this.#alpacaFeed,
         }),
     );
   }
@@ -621,6 +642,40 @@ export class MarketDataService {
           timeframe,
           limit,
           fetchedAtMs,
+          feed: this.#alpacaFeed,
+        }),
+    );
+  }
+
+  async #loadAlpacaChartHistory(
+    instrument: MarketInstrumentDefinition,
+    timeframe: ChartHistoryTimeframe,
+    rangePreset: ChartRangePreset,
+    limit: number | undefined,
+  ): Promise<CachedLookup<AlpacaChartHistoryResult>> {
+    const credentials = await this.#readAlpaca();
+    if (!credentials.ok) {
+      return credentials;
+    }
+    const key = `${instrument.symbol}:${timeframe}:${rangePreset}:${
+      limit === undefined ? "range" : String(limit)
+    }`;
+    return this.#loadCached(
+      this.#alpacaChartCache,
+      key,
+      "alpaca",
+      `${instrument.symbol} ${timeframe} chart history`,
+      (fetchedAtMs) =>
+        fetchAlpacaChartHistory({
+          transport: this.#transport,
+          baseUrl: this.#endpoints.alpacaBaseUrl,
+          credentials: credentials.credentials,
+          instrument,
+          timeframe,
+          rangePreset,
+          ...(limit === undefined ? {} : { limit }),
+          fetchedAtMs,
+          feed: this.#alpacaFeed,
         }),
     );
   }
@@ -1199,27 +1254,14 @@ export class MarketDataService {
         error: new MarketProviderError({
           code: "invalid_payload",
           reason: "unsupported_symbol",
-          message: "The requested symbol is not a valid Coinbase product identifier.",
+          message: "The requested symbol is not a valid market symbol.",
           retryable: false,
         }),
       };
     }
     const catalog = catalogInstrumentFor(symbol);
     if (catalog !== null) {
-      if (catalog.source === "coinbase") {
-        return { ok: true, instrument: catalog };
-      }
-      return {
-        ok: false,
-        occurredAt,
-        error: new MarketProviderError({
-          code: "invalid_payload",
-          reason: "unsupported_symbol",
-          message:
-            "Chart history is only available for Coinbase crypto products in this release.",
-          retryable: false,
-        }),
-      };
+      return { ok: true, instrument: catalog };
     }
     if (!symbol.includes("-")) {
       return {
@@ -1229,7 +1271,7 @@ export class MarketDataService {
           code: "invalid_payload",
           reason: "unsupported_symbol",
           message:
-            "Chart history is only available for validated Coinbase crypto products in this release.",
+            "Chart history is only available for validated catalog US equities/ETFs and Coinbase USD spot products.",
           retryable: false,
         }),
       };
@@ -1260,165 +1302,240 @@ export class MarketDataService {
     rawQuery: string,
     limit: number,
   ): Promise<ChartSymbolSearchLookup> {
-    const lookup = await this.#loadCoinbaseProducts();
-    if (!lookup.ok) {
-      return { ok: false, error: lookup.error, occurredAt: lookup.occurredAt };
-    }
+    const nowMs = safeDate(this.#clock).getTime();
+    const occurredAt = iso(nowMs);
     const query = rawQuery.trim().slice(0, 64);
     const normalizedQuery = query.toUpperCase();
     const lowerQuery = query.toLowerCase();
-    const priority = new Map<string, number>(
+
+    const coinbaseLookup = await this.#loadCoinbaseProducts();
+    let alpacaError: MarketProviderError | null = null;
+    try {
+      await readAlpacaCredentials({
+        vaultStore: this.#vaultStore,
+        ...(this.#vaultKeyFile === undefined
+          ? {}
+          : { vaultKeyFile: this.#vaultKeyFile }),
+        ...(this.#readKeyFile === undefined
+          ? {}
+          : { readKeyFile: this.#readKeyFile }),
+      });
+    } catch (error) {
+      alpacaError = normalizeProviderError(error);
+    }
+
+    const candidates: ChartSymbol[] = [];
+    const coinbasePriority = new Map<string, number>(
       ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD"].map((symbol, index) => [
         symbol,
         index,
       ]),
     );
-    const candidates: Array<{
-      readonly product: CoinbaseProduct;
-      readonly instrument: MarketInstrumentDefinition;
-    }> = [];
-    for (const product of lookup.value) {
-      const instrument = coinbaseProductToInstrument(product);
-      if (instrument !== null) {
-        candidates.push({ product, instrument });
+    if (coinbaseLookup.ok) {
+      for (const product of coinbaseLookup.value) {
+        const instrument = coinbaseProductToInstrument(product);
+        if (instrument === null) {
+          continue;
+        }
+        candidates.push({
+          symbol: instrument.symbol,
+          name: product.name,
+          base: product.base,
+          quote: product.quote,
+          assetClass: "crypto",
+          precision: instrument.precision,
+          currency: instrument.currency,
+          tickSize: instrument.tickSize,
+          source: "coinbase",
+          venue: instrument.venue,
+          delayTier: instrument.delayTier,
+          supportedTimeframes: [
+            ...chartTimeframesForSource("coinbase"),
+          ],
+          tradable: true,
+        });
       }
     }
-    const matches =
-      lowerQuery.length === 0
-        ? candidates
-        : candidates.filter(({ product }) => {
-            return (
-              product.symbol.toLowerCase().includes(lowerQuery) ||
-              product.base.toLowerCase().includes(lowerQuery) ||
-              product.name.toLowerCase().includes(lowerQuery)
-            );
-          });
-    const ranked = [...matches].sort((left, right) => {
-      const score = (product: CoinbaseProduct): number => {
-        if (product.symbol === normalizedQuery) {
-          return 0;
-        }
-        if (
-          product.symbol.startsWith(normalizedQuery) ||
-          product.base === normalizedQuery
-        ) {
-          return 1;
-        }
-        if (product.base.startsWith(normalizedQuery)) {
-          return 2;
-        }
-        return 3;
-      };
-      const byScore = score(left.product) - score(right.product);
-      if (byScore !== 0) {
-        return byScore;
-      }
-      const leftPriority = priority.get(left.product.symbol);
-      const rightPriority = priority.get(right.product.symbol);
-      if (leftPriority !== undefined || rightPriority !== undefined) {
-        if (leftPriority === undefined) {
-          return 1;
-        }
-        if (rightPriority === undefined) {
-          return -1;
-        }
-        return leftPriority - rightPriority;
-      }
-      return left.product.symbol.localeCompare(right.product.symbol);
-    });
-    const selected = ranked.slice(0, limit);
-    const error =
-      lookup.refreshError === null
-        ? null
-        : toMarketSurfaceError(lookup.refreshError, lookup.occurredAt);
-    const result = chartSymbolSearchResponseSchema.parse({
-      query,
-      source: "coinbase",
-      venue: "Coinbase",
-      fetchedAt: iso(lookup.fetchedAtMs),
-      symbols: selected.map(({ product, instrument }) => ({
+    for (const instrument of alpacaMarketInstruments()) {
+      candidates.push({
         symbol: instrument.symbol,
-        name: product.name,
-        base: product.base,
-        quote: product.quote,
-        assetClass: "crypto",
+        name: instrument.name,
+        base: instrument.base,
+        quote: "USD",
+        assetClass: instrument.assetClass,
         precision: instrument.precision,
         currency: instrument.currency,
         tickSize: instrument.tickSize,
+        source: "alpaca",
+        venue: instrument.venue,
+        delayTier: instrument.delayTier,
+        supportedTimeframes: [...chartTimeframesForSource("alpaca")],
         tradable: true,
-      })),
+      });
+    }
+
+    const searchableText = (entry: ChartSymbol): string =>
+      [
+        entry.symbol,
+        entry.name,
+        entry.base,
+        entry.venue,
+        entry.assetClass,
+        entry.assetClass.replace("_", " "),
+      ]
+        .join(" ")
+        .toLowerCase();
+    const matches =
+      lowerQuery.length === 0
+        ? candidates
+        : candidates.filter((entry) =>
+            searchableText(entry).includes(lowerQuery),
+          );
+    const score = (entry: ChartSymbol): number => {
+      if (entry.symbol === normalizedQuery) {
+        return 0;
+      }
+      if (
+        entry.symbol.startsWith(normalizedQuery) ||
+        entry.base === normalizedQuery
+      ) {
+        return 1;
+      }
+      if (entry.base.startsWith(normalizedQuery)) {
+        return 2;
+      }
+      if (entry.name.toLowerCase().startsWith(lowerQuery)) {
+        return 3;
+      }
+      return 4;
+    };
+    const priority = (entry: ChartSymbol): number => {
+      if (entry.source === "coinbase") {
+        return coinbasePriority.get(entry.symbol) ?? 100;
+      }
+      return 200;
+    };
+    const ranked = [...matches].sort((left, right) => {
+      const byScore = score(left) - score(right);
+      if (byScore !== 0) {
+        return byScore;
+      }
+      const byPriority = priority(left) - priority(right);
+      if (byPriority !== 0) {
+        return byPriority;
+      }
+      return left.symbol.localeCompare(right.symbol);
+    });
+    if (!coinbaseLookup.ok && ranked.length === 0) {
+      return {
+        ok: false,
+        error: coinbaseLookup.error,
+        occurredAt: coinbaseLookup.occurredAt,
+      };
+    }
+    const selected = ranked.slice(0, limit);
+    const coinbaseProvider: ChartSymbolProviderStatus = coinbaseLookup.ok
+      ? {
+          id: "coinbase",
+          venue: "Coinbase",
+          state:
+            coinbaseLookup.refreshError === null ? "ready" : "gap",
+          error:
+            coinbaseLookup.refreshError === null
+              ? null
+              : toMarketSurfaceError(
+                  coinbaseLookup.refreshError,
+                  coinbaseLookup.occurredAt,
+                ),
+        }
+      : {
+          id: "coinbase",
+          venue: "Coinbase",
+          state: "gap",
+          error: toMarketSurfaceError(
+            coinbaseLookup.error,
+            coinbaseLookup.occurredAt,
+          ),
+        };
+    const alpacaProvider: ChartSymbolProviderStatus =
+      alpacaError === null
+        ? { id: "alpaca", venue: "Alpaca", state: "ready", error: null }
+        : {
+            id: "alpaca",
+            venue: "Alpaca",
+            state: "gap",
+            error: toMarketSurfaceError(alpacaError, occurredAt),
+          };
+    const hasCoinbase = selected.some((entry) => entry.source === "coinbase");
+    const hasAlpaca = selected.some((entry) => entry.source === "alpaca");
+    const source: ChartSymbolSearchResponse["source"] =
+      hasCoinbase && hasAlpaca
+        ? "mixed"
+        : hasAlpaca
+          ? "alpaca"
+          : "coinbase";
+    const venue =
+      source === "mixed"
+        ? "Multiple venues"
+        : source === "alpaca"
+          ? "Alpaca"
+          : "Coinbase";
+    const error =
+      coinbaseLookup.ok && coinbaseLookup.refreshError === null
+        ? null
+        : coinbaseLookup.ok
+          ? toMarketSurfaceError(
+              coinbaseLookup.refreshError,
+              coinbaseLookup.occurredAt,
+            )
+          : toMarketSurfaceError(
+              coinbaseLookup.error,
+              coinbaseLookup.occurredAt,
+            );
+    const fetchedAt =
+      selected.length === 0
+        ? null
+        : iso(Math.max(nowMs, coinbaseLookup.ok ? coinbaseLookup.fetchedAtMs : 0));
+    const result = chartSymbolSearchResponseSchema.parse({
+      query,
+      source,
+      venue,
+      fetchedAt,
+      symbols: selected,
+      providers: [coinbaseProvider, alpacaProvider],
       truncated: ranked.length > selected.length,
       error,
     });
     return { ok: true, result };
   }
 
-  async getChartHistory(
+  chartAggregationMetadata(
     instrument: MarketInstrumentDefinition,
     timeframe: ChartHistoryTimeframe,
-    options: ChartHistoryRequestOptions = {},
-  ): Promise<ChartHistoryLookup> {
-    if (instrument.source !== "coinbase" || !isChartHistoryTimeframe(timeframe)) {
-      return {
-        ok: false,
-        occurredAt: safeDate(this.#clock).toISOString(),
-        error: new MarketProviderError({
-          code: "invalid_payload",
-          reason: "unsupported_timeframe",
-          message: "The requested chart history series is not supported.",
-          retryable: false,
-        }),
-      };
+  ): ChartAggregationMetadata {
+    if (instrument.source === "alpaca") {
+      return alpacaChartAggregationMetadata(timeframe, this.#alpacaFeed);
     }
-    const rangePreset = options.rangePreset ?? DEFAULT_CHART_RANGE_PRESET;
-    if (!isChartRangePreset(rangePreset)) {
-      return {
-        ok: false,
-        occurredAt: safeDate(this.#clock).toISOString(),
-        error: new MarketProviderError({
-          code: "invalid_payload",
-          reason: "unsupported_range",
-          message: "The requested chart range preset is not supported.",
-          retryable: false,
-        }),
-      };
-    }
-    if (
-      options.limit !== undefined &&
-      (!Number.isInteger(options.limit) ||
-        options.limit < 1 ||
-        options.limit > MAX_CHART_HISTORY_BARS)
-    ) {
-      return {
-        ok: false,
-        occurredAt: safeDate(this.#clock).toISOString(),
-        error: new MarketProviderError({
-          code: "invalid_payload",
-          reason: "invalid_limit",
-          message: `Chart history limit must be an integer between 1 and ${String(MAX_CHART_HISTORY_BARS)}.`,
-          retryable: false,
-        }),
-      };
-    }
-    const lookup = await this.#loadCoinbaseChartHistory(
-      instrument,
-      timeframe,
-      rangePreset,
-      options.limit,
-    );
-    if (!lookup.ok) {
-      return {
-        ok: false,
-        error: lookup.error,
-        occurredAt: lookup.occurredAt,
-      };
-    }
-    const result = lookup.value;
+    return coinbaseAggregationMetadata(timeframe);
+  }
+
+  #buildChartHistoryResponse(
+    instrument: MarketInstrumentDefinition,
+    timeframe: ChartHistoryTimeframe,
+    result: Pick<
+      CoinbaseChartHistoryResult | AlpacaChartHistoryResult,
+      "snapshot" | "rangePreset" | "requestedBars" | "truncated" | "aggregation"
+    >,
+    fetchedAtMs: number,
+    refreshError: MarketProviderError | null,
+    occurredAt: string,
+    sourceLabel: string,
+  ): ChartHistoryLookup {
     const snapshot = result.snapshot;
     if (snapshot.symbol !== instrument.symbol || snapshot.timeframe !== timeframe) {
       return {
         ok: false,
-        occurredAt: lookup.occurredAt,
+        occurredAt,
         error: new MarketProviderError({
           code: "invalid_payload",
           reason: "timeframe_mismatch",
@@ -1430,9 +1547,9 @@ export class MarketDataService {
     const generatedAt = safeDate(this.#clock).toISOString();
     const staleAfterMs = staleAfterMsForBar(snapshot.source, snapshot.timeframe);
     const error =
-      lookup.refreshError === null
+      refreshError === null
         ? null
-        : toMarketSurfaceError(lookup.refreshError, lookup.occurredAt);
+        : toMarketSurfaceError(refreshError, occurredAt);
     const first = snapshot.bars[0];
     const latest = snapshot.bars[snapshot.bars.length - 1];
     const coverage = {
@@ -1457,7 +1574,7 @@ export class MarketDataService {
         aggregation: result.aggregation,
         coverage: { ...coverage, returnedBars: 0, earliestTimestampMs: null, latestTimestampMs: null },
         source: snapshot.source,
-        sourceLabel: instrument.sourceLabel,
+        sourceLabel,
         venue: snapshot.venue,
         delayTier: snapshot.delayTier,
         freshness: "missing",
@@ -1485,7 +1602,7 @@ export class MarketDataService {
       latest.timestampMs,
       staleAfterMs,
       snapshot.delayTier,
-      lookup.refreshError !== null,
+      refreshError !== null,
     );
     const history = chartHistoryResponseSchema.parse({
       status: "ready",
@@ -1500,12 +1617,12 @@ export class MarketDataService {
       aggregation: result.aggregation,
       coverage,
       source: snapshot.source,
-      sourceLabel: instrument.sourceLabel,
+      sourceLabel,
       venue: snapshot.venue,
       delayTier: snapshot.delayTier,
       freshness: assessment.state,
       asOf: iso(latest.timestampMs),
-      fetchedAt: iso(lookup.fetchedAtMs),
+      fetchedAt: iso(fetchedAtMs),
       staleAfterMs,
       snapshotId: snapshot.snapshotId,
       snapshotHash: snapshot.snapshotHash,
@@ -1517,21 +1634,187 @@ export class MarketDataService {
     return { ok: true, history };
   }
 
+  async getChartHistory(
+    instrument: MarketInstrumentDefinition,
+    timeframe: ChartHistoryTimeframe,
+    options: ChartHistoryRequestOptions = {},
+  ): Promise<ChartHistoryLookup> {
+    const occurredAt = safeDate(this.#clock).toISOString();
+    if (!isChartHistoryTimeframe(timeframe)) {
+      return {
+        ok: false,
+        occurredAt,
+        error: new MarketProviderError({
+          code: "unsupported_timeframe",
+          reason: "unsupported_timeframe",
+          message: "The requested chart history timeframe is not supported.",
+          retryable: false,
+        }),
+      };
+    }
+    const rangePreset = options.rangePreset ?? DEFAULT_CHART_RANGE_PRESET;
+    if (!isChartRangePreset(rangePreset)) {
+      return {
+        ok: false,
+        occurredAt,
+        error: new MarketProviderError({
+          code: "unsupported_range",
+          reason: "unsupported_range",
+          message: "The requested chart range preset is not supported.",
+          retryable: false,
+        }),
+      };
+    }
+    if (
+      options.limit !== undefined &&
+      (!Number.isInteger(options.limit) ||
+        options.limit < 1 ||
+        options.limit > MAX_CHART_HISTORY_BARS)
+    ) {
+      return {
+        ok: false,
+        occurredAt,
+        error: new MarketProviderError({
+          code: "invalid_payload",
+          reason: "invalid_limit",
+          message: `Chart history limit must be an integer between 1 and ${String(MAX_CHART_HISTORY_BARS)}.`,
+          retryable: false,
+        }),
+      };
+    }
+    if (instrument.source === "alpaca") {
+      if (!isAlpacaChartTimeframe(timeframe)) {
+        return {
+          ok: false,
+          occurredAt,
+          error: new MarketProviderError({
+            code: "unsupported_timeframe",
+            reason: "unsupported_timeframe",
+            message: `Alpaca US equity and ETF charts support ${ALPACA_CHART_TIMEFRAMES.join(", ")} timeframes; ${timeframe} is not available for ${instrument.symbol}.`,
+            retryable: false,
+          }),
+        };
+      }
+      const lookup = await this.#loadAlpacaChartHistory(
+        instrument,
+        timeframe,
+        rangePreset,
+        options.limit,
+      );
+      if (!lookup.ok) {
+        return {
+          ok: false,
+          error: lookup.error,
+          occurredAt: lookup.occurredAt,
+        };
+      }
+      return this.#buildChartHistoryResponse(
+        instrument,
+        timeframe,
+        lookup.value,
+        lookup.fetchedAtMs,
+        lookup.refreshError,
+        lookup.occurredAt,
+        alpacaFeedLabel(this.#alpacaFeed),
+      );
+    }
+    if (instrument.source !== "coinbase") {
+      return {
+        ok: false,
+        occurredAt,
+        error: new MarketProviderError({
+          code: "invalid_payload",
+          reason: "unsupported_symbol",
+          message: "The requested chart history provider is not supported.",
+          retryable: false,
+        }),
+      };
+    }
+    const lookup = await this.#loadCoinbaseChartHistory(
+      instrument,
+      timeframe,
+      rangePreset,
+      options.limit,
+    );
+    if (!lookup.ok) {
+      return {
+        ok: false,
+        error: lookup.error,
+        occurredAt: lookup.occurredAt,
+      };
+    }
+    return this.#buildChartHistoryResponse(
+      instrument,
+      timeframe,
+      lookup.value,
+      lookup.fetchedAtMs,
+      lookup.refreshError,
+      lookup.occurredAt,
+      instrument.sourceLabel,
+    );
+  }
+
   async getChartLatestSnapshot(
     instrument: MarketInstrumentDefinition,
     timeframe: ChartHistoryTimeframe,
     options: { readonly endMs?: number } = {},
   ): Promise<ChartLatestSnapshot> {
-    if (instrument.source !== "coinbase" || !isChartHistoryTimeframe(timeframe)) {
+    if (!isChartHistoryTimeframe(timeframe)) {
       throw new MarketProviderError({
-        code: "invalid_payload",
+        code: "unsupported_timeframe",
         reason: "unsupported_timeframe",
-        message: "The requested chart stream series is not supported.",
+        message: "The requested chart stream timeframe is not supported.",
         retryable: false,
       });
     }
     const fetchedAtMs = safeDate(this.#clock).getTime();
     try {
+      if (instrument.source === "alpaca") {
+        if (!isAlpacaChartTimeframe(timeframe)) {
+          throw new MarketProviderError({
+            code: "unsupported_timeframe",
+            reason: "unsupported_timeframe",
+            message: `Alpaca US equity and ETF charts support ${ALPACA_CHART_TIMEFRAMES.join(", ")} timeframes; ${timeframe} is not available for ${instrument.symbol}.`,
+            retryable: false,
+          });
+        }
+        const credentials = await this.#readAlpaca();
+        if (!credentials.ok) {
+          throw credentials.error;
+        }
+        const result = await fetchAlpacaChartHistory({
+          transport: this.#transport,
+          baseUrl: this.#endpoints.alpacaBaseUrl,
+          credentials: credentials.credentials,
+          instrument,
+          timeframe,
+          limit: 3,
+          ...(options.endMs === undefined ? {} : { endMs: options.endMs }),
+          fetchedAtMs,
+          feed: this.#alpacaFeed,
+        });
+        if (result.snapshot.symbol !== instrument.symbol || result.snapshot.timeframe !== timeframe) {
+          throw new MarketProviderError({
+            code: "invalid_payload",
+            reason: "timeframe_mismatch",
+            message: "The provider returned a different chart series than requested.",
+            retryable: false,
+          });
+        }
+        return {
+          snapshot: result.snapshot,
+          aggregation: result.aggregation,
+          fetchedAtMs,
+        };
+      }
+      if (instrument.source !== "coinbase") {
+        throw new MarketProviderError({
+          code: "invalid_payload",
+          reason: "unsupported_symbol",
+          message: "The requested chart stream provider is not supported.",
+          retryable: false,
+        });
+      }
       const result = await fetchCoinbaseChartHistory({
         transport: this.#transport,
         baseUrl: this.#endpoints.coinbaseBaseUrl,

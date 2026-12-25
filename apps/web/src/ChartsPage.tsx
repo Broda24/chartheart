@@ -62,10 +62,12 @@ function LoadingShell({
   symbol,
   timeframe,
   rangePreset,
+  provider,
 }: {
   readonly symbol: string;
   readonly timeframe: ChartHistoryTimeframe;
   readonly rangePreset: ChartRangePreset;
+  readonly provider: string;
 }): ReactElement {
   return (
     <div
@@ -80,6 +82,7 @@ function LoadingShell({
         symbol={symbol}
         timeframe={timeframe}
         rangePreset={rangePreset}
+        provider={provider}
       />
     </div>
   );
@@ -117,6 +120,8 @@ export function ChartsPage({
       onNavigate(to);
     };
 
+  const providerLabel =
+    instrument?.source === "alpaca" ? "Alpaca" : "Coinbase";
   let body: ReactElement;
   if (
     normalized === null ||
@@ -132,26 +137,9 @@ export function ChartsPage({
         <ChartEmptyPanel
           symbol={displaySymbol}
           timeframe={timeframe}
-          title={`${displaySymbol} is not in the supported Coinbase chart catalog`}
+          title={`${displaySymbol} is not in the supported market catalog`}
           message="No chart was requested from a provider because this symbol is not part of the validated Chartheart market catalog."
-          dependency="Coinbase chart catalog for a supported crypto symbol"
-        />
-      </div>
-    );
-  } else if (instrument !== null && instrument.source !== "coinbase") {
-    body = (
-      <div
-        className="charts-workspace-shell"
-        data-testid="chart-workspace"
-        data-chart-state="empty"
-        data-symbol={displaySymbol}
-      >
-        <ChartEmptyPanel
-          symbol={displaySymbol}
-          timeframe={timeframe}
-          title={`${displaySymbol} requires Alpaca market data`}
-          message="US equity and ETF chart history through Alpaca BYOK is not connected to the Chartheart chart bridge in this release."
-          dependency="Alpaca market data provider (BYOK) and US equity chart adapter"
+          dependency="Chartheart market symbol catalog (US equities/ETFs and Coinbase products)"
         />
       </div>
     );
@@ -163,6 +151,7 @@ export function ChartsPage({
             symbol={normalized ?? displaySymbol}
             timeframe={timeframe}
             rangePreset={rangePreset}
+            provider={providerLabel}
           />
         }
       >

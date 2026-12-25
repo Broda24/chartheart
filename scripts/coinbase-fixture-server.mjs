@@ -8,15 +8,18 @@
  *   GET /v2/prices/BTC-USD/spot
  *   GET /products/{symbol}/candles?granularity=3600
  *   GET /alpaca/v2/stocks/snapshots?symbols=...&feed=iex
- *   GET /alpaca/v2/stocks/{symbol}/bars?timeframe=...&limit=...&feed=iex
+ *   GET /alpaca/v2/stocks/{symbol}/bars?timeframe=1Hour&limit=1000&feed=iex&start=...&end=...&page_token=...
  *   GET /treasury/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/...
  *   GET /fed/datadownload/Output.aspx?rel=H10...
  *
  * Test-control endpoints (published on localhost only by compose.e2e.yaml):
  *   GET  /__fixture/state
- *   POST /__fixture/state   { mode?, amount?, base?, currency?, status?, marketMode? }
+ *   POST /__fixture/state   { mode?, amount?, base?, currency?, status?, marketMode?, alpacaMode? }
  *   POST /__fixture/reset
  *   GET  /__fixture/market  deterministic validated market dataset summary
+ *   GET  /__fixture/chart?symbol=...&timeframe=...&range=...
+ *   POST /__fixture/chart/tick
+ *   POST /__fixture/chart/append
  */
 import { createServer } from "node:http";
 import process from "node:process";
@@ -34,8 +37,19 @@ const DEFAULT_STATE = Object.freeze({
   currency: "USD",
   status: 500,
   marketMode: "valid",
+  alpacaMode: "valid",
 });
 const MARKET_MODES = ["valid", "error", "sparse", "invalid"];
+const ALPACA_MODES = [
+  "valid",
+  "error",
+  "invalid",
+  "malformed",
+  "unauthorized",
+  "rate_limited",
+  "sip_forbidden",
+  "unsupported_timeframe",
+];
 
 let state = { ...DEFAULT_STATE };
 let requestCount = 0;
@@ -157,6 +171,39 @@ const ALPACA_ORDER = Object.keys(ALPACA_SPECS);
 const INDEX_PROXY_ORDER = ["SPY", "QQQ", "DIA"];
 const LARGE_CAP_ORDER = ALPACA_ORDER.filter((symbol) => !INDEX_PROXY_ORDER.includes(symbol));
 const SPARSE_ALPACA_SYMBOLS = ["AAPL", "MSFT"];
+const ALPACA_TIMEFRAME_GRANULARITY = Object.freeze({
+  "5m": 300,
+  "15m": 900,
+  "1h": 3_600,
+  "1d": 86_400,
+});
+const ALPACA_TIMEFRAME_TOKENS = Object.freeze({
+  "5Min": 300,
+  "15Min": 900,
+  "1Hour": 3_600,
+  "1Day": 86_400,
+});
+const ALPACA_PAGE_LIMIT = 1_000;
+
+function alpacaSeriesSpec(symbol) {
+  const spec = ALPACA_SPECS[symbol];
+  if (spec === undefined) {
+    return null;
+  }
+  return {
+    symbol,
+    name: spec.name,
+    assetClass: spec.assetClass,
+    precision: 2,
+    prevClose: spec.prev,
+    lastClose: spec.last,
+    low: spec.low,
+    high: spec.high,
+  };
+}
+const ALPACA_SERIES_SPECS = Object.fromEntries(
+  ALPACA_ORDER.map((symbol) => [symbol, alpacaSeriesSpec(symbol)]),
+);
 const SPY_DAILY_CLOSES = [
   "590.00",
   "592.10",
@@ -672,8 +719,40 @@ function buildFixtureChart(symbol, timeframe, range = "1M") {
   if (granularitySeconds === undefined || rangeDurationMs === undefined) {
     return null;
   }
-  const spec = CRYPTO_SPECS[symbol];
-  if (spec === undefined) {
+  const cryptoSpec = CRYPTO_SPECS[symbol];
+  if (cryptoSpec !== undefined) {
+    const granularityMs = granularitySeconds * 1_000;
+    const requestedBars = Math.max(1, Math.ceil(rangeDurationMs / granularityMs));
+    const targetBars = Math.min(requestedBars, MAX_CHART_HISTORY_BARS);
+    const latestOpenMs =
+      Math.floor((Date.now() + chartClockOffsetMs) / granularityMs) *
+      granularityMs;
+    const startMs = latestOpenMs - (targetBars - 1) * granularityMs;
+    const bars = buildDeepAscendingBars(
+      cryptoSpec,
+      granularitySeconds,
+      startMs,
+      latestOpenMs + granularityMs,
+    );
+    return {
+      symbol,
+      name: cryptoSpec.name,
+      timeframe,
+      range,
+      source: "coinbase",
+      sourceLabel: "Coinbase",
+      venue: "Coinbase",
+      delayTier: "real-time",
+      precision: cryptoSpec.precision,
+      currency: "USD",
+      bars: bars.map((bar) => formatDeepBar(cryptoSpec, bar)),
+    };
+  }
+  const alpacaSpec = ALPACA_SERIES_SPECS[symbol];
+  if (
+    alpacaSpec === undefined ||
+    ALPACA_TIMEFRAME_GRANULARITY[timeframe] === undefined
+  ) {
     return null;
   }
   const granularityMs = granularitySeconds * 1_000;
@@ -684,23 +763,23 @@ function buildFixtureChart(symbol, timeframe, range = "1M") {
     granularityMs;
   const startMs = latestOpenMs - (targetBars - 1) * granularityMs;
   const bars = buildDeepAscendingBars(
-    spec,
+    alpacaSpec,
     granularitySeconds,
     startMs,
     latestOpenMs + granularityMs,
   );
   return {
     symbol,
-    name: spec.name,
+    name: alpacaSpec.name,
     timeframe,
     range,
-    source: "coinbase",
-    sourceLabel: "Coinbase",
-    venue: "Coinbase",
+    source: "alpaca",
+    sourceLabel: "Alpaca IEX",
+    venue: "Alpaca",
     delayTier: "real-time",
-    precision: spec.precision,
+    precision: alpacaSpec.precision,
     currency: "USD",
-    bars: bars.map((bar) => formatDeepBar(spec, bar)),
+    bars: bars.map((bar) => formatDeepBar(alpacaSpec, bar)),
   };
 }
 
@@ -829,7 +908,7 @@ async function handleChartTick(request, response) {
       }
     }
     const symbol = typeof body.symbol === "string" ? body.symbol : "BTC-USD";
-    const spec = CRYPTO_SPECS[symbol];
+    const spec = CRYPTO_SPECS[symbol] ?? ALPACA_SERIES_SPECS[symbol];
     if (spec === undefined) {
       sendJson(response, 400, { error: "unsupported fixture symbol" });
       return;
@@ -892,7 +971,7 @@ async function handleChartAppend(request, response) {
       }
     }
     const symbol = typeof body.symbol === "string" ? body.symbol : "BTC-USD";
-    const spec = CRYPTO_SPECS[symbol];
+    const spec = CRYPTO_SPECS[symbol] ?? ALPACA_SERIES_SPECS[symbol];
     if (spec === undefined) {
       sendJson(response, 400, { error: "unsupported fixture symbol" });
       return;
@@ -916,9 +995,80 @@ async function handleChartAppend(request, response) {
   }
 }
 
-function handleAlpacaSnapshots(response, url) {
+function alpacaFailure(response, apiKey, apiSecret, feed, checkFeed) {
+  if (
+    typeof apiKey !== "string" ||
+    apiKey.length === 0 ||
+    typeof apiSecret !== "string" ||
+    apiSecret.length === 0
+  ) {
+    sendJson(response, 401, { error: { message: "missing alpaca credentials" } });
+    return true;
+  }
+  if (
+    state.alpacaMode === "unauthorized" ||
+    apiKey.startsWith("invalid-") ||
+    apiSecret.startsWith("invalid-")
+  ) {
+    sendJson(response, 401, { error: { message: "invalid alpaca credentials" } });
+    return true;
+  }
+  if (
+    state.alpacaMode === "sip_forbidden" &&
+    checkFeed &&
+    feed !== "iex"
+  ) {
+    sendJson(response, 403, {
+      error: { message: "fixture alpaca feed is not included in this plan" },
+    });
+    return true;
+  }
+  if (state.alpacaMode === "rate_limited") {
+    sendJson(
+      response,
+      429,
+      { error: { message: "fixture alpaca rate limit" } },
+      { "retry-after": "5" },
+    );
+    return true;
+  }
+  if (state.alpacaMode === "malformed" || state.alpacaMode === "invalid") {
+    sendJson(response, 200, { invalid: "fixture-alpaca-payload-marker" });
+    return true;
+  }
+  if (state.alpacaMode === "error") {
+    sendJson(response, 503, { error: { message: "fixture alpaca error" } });
+    return true;
+  }
+  if (state.alpacaMode === "unsupported_timeframe") {
+    sendJson(response, 400, {
+      error: { message: "fixture unsupported alpaca timeframe" },
+    });
+    return true;
+  }
+  return false;
+}
+
+function formatAlpacaDeepBar(bar) {
+  return {
+    t: new Date(bar.timestampMs).toISOString(),
+    o: scaledToNumber(bar.openScaled, 2),
+    h: scaledToNumber(bar.highScaled, 2),
+    l: scaledToNumber(bar.lowScaled, 2),
+    c: scaledToNumber(bar.closeScaled, 2),
+    v: Number(bar.volume),
+    n: 10,
+    vw: scaledToNumber(bar.closeScaled, 2),
+  };
+}
+
+function handleAlpacaSnapshots(response, url, apiKey, apiSecret) {
   requestCount += 1;
   if (marketFailure(response)) {
+    return;
+  }
+  const feed = url.searchParams.get("feed") ?? "iex";
+  if (alpacaFailure(response, apiKey, apiSecret, feed, true)) {
     return;
   }
   const requested = (url.searchParams.get("symbols") ?? "")
@@ -968,19 +1118,77 @@ function handleAlpacaSnapshots(response, url) {
   sendJson(response, 200, snapshots);
 }
 
-function handleAlpacaBars(response, symbol, url) {
+function handleAlpacaBars(response, symbol, url, apiKey, apiSecret) {
   requestCount += 1;
   if (marketFailure(response)) {
     return;
   }
-  const spec = ALPACA_SPECS[symbol];
-  if (spec === undefined) {
+  const feed = url.searchParams.get("feed") ?? "iex";
+  if (alpacaFailure(response, apiKey, apiSecret, feed, true)) {
+    return;
+  }
+  const seriesSpec = ALPACA_SERIES_SPECS[symbol];
+  if (seriesSpec === undefined) {
     sendJson(response, 404, { error: { message: "unsupported fixture symbol" } });
     return;
   }
-  const timeframe = url.searchParams.get("timeframe") ?? "1Hour";
-  const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? "25") || 25, 1), 300);
-  if (timeframe === "1Day") {
+  const timeframeToken = url.searchParams.get("timeframe") ?? "1Hour";
+  const granularitySeconds = ALPACA_TIMEFRAME_TOKENS[timeframeToken];
+  if (granularitySeconds === undefined) {
+    sendJson(response, 400, { error: { message: "unsupported fixture timeframe" } });
+    return;
+  }
+  const rawLimit = Number(url.searchParams.get("limit") ?? "1000");
+  if (!Number.isFinite(rawLimit) || rawLimit < 1) {
+    sendJson(response, 400, { error: { message: "invalid fixture limit" } });
+    return;
+  }
+  const startRaw = url.searchParams.get("start");
+  const endRaw = url.searchParams.get("end");
+  if (startRaw !== null || endRaw !== null) {
+    if (startRaw === null || endRaw === null) {
+      sendJson(response, 400, { error: { message: "incomplete fixture window" } });
+      return;
+    }
+    const startMs = Date.parse(startRaw);
+    const endMs = Date.parse(endRaw);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+      sendJson(response, 400, { error: { message: "invalid fixture window" } });
+      return;
+    }
+    const limit = Math.min(Math.trunc(rawLimit), ALPACA_PAGE_LIMIT);
+    const allBars = buildDeepAscendingBars(
+      seriesSpec,
+      granularitySeconds,
+      startMs,
+      endMs,
+    );
+    const pageToken = url.searchParams.get("page_token");
+    let offset = 0;
+    if (pageToken !== null) {
+      if (!/^\d{1,9}$/.test(pageToken)) {
+        sendJson(response, 400, { error: { message: "invalid fixture page token" } });
+        return;
+      }
+      offset = Number(pageToken);
+      if (offset < 0 || offset > allBars.length) {
+        sendJson(response, 400, { error: { message: "invalid fixture page offset" } });
+        return;
+      }
+    }
+    const page = allBars.slice(offset, offset + limit);
+    const nextOffset = offset + page.length;
+    sendJson(response, 200, {
+      bars: page.map(formatAlpacaDeepBar),
+      symbol,
+      next_page_token:
+        nextOffset < allBars.length ? String(nextOffset) : null,
+    });
+    return;
+  }
+  // Legacy no-window requests used by Market Pulse snapshots/watchlist/tests.
+  const limit = Math.min(Math.max(Math.trunc(rawLimit) || 25, 1), 300);
+  if (timeframeToken === "1Day" && symbol === "SPY") {
     const todayStartMs = Math.floor(Date.now() / DAY_MS) * DAY_MS;
     const bars = [];
     for (let index = 0; index < SPY_DAILY_CLOSES.length; index += 1) {
@@ -1007,24 +1215,38 @@ function handleAlpacaBars(response, symbol, url) {
     });
     return;
   }
-  const nowHourMs = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
-  const series = buildSeries(
-    { prevClose: spec.prev, lastClose: spec.last, low: spec.low, high: spec.high },
-    2,
-    nowHourMs,
+  if (timeframeToken === "1Hour") {
+    const nowHourMs = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
+    const series = buildSeries(seriesSpec, 2, nowHourMs);
+    const trimmed = series.ascending.slice(Math.max(0, 25 - limit));
+    sendJson(response, 200, {
+      bars: trimmed.map((bar) => ({
+        t: new Date(bar.timestampMs).toISOString(),
+        o: scaledToNumber(bar.openScaled, 2),
+        h: scaledToNumber(bar.highScaled, 2),
+        l: scaledToNumber(bar.lowScaled, 2),
+        c: scaledToNumber(bar.closeScaled, 2),
+        v: bar.volume,
+        n: 10 + bar.volume,
+        vw: scaledToNumber(bar.closeScaled, 2),
+      })),
+      symbol,
+      next_page_token: null,
+    });
+    return;
+  }
+  const granularityMs = granularitySeconds * 1_000;
+  const latestOpenMs =
+    Math.floor((Date.now() + chartClockOffsetMs) / granularityMs) * granularityMs;
+  const startMs = latestOpenMs - (limit - 1) * granularityMs;
+  const bars = buildDeepAscendingBars(
+    seriesSpec,
+    granularitySeconds,
+    startMs,
+    latestOpenMs + granularityMs,
   );
-  const trimmed = series.ascending.slice(Math.max(0, 25 - limit));
   sendJson(response, 200, {
-    bars: trimmed.map((bar) => ({
-      t: new Date(bar.timestampMs).toISOString(),
-      o: scaledToNumber(bar.openScaled, 2),
-      h: scaledToNumber(bar.highScaled, 2),
-      l: scaledToNumber(bar.lowScaled, 2),
-      c: scaledToNumber(bar.closeScaled, 2),
-      v: bar.volume,
-      n: 10 + bar.volume,
-      vw: scaledToNumber(bar.closeScaled, 2),
-    })),
+    bars: bars.map(formatAlpacaDeepBar),
     symbol,
     next_page_token: null,
   });
@@ -1097,7 +1319,7 @@ const server = createServer((request, response) => {
         sendJson(response, 401, { error: { message: "missing alpaca credentials" } });
         return;
       }
-      handleAlpacaSnapshots(response, url);
+      handleAlpacaSnapshots(response, url, apiKey, apiSecret);
       return;
     }
     if (
@@ -1113,7 +1335,7 @@ const server = createServer((request, response) => {
       }
       const segments = url.pathname.split("/").filter(Boolean);
       const symbol = decodeURIComponent(segments[3] ?? "");
-      handleAlpacaBars(response, symbol, url);
+      handleAlpacaBars(response, symbol, url, apiKey, apiSecret);
       return;
     }
     if (
@@ -1181,6 +1403,7 @@ const server = createServer((request, response) => {
           "currency",
           "status",
           "marketMode",
+          "alpacaMode",
         ];
         for (const key of Object.keys(patch)) {
           if (!allowed.includes(key)) {
@@ -1190,6 +1413,10 @@ const server = createServer((request, response) => {
         }
         if (patch.marketMode !== undefined && !MARKET_MODES.includes(patch.marketMode)) {
           sendJson(response, 400, { error: "unsupported fixture marketMode" });
+          return;
+        }
+        if (patch.alpacaMode !== undefined && !ALPACA_MODES.includes(patch.alpacaMode)) {
+          sendJson(response, 400, { error: "unsupported fixture alpacaMode" });
           return;
         }
         state = { ...state, ...patch };

@@ -248,8 +248,11 @@ See `README.md` for the validation and log-redaction contract.
 The test-only [`compose.e2e.yaml`](../compose.e2e.yaml) override adds a
 `coinbase-fixture` service on the internal `core` network and points `app` at
 it with short timeouts/intervals. The fixture service also serves deterministic
-Alpaca snapshot/bar, US Treasury 10Y CSV and Fed H.10 CSV responses and exposes
-`GET /__fixture/market` with its validated dataset summary. Never include that
+deep Alpaca 5m/15m/1h/1d bars with page tokens for all catalog US equities/ETFs,
+Alpaca snapshots, US Treasury 10Y CSV and Fed H.10 CSV responses and exposes
+`GET /__fixture/market` with its validated dataset summary. It includes
+`alpacaMode` controls for unauthorized/malformed/rate-limited/feed-gated/
+unsupported-timeframe failure scenarios. Never include that
 override in production deployments; production `compose.yaml` defaults to the
 official Coinbase, Alpaca, US Treasury and Federal Reserve hosts.
 `scripts/coinbase-fixture-server.mjs` is used only by the smoke and Playwright
@@ -269,9 +272,9 @@ other mutations.
 | `POST` | `/api/market/watchlist` | Add a catalog symbol `{ "symbol": "BTC-USD" }`; audited as `watchlist.symbol.added` |
 | `DELETE` | `/api/market/watchlist/:symbol` | Remove a persisted symbol; audited as `watchlist.symbol.removed` |
 | `GET` | `/api/market/movers` | Crypto majors top-3 (Coinbase candles) and US large caps top-3 (Alpaca BYOK), with explicit gaps/partial coverage for missing inputs |
-| `GET` | `/api/market/chart/bars?symbol=BTC-USD&timeframe=1h&range=1M` | Validated deep paginated Coinbase chart bars (`1D/1W/1M/3M` ranges; direct `5m/15m/1h/6h/1d` + aggregated `2h/4h/12h`) with aggregation/coverage metadata, snapshot identity, explicit 502/503 errors and stale-labelled cached bars |
-| `GET` | `/api/market/chart/symbols?query=link&limit=12` | Coinbase product search from the validated official `/products` payload (symbol, name, base/quote, precision, tick size) |
-| `GET` | `/api/market/chart/stream?symbol=BTC-USD&timeframe=1h` | Authenticated SSE chart stream emitting validated `status` (`live`/`stale` with safe error) and `bars` (forming candle/new bar) events with reconnect/backfill support |
+| `GET` | `/api/market/chart/bars?symbol=BTC-USD&timeframe=1h&range=1M` | Validated deep paginated Coinbase chart bars (`1D/1W/1M/3M` ranges; direct `5m/15m/1h/6h/1d` + aggregated `2h/4h/12h`) or Alpaca BYOK US equity/ETF bars (direct `5m/15m/1h/1d`, paginated, feed/delay labelled) with aggregation/coverage metadata, snapshot identity, explicit 409/423/429/400/502/503 errors and stale-labelled cached bars |
+| `GET` | `/api/market/chart/symbols?query=link&limit=12` | Coinbase product plus catalog US equity/ETF symbol search with per-symbol venue/asset-class/precision/tick-size/supported-timeframe metadata and provider status gaps |
+| `GET` | `/api/market/chart/stream?symbol=BTC-USD&timeframe=1h` | Authenticated SSE chart stream for Coinbase and Alpaca symbols emitting validated `status` (`live`/`delayed`/`stale` with safe error) and `bars` (forming candle/new bar) events with reconnect/backfill support |
 | `GET` | `/api/macro/regime` | Deterministic Macro-Regime-Score snapshot with inputs, weights, scores, sources, timestamps, readings, releases and gaps |
 | `GET` | `/api/news/calendar` | Official Federal Reserve RSS news and validated Treasury/Fed H.10/BLS/BEA macro-release calendar with official allowlisted links, timestamps, release details and explicit BLS/BEA key-missing placeholders/gaps |
 
@@ -285,17 +288,22 @@ Federal Reserve H.10 broad dollar index CSV. Missing keys/sources render
 explicit gaps with no fabricated values; provider failures label cached values
 stale, never live. The SPA exposes `/charts?symbol=...&timeframe=...&range=...`
 as the lazy-loaded Vela™ chart workspace (default `BTC-USD`, 1h, 1M range via
-`GET /api/market/chart/bars`) with visible Coinbase symbol search, timeframe
-selector, range presets, stream status, deep paginated Coinbase history
-(fixing the 299-bar stop), deterministic aggregation labels, live forming/new
-bar SSE updates with reconnect/backfill, accessible legend labels, dark/light
-host tokens, visible Vela attribution plus shipped NOTICE/LICENSE files
-(`/third-party-notices.txt`, `/vela-LICENSE.txt`, `/vela-NOTICE.txt`,
-`licenses/vela/` in the image) and explicit loading/error/empty/unsupported
-states. Alpaca-backed symbols still show an explicit gap for now. Chart stream
-polling defaults to 3 s (`CHARTHEART_CHART_STREAM_POLL_INTERVAL_MS`) and the
-lookahead override defaults to 0 (`CHARTHEART_CHART_STREAM_LOOKAHEAD_MS`,
-used only by the deterministic fixture E2E).
+`GET /api/market/chart/bars`) with visible cross-market symbol search,
+timeframe selector, range presets, stream status, deep paginated Coinbase
+history (fixing the 299-bar stop), validated Alpaca BYOK US equity/ETF history
+(direct `5m/15m/1h/1d`, feed/delay/freshness labels, explicit credential/
+timeframe/rate-limit gaps and Settings link), deterministic aggregation labels,
+live forming/new bar SSE updates for both markets with reconnect/backfill,
+accessible legend labels, dark/light host tokens, visible Vela attribution plus
+shipped NOTICE/LICENSE files (`/third-party-notices.txt`, `/vela-LICENSE.txt`,
+`/vela-NOTICE.txt`, `licenses/vela/` in the image) and explicit
+loading/error/empty/unsupported states. Alpaca credentials are decrypted
+server-side from the Secret Vault only and never reach browser responses,
+DOM or logs; unsupported timeframes and unavailable feeds are explicit rather
+than substituted. Chart stream polling defaults to 3 s
+(`CHARTHEART_CHART_STREAM_POLL_INTERVAL_MS`) and the lookahead override defaults
+to 0 (`CHARTHEART_CHART_STREAM_LOOKAHEAD_MS`, used only by the deterministic
+fixture E2E).
 
 The complete Market Pulse home also renders the official news/release calendar
 from `GET /api/news/calendar` (Admin session required, `Cache-Control:
@@ -315,6 +323,7 @@ warm-cache startpage budget in Playwright E2E.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `CHARTHEART_ALPACA_BASE_URL` | `https://data.alpaca.markets` | Optional Alpaca data API base URL override (http/https, no credentials/query/hash); test Compose points this at the fixture service |
+| `CHARTHEART_ALPACA_FEED` | `iex` | Alpaca data feed (`iex`, `sip` or `delayed_sip`); IEX is the free-tier real-time feed, SIP requires entitlement, delayed_sip is labelled 15-minute delayed |
 | `CHARTHEART_TREASURY_YIELD_BASE_URL` | `https://home.treasury.gov` | Optional US Treasury base URL override for the official 10Y par yield CSV |
 | `CHARTHEART_FED_H10_BASE_URL` | `https://www.federalreserve.gov` | Optional Federal Reserve base URL override for the official H.10 CSV (macro ingestion and market data default) |
 | `CHARTHEART_MARKETDATA_FED_H10_BASE_URL` | unset | Optional market-data-only Fed H.10 override that takes precedence over `CHARTHEART_FED_H10_BASE_URL` for snapshot/watchlist metrics |
@@ -441,8 +450,9 @@ rotation CLI re-encryption, tests locked-vault HTTP 423 denials and recovery,
 verifies append-only audit rows and trigger rejection of UPDATE/DELETE, checks
 the authenticated Coinbase quote REST snapshot (401 without a session, live
 fixture match, stale provider error, rejected invalid payload marker, recovery
-to a new live value) using the test-only `compose.e2e.yaml` fixture service,
-inspects structured logs for secret and payload-marker leakage, shuts the stack
+to a new live value), Alpaca BYOK chart history/search/stream values and error
+modes using the test-only `compose.e2e.yaml` fixture service, inspects
+structured logs for secret and payload-marker leakage, shuts the stack
 down, and restarts it to confirm the Postgres volume preserves job, Admin,
 session, provider settings and audit state. Test fixtures run only inside the
 smoke/E2E harness; the production application always performs real HTTP calls
@@ -506,6 +516,7 @@ Compose reads these optional values from `.env` or the caller environment:
 | `CHARTHEART_COINBASE_POLL_INTERVAL_MS` | `5000` | Coinbase quote poll interval |
 | `CHARTHEART_COINBASE_STALE_AFTER_MS` | `30000` | Freshness threshold before a quote is marked stale |
 | `CHARTHEART_ALPACA_BASE_URL` | `https://data.alpaca.markets` | Optional Alpaca data API base URL override (fixture-only in `compose.e2e.yaml`) |
+| `CHARTHEART_ALPACA_FEED` | `iex` | Alpaca feed selection: `iex` (free real-time IEX), `sip` (paid entitlement) or `delayed_sip` (15-minute delayed label) |
 | `CHARTHEART_TREASURY_YIELD_BASE_URL` | `https://home.treasury.gov` | Optional US Treasury base URL override for the official 10Y yield CSV |
 | `CHARTHEART_FED_H10_BASE_URL` | `https://www.federalreserve.gov` | Optional Federal Reserve base URL override for the official H.10 CSV (macro ingestion and market data default) |
 | `CHARTHEART_MARKETDATA_FED_H10_BASE_URL` | unset | Optional market-data-only Fed H.10 override that takes precedence over `CHARTHEART_FED_H10_BASE_URL` for snapshot/watchlist metrics |

@@ -6,12 +6,16 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { VelaWorkspace } from "@luxalgo/vela/workspace";
+import {
+  VelaWorkspace,
+} from "@luxalgo/vela/workspace";
 import type {
   ChartHistoryResponse,
   ChartHistoryTimeframe,
   ChartRangePreset,
+  ChartSymbolSource,
 } from "@chartheart/shared";
+import { catalogInstrumentFor } from "@chartheart/shared/catalog";
 import {
   formatDelayTierLabel,
   formatFreshnessLabel,
@@ -26,6 +30,7 @@ import {
   DEFAULT_CHART_RANGE_PRESET,
   DEFAULT_CHART_TIMEFRAME,
   fetchChartHistory,
+  isAlpacaChartTimeframe,
   toVelaTimeframe,
 } from "./chart-api";
 import type { ChartTheme } from "./chart-theme";
@@ -53,7 +58,114 @@ type ChartState =
       readonly kind: "error";
       readonly message: string;
       readonly dependency: string;
+      readonly settingsGap: boolean;
     };
+
+function sourceForSymbol(symbol: string): ChartSymbolSource {
+  return catalogInstrumentFor(symbol.toUpperCase())?.source === "alpaca"
+    ? "alpaca"
+    : "coinbase";
+}
+
+function providerLabelForSymbol(symbol: string): string {
+  return sourceForSymbol(symbol) === "alpaca" ? "Alpaca" : "Coinbase";
+}
+
+function velaTimeframesFor(source: ChartSymbolSource): string[] {
+  return source === "alpaca"
+    ? (["5m", "15m", "1h", "1d"] as const).map(toVelaTimeframe)
+    : CHART_HISTORY_TIMEFRAMES.map(toVelaTimeframe);
+}
+
+function errorDependency(
+  error: unknown,
+  symbol: string,
+): { message: string; dependency: string; settingsGap: boolean } {
+  const source = sourceForSymbol(symbol);
+  const provider = source === "alpaca" ? "Alpaca" : "Coinbase";
+  if (error instanceof ApiError) {
+    if (error.code === "unsupported_symbol") {
+      return {
+        message: error.message,
+        dependency:
+          source === "alpaca"
+            ? "Alpaca US equities and ETFs catalog"
+            : "Coinbase product catalog (symbol is not an available USD spot product)",
+        settingsGap: false,
+      };
+    }
+    if (error.code === "validation_error") {
+      return {
+        message: error.message,
+        dependency: "Chartheart chart history contract validation",
+        settingsGap: false,
+      };
+    }
+    if (error.code === "unsupported_timeframe") {
+      return {
+        message: error.message,
+        dependency:
+          source === "alpaca"
+            ? "Alpaca US equities/ETFs timeframe support (5m, 15m, 1h, 1d)"
+            : "Coinbase chart timeframe support",
+        settingsGap: false,
+      };
+    }
+    if (error.code === "unsupported_range") {
+      return {
+        message: error.message,
+        dependency: "Chartheart chart history contract validation",
+        settingsGap: false,
+      };
+    }
+    if (error.code === "network_error" || error.code === "invalid_response") {
+      return {
+        message: error.message,
+        dependency: `Chartheart API and ${provider} market data bridge`,
+        settingsGap: false,
+      };
+    }
+    if (error.code === "unauthenticated") {
+      return {
+        message: error.message,
+        dependency: "Chartheart Admin session (sign in again)",
+        settingsGap: false,
+      };
+    }
+    if (
+      error.code === "missing_credentials" ||
+      error.code === "vault_locked" ||
+      error.code === "invalid_credentials"
+    ) {
+      return {
+        message: error.message,
+        dependency: `${provider} BYOK credentials in Settings`,
+        settingsGap: true,
+      };
+    }
+    if (error.code === "rate_limited") {
+      const wait =
+        error.retryAfterSeconds === undefined
+          ? ""
+          : ` Try again in ${String(error.retryAfterSeconds)} seconds.`;
+      return {
+        message: `${error.message}${wait}`,
+        dependency: `${provider} provider rate limit via the Chartheart market data bridge`,
+        settingsGap: false,
+      };
+    }
+    return {
+      message: error.message,
+      dependency: `${provider} provider via the Chartheart market data bridge`,
+      settingsGap: false,
+    };
+  }
+  return {
+    message: `${provider} chart history request failed.`,
+    dependency: `${provider} provider via the Chartheart market data bridge`,
+    settingsGap: false,
+  };
+}
 
 type VelaState = "mounting" | "ready" | "error";
 
@@ -61,44 +173,6 @@ interface Selection {
   readonly symbol: string;
   readonly timeframe: ChartHistoryTimeframe;
   readonly rangePreset: ChartRangePreset;
-}
-
-function errorDependency(error: unknown): { message: string; dependency: string } {
-  if (error instanceof ApiError) {
-    if (error.code === "unsupported_symbol") {
-      return {
-        message: error.message,
-        dependency:
-          "Coinbase product catalog (symbol is not an available USD spot product)",
-      };
-    }
-    if (error.code === "validation_error" || error.code === "unsupported_timeframe") {
-      return {
-        message: error.message,
-        dependency: "Chartheart chart history contract validation",
-      };
-    }
-    if (error.code === "network_error" || error.code === "invalid_response") {
-      return {
-        message: error.message,
-        dependency: "Chartheart API and Coinbase market data bridge",
-      };
-    }
-    if (error.code === "unauthenticated") {
-      return {
-        message: error.message,
-        dependency: "Chartheart Admin session (sign in again)",
-      };
-    }
-    return {
-      message: error.message,
-      dependency: "Coinbase provider via the Chartheart market data bridge",
-    };
-  }
-  return {
-    message: "Coinbase chart history request failed.",
-    dependency: "Coinbase provider via the Chartheart market data bridge",
-  };
 }
 
 function streamStatusLabel(state: ChartStreamUiState): string {
@@ -160,15 +234,17 @@ function VelaWorkspaceSurface({
         onSnapshot: (next) => onSnapshotRef.current(next),
         onStreamState: (next) => onStreamStateRef.current(next),
       });
+      const source: ChartSymbolSource =
+        initialSnapshot.source === "alpaca" ? "alpaca" : "coinbase";
       workspace = new VelaWorkspace(container, {
         layout: false,
-        symbol: `coinbase:${initialSnapshot.symbol}`,
+        symbol: `${source}:${initialSnapshot.symbol}`,
         timeframe: toVelaTimeframe(initialSnapshot.timeframe),
         bars: Math.max(initialSnapshot.bars.length, 25),
         live: true,
         theme: chartheartVelaTheme(themeRef.current),
-        providers: { coinbase: () => provider },
-        timeframes: CHART_HISTORY_TIMEFRAMES.map(toVelaTimeframe),
+        providers: { [source]: () => provider },
+        timeframes: velaTimeframesFor(source),
         persist: false,
         autofocus: false,
         layoutMode: "desktop",
@@ -340,7 +416,11 @@ function VelaWorkspaceSurface({
               <span className="dot" aria-hidden="true" />
               {formatFreshnessLabel(effectiveFreshness)}
             </span>
-            <span className="badge" data-testid="chart-legend-delay">
+            <span
+              className="badge"
+              data-testid="chart-legend-delay"
+              data-delay-tier={snapshot.delayTier}
+            >
               {formatDelayTierLabel(snapshot.delayTier)}
             </span>
           </div>
@@ -557,11 +637,12 @@ export default function ChartsWorkspace({
         if (cancelled) {
           return;
         }
-        const detail = errorDependency(error);
+        const detail = errorDependency(error, selection.symbol);
         setState({
           kind: "error",
           message: detail.message,
           dependency: detail.dependency,
+          settingsGap: detail.settingsGap,
         });
       });
     return () => {
@@ -620,7 +701,18 @@ export default function ChartsWorkspace({
         }
         snapshot={displayed}
         onSelectSymbol={(nextSymbol) => {
-          applySelection({ ...base, symbol: nextSymbol });
+          const normalized = nextSymbol.toUpperCase();
+          const nextInstrument = catalogInstrumentFor(normalized);
+          const nextTimeframe =
+            nextInstrument?.source === "alpaca" &&
+            !isAlpacaChartTimeframe(base.timeframe)
+              ? DEFAULT_CHART_TIMEFRAME
+              : base.timeframe;
+          applySelection({
+            ...base,
+            symbol: normalized,
+            timeframe: nextTimeframe,
+          });
         }}
         onSelectTimeframe={(nextTimeframe) => {
           applySelection({ ...base, timeframe: nextTimeframe });
@@ -647,11 +739,13 @@ export default function ChartsWorkspace({
           symbol={selection.symbol}
           timeframe={selection.timeframe}
           rangePreset={selection.rangePreset}
+          provider={providerLabelForSymbol(selection.symbol)}
         />
       </div>
     );
   }
   if (state.kind === "error") {
+    const providerLabel = providerLabelForSymbol(selection.symbol);
     return (
       <div
         className="charts-workspace-shell"
@@ -660,12 +754,18 @@ export default function ChartsWorkspace({
         data-symbol={selection.symbol}
         data-timeframe={selection.timeframe}
         data-range={selection.rangePreset}
+        data-settings-gap={String(state.settingsGap)}
       >
         {controlsFor(null)}
         <ChartErrorPanel
           symbol={selection.symbol}
           message={state.message}
           dependency={state.dependency}
+          provider={providerLabel}
+          settingsLink={state.settingsGap}
+          {...(onNavigate === undefined
+            ? {}
+            : { onOpenSettings: () => onNavigate("/settings") })}
           onRetry={retry}
         />
       </div>
@@ -685,9 +785,11 @@ export default function ChartsWorkspace({
         <ChartEmptyPanel
           symbol={state.snapshot.symbol}
           timeframe={state.snapshot.timeframe}
-          title={`No validated Coinbase bars for ${state.snapshot.symbol}`}
-          message={`Coinbase returned no validated ${state.snapshot.timeframe} bars for ${state.snapshot.symbol}. The chart stays empty instead of showing placeholder candles.`}
-          dependency="Coinbase market data provider (empty bar series)"
+          title={`No validated ${state.snapshot.sourceLabel} bars for ${state.snapshot.symbol}`}
+          message={`${state.snapshot.sourceLabel} returned no validated ${state.snapshot.timeframe} bars for ${state.snapshot.symbol}. The chart stays empty instead of showing placeholder candles.`}
+          dependency={`${state.snapshot.venue} market data provider (empty bar series)`}
+          provider={state.snapshot.venue}
+          venue={state.snapshot.venue}
         />
       </div>
     );

@@ -12,8 +12,11 @@ import type {
   ChartHistoryResponse,
   ChartHistoryTimeframe,
   ChartRangePreset,
+  ChartSymbolSource,
 } from "@chartheart/shared";
+import { catalogInstrumentFor } from "@chartheart/shared/catalog";
 import {
+  ALPACA_CHART_TIMEFRAMES,
   CHART_HISTORY_TIMEFRAMES,
   DEFAULT_CHART_RANGE_PRESET,
   applyChartStreamBars,
@@ -26,6 +29,25 @@ import {
   velaTimeframeToChartHistory,
 } from "./chart-api";
 import { ApiError } from "../api";
+
+function supportedChartTimeframes(
+  source: ChartSymbolSource,
+): readonly ChartHistoryTimeframe[] {
+  return source === "alpaca" ? ALPACA_CHART_TIMEFRAMES : CHART_HISTORY_TIMEFRAMES;
+}
+
+function velaTimeframesForSource(source: ChartSymbolSource): string[] {
+  return supportedChartTimeframes(source).map(toVelaTimeframe);
+}
+
+function isTimeframeSupported(
+  source: ChartSymbolSource,
+  timeframe: ChartHistoryTimeframe,
+): boolean {
+  return (supportedChartTimeframes(source) as readonly string[]).includes(
+    timeframe,
+  );
+}
 
 export function normalizeVelaTimeframe(
   timeframe: string,
@@ -146,6 +168,15 @@ export function createChartHistoryProvider(
           default: toVelaTimeframe("1h"),
         });
       }
+      if (error instanceof ApiError && error.code === "unsupported_timeframe") {
+        throw new DataUnavailableError({
+          reason: "timeframe",
+          symbol: ticker,
+          timeframe,
+          finest: toVelaTimeframe("5m"),
+          default: toVelaTimeframe("1h"),
+        });
+      }
       if (error instanceof ApiError) {
         return [];
       }
@@ -155,11 +186,12 @@ export function createChartHistoryProvider(
 
   return {
     info(): ProviderInfo {
+      const source = current.source === "alpaca" ? "alpaca" : "coinbase";
       return {
-        name: "coinbase",
-        displayName: "Coinbase",
-        requiresApiKey: false,
-        supportedTimeframes: CHART_HISTORY_TIMEFRAMES.map(toVelaTimeframe),
+        name: source,
+        displayName: current.venue,
+        requiresApiKey: source === "alpaca",
+        supportedTimeframes: velaTimeframesForSource(source),
         capabilities: {
           enumerate: true,
           stream: true,
@@ -200,18 +232,40 @@ export function createChartHistoryProvider(
         return Promise.resolve(undefined);
       }
       const isCurrent = ticker === current.symbol;
+      const catalog = isCurrent ? null : catalogInstrumentFor(ticker);
+      const source: ChartSymbolSource = isCurrent
+        ? current.source === "alpaca"
+          ? "alpaca"
+          : "coinbase"
+        : catalog?.source === "alpaca" || ticker.includes("-") === false
+          ? "alpaca"
+          : "coinbase";
+      const type = isCurrent
+        ? current.assetClass
+        : (catalog?.assetClass ??
+            (source === "alpaca" ? "us_equity" : "crypto"));
+      const currency = isCurrent
+        ? current.currency
+        : (catalog?.currency ?? "USD");
+      const tickSize = isCurrent
+        ? current.tickSize
+        : (catalog?.tickSize ?? "0.01");
+      const description = isCurrent
+        ? current.name
+        : (catalog?.name ?? ticker);
+      const timeframes = velaTimeframesForSource(source);
       return Promise.resolve({
         ticker,
-        description: isCurrent ? current.name : ticker,
-        type: "crypto",
-        currency: isCurrent ? current.currency : "USD",
-        timezone: "Etc/UTC",
-        session: "24x7",
-        mintick: isCurrent ? Number(current.tickSize) : 0.01,
+        description,
+        type,
+        currency,
+        timezone: source === "alpaca" ? "America/New_York" : "Etc/UTC",
+        session: source === "alpaca" ? "0930-1600" : "24x7",
+        mintick: Number(tickSize),
         timeframes: {
-          finest: toVelaTimeframe("5m"),
+          finest: timeframes[0] ?? toVelaTimeframe("1h"),
           default: toVelaTimeframe("1h"),
-          list: CHART_HISTORY_TIMEFRAMES.map(toVelaTimeframe),
+          list: timeframes,
         },
         volume: true,
       });
@@ -237,6 +291,24 @@ export function createChartHistoryProvider(
           symbol: ticker,
           timeframe,
           finest: toVelaTimeframe("5m"),
+          default: toVelaTimeframe("1h"),
+        });
+      }
+      const catalog = catalogInstrumentFor(ticker);
+      const source: ChartSymbolSource =
+        ticker === current.symbol
+          ? current.source === "alpaca"
+            ? "alpaca"
+            : "coinbase"
+          : catalog?.source === "alpaca" || !ticker.includes("-")
+            ? "alpaca"
+            : "coinbase";
+      if (!isTimeframeSupported(source, normalized)) {
+        throw new DataUnavailableError({
+          reason: "timeframe",
+          symbol: ticker,
+          timeframe,
+          finest: velaTimeframesForSource(source)[0] ?? toVelaTimeframe("5m"),
           default: toVelaTimeframe("1h"),
         });
       }

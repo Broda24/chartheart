@@ -72,6 +72,7 @@ services:
       CHARTHEART_DERIBIT_BASE_URL: http://macro-fixture:8080
       CHARTHEART_MACRO_TIMEOUT_MS: "1000"
       CHARTHEART_ALPACA_BASE_URL: http://coinbase-fixture:8080/alpaca
+      CHARTHEART_ALPACA_FEED: iex
       CHARTHEART_TREASURY_YIELD_BASE_URL: http://coinbase-fixture:8080/treasury
       CHARTHEART_MARKETDATA_FED_H10_BASE_URL: http://coinbase-fixture:8080/fed
     depends_on:

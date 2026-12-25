@@ -187,7 +187,7 @@ function resolveProviderCapabilities(
         if (usable) {
           note =
             lastTest?.outcome === "success"
-              ? "Connection test succeeded; quote adapter wiring follows in a later ticket."
+              ? "Connection test succeeded; Alpaca US equity and ETF chart data is available."
               : "Credentials stored; run Test connection to validate them.";
         } else {
           note =

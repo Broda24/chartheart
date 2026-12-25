@@ -426,6 +426,52 @@ async function main() {
       `release chart history endpoint failed with status ${chartResponse.status}`,
     );
   }
+  const chartEquityResponse = await fetchText(
+    `${baseUrl}/api/market/chart/bars?symbol=AAPL&timeframe=1h&range=1M`,
+    { headers: { cookie: loginCookie } },
+  );
+  if (chartEquityResponse.status !== 409) {
+    fail(
+      `release chart equity request without Alpaca key returned ${chartEquityResponse.status} instead of 409`,
+    );
+  }
+  const chartEquityGap = parseJson(
+    chartEquityResponse.body,
+    "release chart equity gap",
+  );
+  if (
+    chartEquityGap.error?.code !== "missing_credentials" ||
+    !String(chartEquityGap.error?.message ?? "").includes("Settings") ||
+    JSON.stringify(chartEquityGap).includes('"bars"')
+  ) {
+    fail("release Alpaca chart request did not return a clear settings gap without bars");
+  }
+  const chartEquitySearch = await fetchText(
+    `${baseUrl}/api/market/chart/symbols?query=spy`,
+    { headers: { cookie: loginCookie } },
+  );
+  if (chartEquitySearch.status !== 200) {
+    fail(
+      `release chart equity search failed with status ${chartEquitySearch.status}`,
+    );
+  }
+  const equitySearch = parseJson(
+    chartEquitySearch.body,
+    "release chart equity search",
+  );
+  if (
+    equitySearch.source !== "alpaca" ||
+    equitySearch.venue !== "Alpaca" ||
+    equitySearch.symbols?.[0]?.symbol !== "SPY" ||
+    equitySearch.symbols?.[0]?.assetClass !== "us_etf" ||
+    equitySearch.symbols?.[0]?.source !== "alpaca" ||
+    JSON.stringify(equitySearch.symbols?.[0]?.supportedTimeframes) !==
+      JSON.stringify(["5m", "15m", "1h", "1d"]) ||
+    equitySearch.providers?.find((provider) => provider.id === "alpaca")?.state !==
+      "gap"
+  ) {
+    fail("release Alpaca symbol search metadata or key gap was invalid");
+  }
   const noticesResponse = await fetchText(`${baseUrl}/third-party-notices.txt`);
   if (
     noticesResponse.status !== 200 ||

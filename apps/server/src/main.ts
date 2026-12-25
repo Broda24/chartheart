@@ -18,6 +18,7 @@ import { MarketQuoteFeed } from "./market/feed.js";
 import { parseMacroConfig } from "./macro/config.js";
 import { createVaultMacroSecretLoader } from "./macro/secrets.js";
 import {
+  parseAlpacaFeed,
   parseMarketDataEndpointOverrides,
   resolveMarketDataEndpoints,
 } from "./marketdata/config.js";
@@ -61,8 +62,10 @@ async function main(): Promise<void> {
     return;
   }
   let endpointOverrides;
+  let alpacaFeed;
   try {
     endpointOverrides = parseMarketDataEndpointOverrides(process.env);
+    alpacaFeed = parseAlpacaFeed(process.env);
   } catch (error) {
     process.stderr.write(
       `Invalid market data configuration: ${formatConfigError(error)}\n`,
@@ -135,6 +138,7 @@ async function main(): Promise<void> {
       coinbaseBaseUrl: config.coinbase.baseUrl,
       overrides: endpointOverrides,
     }),
+    alpacaFeed,
   });
   const app = buildServer({
     authStore,
