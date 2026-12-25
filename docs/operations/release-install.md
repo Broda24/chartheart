@@ -130,7 +130,34 @@ The release workflow exercises this same path on a fresh runner using the
 published digest: `scripts/verify-release-install.mjs` checks health, SPA
 shell/fallback, first-run setup, setup closure, login/session, vault readiness,
 Market Pulse endpoint, migrations, worker heartbeat, queued job execution,
-memory caps, published image reference and secret isolation.
+memory caps, published image reference and secret isolation. The workflow
+pre-pulls the external `postgres:17-alpine` image before starting Compose with
+`--pull never`, alongside the anonymous pull of the exact core image digest.
+
+## Manual verification of a published digest (read-only workflow)
+
+To re-verify an already published immutable digest on a fresh GitHub-hosted
+runner without rerunning the tag-only release or modifying GitHub Releases,
+dispatch the read-only workflow
+[`.github/workflows/verify-release.yml`](../../.github/workflows/verify-release.yml):
+
+```bash
+gh workflow run verify-release.yml \
+  -f image_ref=ghcr.io/broda24/chartheart@sha256:<64 lowercase hex digest>
+# Then watch the run (or open the Actions run in GitHub):
+gh run watch "$(gh run list --workflow=verify-release.yml --limit=1 --json databaseId --jq '.[0].databaseId')"
+```
+
+The input is validated strictly to
+`ghcr.io/broda24/chartheart@sha256:<64 lowercase hex>` before use and passed
+via environment variables only. The workflow has `contents: read` top-level
+and job permissions (no write scopes, no secrets), checks out `main`, generates
+synthetic masked setup/admin/Postgres credentials and an ephemeral keyring
+file, pulls the exact core image anonymously from public GHCR, pre-pulls
+`postgres:17-alpine`, starts `compose.release.yaml` with `--pull never` (no
+local build), runs `scripts/verify-release-install.mjs`, and tears the stack
+down. If the GHCR package is not public the anonymous pull fails by design;
+configure registry visibility or use a host with registry credentials instead.
 
 ## Upgrade path
 
