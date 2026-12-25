@@ -72,6 +72,7 @@ const serverEnvSchema = z.object({
   LOG_LEVEL: logLevelSchema.default("info"),
   CHARTHEART_SETUP_TOKEN: optionalTrimmedString,
   CHARTHEART_SETUP_TOKEN_FILE: optionalTrimmedString,
+  CHARTHEART_VAULT_KEY_FILE: optionalTrimmedString,
   CHARTHEART_PUBLIC_ORIGIN: optionalTrimmedString,
   CHARTHEART_TRUST_PROXY: optionalBoolean,
   CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS: optionalSeconds,
@@ -95,6 +96,7 @@ export interface ServerConfig {
   readonly host: string;
   readonly logLevel: LogLevel;
   readonly webDistDir?: string;
+  readonly vaultKeyFile?: string;
   readonly auth: AuthRuntimeConfig;
 }
 
@@ -219,6 +221,7 @@ export function parseServerConfig(
     host: string;
     logLevel: LogLevel;
     webDistDir?: string;
+    vaultKeyFile?: string;
     auth: AuthRuntimeConfig;
   } = {
     databaseUrl: parsed.DATABASE_URL,
@@ -229,6 +232,9 @@ export function parseServerConfig(
   };
   if (parsed.CHARTHEART_WEB_DIST !== undefined) {
     config.webDistDir = parsed.CHARTHEART_WEB_DIST;
+  }
+  if (parsed.CHARTHEART_VAULT_KEY_FILE !== undefined) {
+    config.vaultKeyFile = parsed.CHARTHEART_VAULT_KEY_FILE;
   }
   return config;
 }

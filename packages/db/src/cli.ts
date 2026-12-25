@@ -2,13 +2,15 @@
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 import type { Pool } from "pg";
-import { parseDatabaseUrl } from "@chartheart/shared";
+import { loadVaultKeyring, parseDatabaseUrl, VaultLockedError } from "@chartheart/shared";
 import {
   createDatabasePool,
+  createPostgresAuditStore,
   enqueueJob,
   getJob,
   getWorkerHealth,
   resetAdminPassword,
+  rotateVaultSecrets,
   runMigrations,
   waitForJob,
 } from "./index.js";
@@ -24,6 +26,7 @@ Commands:
   wait <id> [--timeout-ms N]            Wait for a job to reach succeeded/failed
   worker-health [--ttl-ms N]            Exit 0 when the latest worker heartbeat is fresh
   reset-password                        Reset the Admin password (stdin or CHARTHEART_NEW_ADMIN_PASSWORD)
+  rotate-secrets                        Re-encrypt all vault rows with the active key version (CHARTHEART_VAULT_KEY_FILE)
 `;
 
 export interface CliWriter {
@@ -203,6 +206,38 @@ export async function runCli(
       case "reset-password": {
         const newPassword = await resolveNewPassword(args, io);
         const result = await resetAdminPassword(pool, newPassword);
+        io.stdout.write(`${JSON.stringify(result)}\n`);
+        break;
+      }
+      case "rotate-secrets": {
+        if (args.length > 0) {
+          throw new Error("rotate-secrets does not accept arguments");
+        }
+        let keyring;
+        try {
+          keyring = loadVaultKeyring(io.env.CHARTHEART_VAULT_KEY_FILE);
+        } catch (error) {
+          if (error instanceof VaultLockedError) {
+            try {
+              const audit = createPostgresAuditStore(pool);
+              await audit.append({
+                actor: "cli",
+                action: "vault.locked_denied",
+                provider: null,
+                outcome: "denied",
+                occurredAt: new Date().toISOString(),
+                metadata: { reason: error.reason },
+              });
+            } catch {
+              // The database may be unreachable; never echo key material.
+            }
+          }
+          throw error;
+        }
+        const result = await rotateVaultSecrets(pool, keyring, {
+          now: new Date().toISOString(),
+          actor: "cli",
+        });
         io.stdout.write(`${JSON.stringify(result)}\n`);
         break;
       }

@@ -90,6 +90,67 @@ When neither is configured, the app starts in a safe state with setup disabled
 and `/api/auth/setup` returns `503 setup_unavailable` naming the missing
 configuration; no default Admin is created.
 
+### Secret Vault keyring and provider settings
+
+Provider API keys are entered by the Admin in the `/settings` page and stored in
+Postgres encrypted with AES-256-GCM (random 96-bit nonce per write, AAD binding
+provider, secret type and `keyVersion`). Plaintext is never returned to the
+browser, written to logs or cached; it is decrypted only in the `app` process
+when an outgoing provider connection test needs it.
+
+The vault master keyring is loaded only from a Docker secret file mounted into
+`app` at `/run/secrets/chartheart_vault_keyring`; Compose sets
+`CHARTHEART_VAULT_KEY_FILE` to that path. Only `app` receives the secret —
+`worker` and `postgres` do not, and no plaintext key environment variable or
+default key exists. The keyring is JSON with an active version and old versions
+kept for decrypt, each key 32 random bytes base64-encoded:
+
+```bash
+mkdir -p secrets
+printf '{"activeVersion":1,"keys":{"1":"%s"}}\n' "$(openssl rand -base64 32)" \
+  > secrets/vault_keyring.json
+chmod 600 secrets/vault_keyring.json   # must be readable by container user node (UID 1000)
+```
+
+`secrets/` is gitignored; never commit the keyring or real keys. If the host
+user is not UID 1000, adjust ownership (for example
+`chown 1000:1000 secrets/vault_keyring.json`) so the `node` user can read the
+bind-mounted secret. The compose secret points at
+`${CHARTHEART_VAULT_KEYRING_FILE:-./secrets/vault_keyring.json}`.
+Back up the Postgres database and keyring separately. Losing the keyring means
+stored provider credentials cannot be decrypted; restore the keyring backup, or
+supply a new valid keyring file, delete the unreadable credentials in Settings
+and re-enter them.
+
+The vault fails closed when the keyring is missing, unreadable or invalid, when
+a stored row's key version is missing, or when decryption/AAD fails: the app
+still serves static, auth and `/health`, Settings displays a clear locked
+message, provider test/save/delete calls return HTTP `423 vault_locked`, no
+outgoing provider call happens and existing ciphertext is never overwritten.
+Delete is allowed with a valid keyring to recover from unusable ciphertext.
+
+Provider settings API (all routes require the Admin session; mutations require
+the same `Origin`, `Sec-Fetch-Site: same-origin` and `X-CSRF-Token` checks as
+auth mutations):
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/settings/providers` | Vault status and provider status/capability gaps/metadata only |
+| `PUT` | `/api/settings/providers/:provider/credentials` | Save or replace encrypted credentials (plus Base URL for OpenAI-compatible) |
+| `DELETE` | `/api/settings/providers/:provider/credentials` | Delete stored credentials |
+| `POST` | `/api/settings/providers/:provider/test` | Decrypt server-side and test the provider contract via an outgoing call (offline fixtures in CI) |
+
+Coinbase is exposed as keyless public; Alpaca needs API key + secret; DeepSeek,
+OpenAI-compatible and Ollama are placeholder AI providers with explicit gaps
+until Ticket 40 (no AI chat is implemented). Provider keys are never displayed,
+not even masked suffixes.
+
+The append-only `audit_events` table records provider credential changes,
+connection test outcomes, vault rotation and locked-vault denials with metadata
+only (actor, timestamp, action, provider, outcome, safe reason/key-version/
+field names). The repository exposes only an insert method and a Postgres
+trigger rejects `UPDATE`/`DELETE`. Audit viewer/export/retention arrives later.
+
 ### Admin password reset CLI
 
 Password recovery runs from the host through the `app` container; no e-mail flow
@@ -105,6 +166,24 @@ printf '%s\n' "$NEW_PASSWORD" | \
 The command validates a minimum of 12 characters, hashes with Argon2id, revokes
 all sessions and clears persisted login throttling. It prints only a JSON
 summary (`{"adminUpdated":true,"sessionsRevoked":N}`), never the password or hash.
+
+### Secret rotation CLI
+
+`rotate-secrets` re-encrypts all vault rows with the keyring's active version in
+one transaction. To rotate deliberately, add a new active version to the keyring
+file while keeping old versions available for decrypt, then run:
+
+```bash
+docker compose exec -T app node packages/db/dist/cli.js rotate-secrets
+```
+
+It prints only a JSON summary (`rotated`, `activeKeyVersion`,
+`previousKeyVersions`) and records a `vault.rotated` Audit Log event with key
+version metadata. If any row cannot be decrypted with the supplied keyring, the
+transaction rolls back without modifying ciphertext and the CLI exits non-zero.
+An old key version can be removed from the keyring only after a successful
+rotation. The CLI reads the keyring from `CHARTHEART_VAULT_KEY_FILE` and never
+prints key material.
 
 ### Authentication, sessions and reverse proxy / TLS
 
@@ -155,12 +234,14 @@ reachable; it never returns database error details.
 
 ## Migrations, job queue and worker heartbeat
 
-`packages/db` owns the Postgres pool, expand/contract migration baseline and
-the Postgres-backed job queue. The baseline has an expand phase that creates
-tables/indexes and a contract phase that tightens constraints; every statement
-is idempotent. The runner takes a Postgres advisory transaction lock and
-records applied migrations in `schema_migrations`. Both `app` and `worker` run
-the runner at startup, so restarting either container is safe.
+`packages/db` owns the Postgres pool, expand/contract migrations and the
+Postgres-backed job queue. Migrations create and tighten the job/worker tables,
+single-admin/session/throttle tables, encrypted `vault_secrets` and
+`provider_configs` tables, and the append-only `audit_events` table (with a
+trigger that rejects UPDATE/DELETE). Every statement is idempotent. The runner
+takes a Postgres advisory transaction lock and records applied migrations in
+`schema_migrations`. Both `app` and `worker` run the runner at startup, so
+restarting either container is safe.
 
 Jobs are claimed with `FOR UPDATE SKIP LOCKED` in Postgres (no Redis). The
 worker polls, validates job payloads with Zod, executes the handler, stores the
@@ -200,20 +281,32 @@ docker compose build
 node scripts/compose-smoke.mjs
 ```
 
-`scripts/compose-smoke.mjs` starts an isolated `chartheart-smoke` project,
-asserts the memory caps and published-port boundary, checks the SPA shell,
-`/health`, first-run setup with the synthetic setup token, setup closure,
-protected `/api/auth/me`, container `reset-password` CLI revocation, verifies
-idempotent migrations, enqueues a job and waits for the worker to complete it,
-inspects structured logs for secret leakage (including setup/Admin passwords and
-session cookies), shuts the stack down, and restarts it to confirm the Postgres
-volume preserves job, Admin and session state.
+`scripts/compose-smoke.mjs` starts an isolated `chartheart-smoke` project with
+an ephemeral synthetic vault keyring, asserts the memory caps and
+published-port boundary, checks app-only vault secret mounts and that the worker
+does not receive key material, checks the SPA shell, `/health`, first-run setup
+with the synthetic setup token, setup closure, protected `/api/auth/me`,
+container `reset-password` CLI revocation, verifies idempotent migrations,
+exercises provider credential save/store/test/replace/delete through the API
+against a local host HTTP provider fixture, verifies encrypted vault rows and
+rotation CLI re-encryption, tests locked-vault HTTP 423 denials and recovery,
+verifies append-only audit rows and trigger rejection of UPDATE/DELETE, inspects
+structured logs for secret leakage, shuts the stack down, and restarts it to
+confirm the Postgres volume preserves job, Admin, session, provider settings and
+audit state. The provider fixture runs only inside the smoke/E2E harness; the
+application always performs real HTTP calls to configured provider endpoints in
+production.
 
 Browser E2E runs Playwright Chromium against a fresh Compose stack with a
-synthetic setup token and short test thresholds:
+synthetic setup token, an ephemeral generated `secrets/vault_keyring.json`, and
+short test thresholds:
 
 ```bash
 # In CI this is the `e2e` job; locally:
+mkdir -p secrets
+printf '{"activeVersion":1,"keys":{"1":"%s"}}\n' "$(openssl rand -base64 32)" \
+  > secrets/vault_keyring.json
+chmod 600 secrets/vault_keyring.json   # keep readable by container user node (UID 1000)
 export CHARTHEART_PORT=3000
 export CHARTHEART_PUBLIC_ORIGIN=http://127.0.0.1:3000
 export CHARTHEART_SETUP_TOKEN="$(openssl rand -hex 32)"
@@ -223,6 +316,8 @@ docker compose -f compose.yaml -p chartheart-e2e up -d --build --wait
 E2E_BASE_URL=http://127.0.0.1:3000 \
 E2E_SETUP_TOKEN="$CHARTHEART_SETUP_TOKEN" \
 E2E_SESSION_IDLE_TIMEOUT_SECONDS=8 \
+E2E_COMPOSE_PROJECT=chartheart-e2e \
+E2E_VAULT_KEYRING_PATH=secrets/vault_keyring.json \
   pnpm test:e2e
 docker compose -f compose.yaml -p chartheart-e2e down --volumes --remove-orphans
 ```
@@ -242,6 +337,7 @@ Compose reads these optional values from `.env` or the caller environment:
 | `CHARTHEART_TRUST_PROXY` | `false` | Trust `X-Forwarded-*` from a reverse proxy; keep false for direct access |
 | `CHARTHEART_SETUP_TOKEN` | unset | One-time first-run setup token (≥16 chars, no default) |
 | `CHARTHEART_SETUP_TOKEN_FILE` | unset | Path to a mounted secret file containing the setup token (preferred; overrides env) |
+| `CHARTHEART_VAULT_KEYRING_FILE` | `./secrets/vault_keyring.json` | Host path to the JSON vault keyring file Compose mounts as the `chartheart_vault_keyring` secret into `app` only; never key bytes |
 | `CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS` | `43200` | Sliding idle session timeout (12 h) |
 | `CHARTHEART_SESSION_ABSOLUTE_TIMEOUT_SECONDS` | `604800` | Absolute session lifetime (7 d) |
 | `CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS` | `2` | Initial login backoff after 2 failed attempts |
@@ -254,7 +350,9 @@ Compose reads these optional values from `.env` or the caller environment:
 | `WORKER_HEARTBEAT_INTERVAL_MS` | `2000` | Worker heartbeat refresh interval |
 | `WORKER_HEARTBEAT_TTL_MS` | `15000` | Freshness window for worker health |
 
-Provider credentials are not Compose environment variables: later BYOK
-provider keys belong in the server-side Secret Vault, and its master key is
-supplied separately through a Docker secret file, never through plain
-environment variables or `.env`.
+Provider credentials are not Compose environment variables: BYOK provider keys
+are stored only inside the server-side Secret Vault. Compose sets
+`CHARTHEART_VAULT_KEY_FILE=/run/secrets/chartheart_vault_keyring` inside `app`
+and mounts the keyring file there as a Docker secret; the master key is never
+passed as plaintext env, stored in Postgres, returned by the frontend or written
+to logs. The worker does not receive the vault secret.

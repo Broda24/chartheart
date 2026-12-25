@@ -108,6 +108,11 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
+      - name: Generate ephemeral synthetic vault keyring
+        run: |
+          mkdir -p secrets
+          printf '{"activeVersion":1,"keys":{"1":"%s"}}\n' "$(openssl rand -base64 32)" > secrets/vault_keyring.json
+          chmod 0644 secrets/vault_keyring.json
       - name: Validate Compose configuration
         run: docker compose -f compose.yaml config --quiet
       - name: Build core image locally
@@ -129,6 +134,8 @@ jobs:
       CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS: "30"
       E2E_BASE_URL: http://127.0.0.1:3000
       E2E_SESSION_IDLE_TIMEOUT_SECONDS: "8"
+      E2E_COMPOSE_PROJECT: chartheart-e2e
+      E2E_VAULT_KEYRING_PATH: secrets/vault_keyring.json
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -145,6 +152,11 @@ jobs:
           echo "::add-mask::${token}"
           echo "CHARTHEART_SETUP_TOKEN=${token}" >> "$GITHUB_ENV"
           echo "E2E_SETUP_TOKEN=${token}" >> "$GITHUB_ENV"
+      - name: Generate ephemeral synthetic vault keyring
+        run: |
+          mkdir -p secrets
+          printf '{"activeVersion":1,"keys":{"1":"%s"}}\n' "$(openssl rand -base64 32)" > secrets/vault_keyring.json
+          chmod 0644 secrets/vault_keyring.json
       - name: Start Compose stack
         run: docker compose -f compose.yaml -p chartheart-e2e up -d --build --wait --wait-timeout 180
       - name: Run Playwright auth E2E

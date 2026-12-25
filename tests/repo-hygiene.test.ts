@@ -54,6 +54,14 @@ describe("repository hygiene", () => {
     }
   });
 
+  it("keeps .env.example placeholders safe and includes the vault keyring file path only", () => {
+    const envExample = readFileSync(join(repoRoot, ".env.example"), "utf8");
+    expect(envExample).toContain("CHARTHEART_VAULT_KEYRING_FILE=./secrets/vault_keyring.json");
+    expect(envExample).toContain("POSTGRES_PASSWORD=replace-with-local-postgres-password");
+    expect(envExample).not.toMatch(/"activeVersion"\s*:\s*\d+\s*,\s*"keys"\s*:\s*\{\s*"\d+"\s*:\s*"[A-Za-z0-9+/]{20,}/);
+    expect(envExample).not.toContain("CHARTHEART_VAULT_KEY=");
+  });
+
   it("documents repository hardening and public-release hygiene", () => {
     const readme = readFileSync(join(repoRoot, "README.md"), "utf8");
     const hardening = readFileSync(

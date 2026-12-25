@@ -6,13 +6,16 @@ auditable AI Quant without order execution. This repository holds the pnpm
 TypeScript monorepo that will deliver the Docker Compose stack milestone by
 milestone.
 
-> **Status:** Walking-skeleton core stack (tickets 23–25): pnpm workspace,
-> React/Vite SPA shell served by Fastify with first-run setup, login and a
-> protected workspace shell, `/health` with Postgres status, expand/contract
-> Postgres migrations, a Postgres-backed job queue and worker heartbeat, the
-> three-container Compose stack (`app`, `worker`, `postgres`) with resource
-> caps, and hardened single-Admin sessions with a container password-reset CLI.
-> Secret Vault, market providers and product views arrive in later tickets.
+> **Status:** Walking-skeleton core through providers (tickets 23–26): pnpm
+> workspace, React/Vite SPA shell served by Fastify with first-run setup, login
+> and a protected workspace shell, `/health` with Postgres status,
+> expand/contract Postgres migrations, a Postgres-backed job queue and worker
+> heartbeat, the three-container Compose stack (`app`, `worker`, `postgres`)
+> with resource caps, hardened single-Admin sessions with a container
+> password-reset CLI, an AES-256-GCM Secret Vault with keyring file Docker
+> secret, provider settings for Coinbase/Alpaca/placeholder AI providers,
+> rotation CLI and an append-only Postgres Audit Log. Market Pulse, charts,
+> actual Coinbase quote flow and Quant views arrive in later tickets.
 > Live GitHub repository hardening status is recorded in the GitHub hardening
 > runbook.
 
@@ -63,6 +66,10 @@ GitHub-hosted runner):
 
 ```bash
 cp .env.example .env   # local placeholders only; never commit .env
+mkdir -p secrets
+printf '{"activeVersion":1,"keys":{"1":"%s"}}\n' "$(openssl rand -base64 32)" \
+  > secrets/vault_keyring.json
+chmod 600 secrets/vault_keyring.json   # keep readable by container user node (UID 1000)
 export CHARTHEART_SETUP_TOKEN="$(openssl rand -hex 32)"
 docker compose up -d --wait
 curl --fail http://127.0.0.1:3000/health
@@ -73,6 +80,13 @@ setup token. The token is required only for first-run setup; once the Admin
 exists setup is permanently closed (even if the token is removed). Remove the
 token from the environment after setup (`docker compose down` first if you
 exported it in your shell). Only the app port is published.
+
+Provider API keys are entered in **Settings** after login and stored encrypted
+in Postgres; they are never put in `.env` or returned to the browser. The vault
+master keyring lives only in a Docker secret file mounted into `app`
+(`secrets/vault_keyring.json`, gitignored via `secrets/`). Back up the database
+and keyring separately; losing the keyring requires deleting and re-entering
+provider credentials.
 
 For file/secret delivery, mount a secret file and set
 `CHARTHEART_SETUP_TOKEN_FILE=/run/secrets/chartheart_setup_token` instead of the
@@ -106,27 +120,76 @@ The CLI validates ≥12 characters, rehashes with Argon2id, revokes all sessions
 and clears login throttling. Workspace routes redirect to `/setup` before first
 run and to `/login` otherwise; `/health` stays public.
 
+### Secret Vault, provider settings and Audit Log
+
+- **Secret Vault**: provider credentials are encrypted in the `app` process with
+  AES-256-GCM using a random 96-bit nonce per write and AAD binding provider,
+  secret type and `keyVersion`. Ciphertext, nonce, auth tag and `keyVersion` are
+  stored in Postgres (`vault_secrets`); plaintext is never cached, returned to
+  the browser or written to logs, and exists only long enough to make an
+  outgoing provider test call.
+- **Master keyring**: only the `app` container receives the keyring file as the
+  Docker secret `chartheart_vault_keyring` at
+  `/run/secrets/chartheart_vault_keyring` via `CHARTHEART_VAULT_KEY_FILE`; the
+  worker never receives it. There is no default or plaintext environment key.
+  The keyring JSON supports an active version plus old versions for decrypt;
+  generate it outside git as shown above. Missing, unreadable or invalid
+  keyrings lock the vault fail-closed: the app still serves static/auth/health,
+  settings show a clear Admin message, provider mutations return HTTP 423
+  `vault_locked`, no provider call is made and existing ciphertext is untouched.
+- **Settings UI/API**: `/settings` (protected by the Admin session and same
+  Origin/`Sec-Fetch-Site`/CSRF protections) lists Coinbase (keyless public),
+  Alpaca (API key + secret), and placeholder DeepSeek, OpenAI-compatible and
+  Ollama providers with explicit capability gaps. Responses/UI show only status,
+  metadata (stored field names, key versions, timestamps) and validation
+  results. Use **Save/Replace credentials**, **Test connection** (deterministic
+  provider-contract fixtures in CI; no live external network) and **Delete
+  credentials**.
+- **Rotation CLI**: rotate all vault rows to the active keyring version in one
+  transaction after adding a new active version to the keyring file while
+  keeping old versions:
+
+  ```bash
+  docker compose exec -T app node packages/db/dist/cli.js rotate-secrets
+  ```
+
+  The CLI re-encrypts every row with a fresh nonce, preserves old key versions
+  for decrypt and records `vault.rotated` metadata in the Audit Log. If any row
+  cannot be decrypted with the supplied keyring, the transaction rolls back and
+  ciphertext is unchanged.
+- **Audit Log**: `audit_events` is append-only (insert-only repository plus a
+  Postgres trigger that rejects UPDATE and DELETE). It records provider
+  credential saves/replacements/deletions, connection test outcomes, vault
+  rotation events and locked-vault denials. Metadata only — actor, action,
+  provider, outcome, safe reason/key-version/field names — never secret values
+  or raw provider payloads. An Admin audit viewer/export/retention UI is a later
+  ticket.
+
 See [`deploy/README.md`](deploy/README.md) for the service topology, memory
-caps, healthchecks, Postgres migrations, job queue CLI, reverse-proxy/TLS
-configuration and `scripts/compose-smoke.mjs`. The core stack has `app` (SPA +
-API), `worker` and `postgres` containers; only the app port is published and
-Postgres data is stored in a named volume.
+caps, healthchecks, Postgres migrations, job queue CLI, secret-file setup,
+rotation, reverse-proxy/TLS configuration and `scripts/compose-smoke.mjs`. The
+core stack has `app` (SPA + API), `worker` and `postgres` containers; only the
+app port is published and Postgres data is stored in a named volume.
 
 `pnpm test` runs unit/API tests and skips the real Postgres integration tests
 when `CHARTHEART_TEST_DATABASE_URL` is unset. CI supplies a Postgres service so
-those integration tests run for real. Browser E2E uses Playwright against the
-Compose stack:
+those integration tests run for real (including vault crypto/repository,
+rotation CLI, provider settings API and append-only audit rows). Browser E2E
+uses Playwright against the Compose stack:
 
 ```bash
-# Requires Chromium (pnpm exec playwright install chromium) and a fresh stack
-# started with CHARTHEART_SETUP_TOKEN, CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS=8,
+# Requires Chromium (pnpm exec playwright install chromium), a fresh stack
+# started with CHARTHEART_SETUP_TOKEN, a generated secrets/vault_keyring.json,
+# CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS=8,
 # CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS=30 and CHARTHEART_PUBLIC_ORIGIN.
 E2E_SETUP_TOKEN="$CHARTHEART_SETUP_TOKEN" pnpm test:e2e
 ```
 
 CI runs the Playwright auth suite (setup, login, protected-route redirects,
-logout/logout-all, expired session rejection and login throttling) in the `e2e`
-job.
+logout/logout-all, expired session rejection and login throttling) plus the
+provider settings suite (save/store/test/replace/delete with offline fixture,
+locked-vault UI/API denial, secret-absence checks in API/DOM/logs and
+append-only audit rows) in the `e2e` job.
 
 The secret scan exits non-zero on detected credentials or forbidden tracked
 paths (for example `.env` or private key files) and never prints the detected
@@ -143,8 +206,9 @@ The repository is prepared to become public safely:
 - `.gitignore` excludes local planning/tooling state (`.scratch/`, `.opencode/`,
   `AGENTS.md`, `docs/agents/`), environment files, keys, local databases,
   dumps, `node_modules/`, build outputs and coverage.
-- `.env.example` contains placeholders only. Real credentials never belong in
-  git; BYOK provider keys are stored later in the server-side Secret Vault.
+- `.env.example` contains placeholders only, including only the host path to
+  the mounted vault keyring file. Real credentials never belong in git; BYOK
+  provider keys are stored encrypted in the server-side Secret Vault.
 - CI runs typecheck, lint, tests, build and the local secret scan on every pull
   request and push to `main`/`integration`, with read-only `contents` token
   permissions. No workflow uses `pull_request_target` or self-hosted runners.

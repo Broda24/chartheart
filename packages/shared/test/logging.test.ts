@@ -25,6 +25,9 @@ describe("structured logging redaction", () => {
     const tokenSecret = ["synthetic", "token", "value"].join("-");
     const databaseSecret = ["postgres", "://", "user", ":", "synthetic", "-db-pw", "@db/app"].join("");
     const nestedSecret = ["synthetic", "nested", "secret"].join("-");
+    const providerSecret = ["synthetic", "provider", "key", "value"].join("-");
+    const vaultSecret = ["synthetic", "vault", "master", "value"].join("-");
+    const apiSecretValue = ["synthetic", "api", "secret", "value"].join("-");
 
     logger.info(
       {
@@ -33,6 +36,8 @@ describe("structured logging redaction", () => {
             authorization: authSecret,
             cookie: cookieSecret,
             "x-api-key": apiKeySecret,
+            "apca-api-key-id": apiKeySecret,
+            "apca-api-secret-key": apiSecretValue,
           },
         },
         res: { headers: { "set-cookie": cookieSecret } },
@@ -40,16 +45,26 @@ describe("structured logging redaction", () => {
           authorization: authSecret,
           cookie: cookieSecret,
           "x-auth-token": tokenSecret,
+          "apca-api-key-id": apiKeySecret,
+          "apca-api-secret-key": apiSecretValue,
         },
         password: passwordSecret,
         token: tokenSecret,
         apiKey: apiKeySecret,
+        apiSecret: apiSecretValue,
+        providerApiKey: providerSecret,
+        provider_key: providerSecret,
+        vaultKey: vaultSecret,
+        master_key: vaultSecret,
         credentials: { username: "operator", password: passwordSecret },
         databaseUrl: databaseSecret,
         nested: {
           password: passwordSecret,
           token: tokenSecret,
           apiKey: apiKeySecret,
+          api_secret: apiSecretValue,
+          providerSecretValue: providerSecret,
+          vault_key: vaultSecret,
           credentials: nestedSecret,
           databaseUrl: databaseSecret,
         },
@@ -67,16 +82,20 @@ describe("structured logging redaction", () => {
       authSecret,
       cookieSecret,
       apiKeySecret,
+      apiSecretValue,
       passwordSecret,
       tokenSecret,
       databaseSecret,
       nestedSecret,
+      providerSecret,
+      vaultSecret,
     ]) {
       expect(line).not.toContain(secret);
     }
     expect(parsed.password).toBe(REDACT_CENSOR);
     expect(parsed.token).toBe(REDACT_CENSOR);
     expect(parsed.apiKey).toBe(REDACT_CENSOR);
+    expect(parsed.apiSecret).toBe(REDACT_CENSOR);
     expect(parsed.databaseUrl).toBe(REDACT_CENSOR);
   });
 

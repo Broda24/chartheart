@@ -557,6 +557,265 @@ a {
   word-break: break-word;
 }
 
+.tb-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.tb-nav-link {
+  display: inline-flex;
+  align-items: center;
+  height: 27px;
+  padding: 0 9px;
+  border-radius: var(--r-sm);
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.tb-nav-link:hover {
+  color: var(--text);
+  background: var(--panel-2);
+}
+
+.tb-nav-link.active {
+  color: var(--text-strong);
+  background: var(--panel-2);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.badge-warn {
+  color: var(--warn);
+  border-color: rgba(245, 166, 35, 0.32);
+  background: var(--warn-soft);
+}
+
+.badge-down {
+  color: var(--down);
+  border-color: rgba(239, 83, 80, 0.32);
+  background: var(--down-soft);
+}
+
+.btn-danger {
+  color: var(--down);
+  border-color: rgba(239, 83, 80, 0.35);
+  background: var(--down-soft);
+}
+
+.btn-danger:hover:not(:disabled) {
+  color: var(--down);
+  border-color: var(--down);
+  background: var(--down-soft);
+}
+
+.field input:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.workspace-settings {
+  justify-content: center;
+}
+
+.settings-page {
+  width: 100%;
+  max-width: 1060px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings-head h1 {
+  margin: 5px 0 6px;
+  font-size: 20px;
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-strong);
+}
+
+.settings-head p {
+  margin: 0;
+  font-size: 12px;
+  max-width: 78ch;
+}
+
+.vault-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.vault-banner strong {
+  display: block;
+  font-size: 12px;
+  color: var(--text-strong);
+}
+
+.vault-banner p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.vault-banner-locked {
+  border-color: rgba(239, 83, 80, 0.35);
+  background: var(--down-soft);
+}
+
+.vault-banner-locked p {
+  color: var(--text);
+}
+
+.vault-banner-ready {
+  border-color: rgba(38, 166, 154, 0.32);
+  background: var(--up-soft);
+}
+
+.provider-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.provider-card {
+  box-shadow: none;
+}
+
+.provider-card.provider-state-locked {
+  border-color: rgba(239, 83, 80, 0.3);
+}
+
+.provider-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.provider-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.provider-name {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+
+.provider-description {
+  margin: 5px 0 0;
+  font-size: 12px;
+}
+
+.provider-body {
+  padding: 12px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.provider-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.provider-meta-grid section h3,
+.provider-gaps h3 {
+  margin: 0 0 5px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.provider-meta-grid p {
+  margin: 0 0 4px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.last-test-success {
+  color: var(--up);
+}
+
+.last-test-failed {
+  color: var(--down);
+}
+
+.capability-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.capability-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.capability-list .hint {
+  margin-top: 2px;
+}
+
+.provider-gaps {
+  padding: 9px 11px;
+  border: 1px solid rgba(245, 166, 35, 0.32);
+  border-radius: var(--r-sm);
+  background: var(--warn-soft);
+}
+
+.provider-gaps ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.provider-form {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.provider-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.provider-public-note {
+  margin: 0;
+}
+
 @media (max-width: 720px) {
   .topbar {
     height: auto;

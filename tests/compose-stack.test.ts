@@ -28,12 +28,14 @@ interface ComposeService {
   readonly stop_grace_period?: string;
   readonly depends_on?: Readonly<Record<string, unknown>>;
   readonly restart?: string;
+  readonly secrets?: readonly (string | { readonly source?: string; readonly target?: string })[];
 }
 
 interface ComposeDocument {
   readonly services: Readonly<Record<string, ComposeService>>;
   readonly volumes?: Readonly<Record<string, unknown>>;
   readonly networks?: Readonly<Record<string, unknown>>;
+  readonly secrets?: Readonly<Record<string, { readonly file?: string }>>;
 }
 
 interface CiJob {
@@ -141,6 +143,26 @@ describe("Compose core stack topology", () => {
     }
   });
 
+  it("mounts the vault keyring as a Docker secret only into the app container", () => {
+    const appEnv = compose.services.app?.environment ?? {};
+    expect(appEnv.CHARTHEART_VAULT_KEY_FILE).toBe("/run/secrets/chartheart_vault_keyring");
+    expect(compose.services.app?.secrets).toContain("chartheart_vault_keyring");
+    expect(compose.services.worker?.secrets).toBeUndefined();
+    expect(compose.services.postgres?.secrets).toBeUndefined();
+    const workerEnv = compose.services.worker?.environment ?? {};
+    expect(workerEnv.CHARTHEART_VAULT_KEY_FILE).toBeUndefined();
+    expect(workerEnv.CHARTHEART_VAULT_KEYRING_FILE).toBeUndefined();
+    expect(appEnv.CHARTHEART_VAULT_KEYRING_FILE).toBeUndefined();
+    expect(compose.secrets?.chartheart_vault_keyring?.file).toBe(
+      "${CHARTHEART_VAULT_KEYRING_FILE:-./secrets/vault_keyring.json}",
+    );
+    for (const service of Object.values(compose.services)) {
+      for (const keyName of Object.keys(service.environment ?? {})) {
+        expect(keyName).not.toMatch(/VAULT_KEY$|VAULT_KEEP|MASTER_KEY|PRIVATE_KEY/);
+      }
+    }
+  });
+
   it("uses environment interpolation for database and auth settings with placeholders only", () => {
     const postgresEnv = compose.services.postgres?.environment ?? {};
     expect(postgresEnv.POSTGRES_PASSWORD).toMatch(/^\$\{POSTGRES_PASSWORD:-[^}]+\}$/);
@@ -199,6 +221,10 @@ describe("container build and CI smoke guards", () => {
       .filter((run): run is string => typeof run === "string");
     expect(runs.some((run) => run.includes("docker compose -f compose.yaml config"))).toBe(true);
     expect(runs.some((run) => run.includes("docker compose -f compose.yaml build"))).toBe(true);
+    const keyringRuns = runs.filter(
+      (run) => run.includes("vault_keyring.json") && run.includes("openssl rand -base64 32"),
+    );
+    expect(keyringRuns.length).toBeGreaterThan(0);
     expect(runs.some((run) => run.includes("node scripts/compose-smoke.mjs"))).toBe(true);
     expect(runs.some((run) => run.includes("down --volumes"))).toBe(true);
 
@@ -208,6 +234,14 @@ describe("container build and CI smoke guards", () => {
     expect(smokeScript).toContain("worker-health");
     expect(smokeScript).toContain("schema_migrations");
     expect(smokeScript).toContain("secret-like value leaked");
+    expect(smokeScript).toContain("rotate-secrets");
+    expect(smokeScript).toContain("vault_keyring.json");
+    expect(smokeScript).toContain("providerFixtureBaseUrl");
+    expect(smokeScript).toContain("audit_events");
+    expect(smokeScript).toContain("vault.locked_denied");
+    expect(smokeScript).toContain("Secret Vault is locked");
+    expect(smokeScript).toContain("CHARTHEART_VAULT_KEY_FILE");
+    expect(smokeScript).toContain("provider.connection.tested");
     expect(ciText).not.toContain("pull_request_target");
     expect(ciText).not.toContain("self-hosted");
   });
@@ -229,6 +263,13 @@ describe("container build and CI smoke guards", () => {
     expect(e2eRuns.some((run) => run.includes("playwright install --with-deps chromium"))).toBe(
       true,
     );
+    expect(
+      e2eRuns.some(
+        (run) =>
+          run.includes("vault_keyring.json") &&
+          run.includes("openssl rand -base64 32"),
+      ),
+    ).toBe(true);
     expect(e2eRuns.some((run) => run.includes("docker compose -f compose.yaml -p chartheart-e2e up"))).toBe(
       true,
     );
@@ -236,7 +277,10 @@ describe("container build and CI smoke guards", () => {
     expect(e2eRuns.some((run) => run.includes("down --volumes --remove-orphans"))).toBe(true);
     expect(e2e?.env?.CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS).toBe("8");
     expect(String(e2e?.env?.CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS)).toBe("30");
+    expect(e2e?.env?.E2E_VAULT_KEYRING_PATH).toBe("secrets/vault_keyring.json");
+    expect(e2e?.env?.E2E_COMPOSE_PROJECT).toBe("chartheart-e2e");
     expect(existsSync(join(repoRoot, "e2e", "auth.spec.ts"))).toBe(true);
+    expect(existsSync(join(repoRoot, "e2e", "settings.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "playwright.config.ts"))).toBe(true);
   });
 });

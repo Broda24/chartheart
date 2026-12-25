@@ -4,11 +4,16 @@
  *
  * Requires a Docker host (GitHub Actions ubuntu-latest or a developer machine
  * with Docker). It builds the core image, starts app + worker + postgres,
- * verifies health/SPA/DB/queue/logging/resource caps and clean shutdown, then
- * verifies the Postgres volume survives a restart.
+ * verifies health/SPA/DB/queue/logging/resource caps, vault secret isolation,
+ * provider settings/rotation/locked vault/append-only audit and clean shutdown,
+ * then verifies the Postgres volume survives a restart.
  */
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -24,6 +29,31 @@ const smokeNewAdminPassword = ["chartheart", "smoke", "new", "password", "456"].
 const smokeAdminEmail = "smoke-operator@chartheart.invalid";
 const hostPort = process.env.CHARTHEART_SMOKE_PORT ?? "3000";
 
+const keyringDir = mkdtempSync(join(tmpdir(), "chartheart-smoke-vault-"));
+const keyringPath = join(keyringDir, "vault_keyring.json");
+const vaultKeyVersionOne = randomBytes(32);
+const vaultKeyVersionTwo = randomBytes(32);
+process.on("exit", () => {
+  try {
+    rmSync(keyringDir, { recursive: true, force: true });
+  } catch {
+    // Best-effort temp cleanup.
+  }
+});
+
+function writeKeyring(activeVersion, keysByVersion) {
+  const keys = {};
+  for (const [version, bytes] of Object.entries(keysByVersion)) {
+    keys[version] = bytes.toString("base64");
+  }
+  writeFileSync(keyringPath, JSON.stringify({ activeVersion, keys }), {
+    encoding: "utf8",
+    mode: 0o644,
+  });
+}
+
+writeKeyring(1, { 1: vaultKeyVersionOne });
+
 const composeEnv = {
   ...process.env,
   COMPOSE_PROJECT_NAME: projectName,
@@ -31,6 +61,7 @@ const composeEnv = {
   POSTGRES_USER: smokeUser,
   POSTGRES_DB: smokeDb,
   POSTGRES_PASSWORD: smokePassword,
+  CHARTHEART_VAULT_KEYRING_FILE: keyringPath,
   WORKER_ID: "smoke-worker",
   LOG_LEVEL: "info",
   CHARTHEART_SETUP_TOKEN: smokeSetupToken,
@@ -64,6 +95,61 @@ function runOut(command, args, options = {}) {
   return invoke(command, args, options).stdout.trim();
 }
 
+function expectFailure(command, args, options = {}) {
+  const result = spawnSync(command, args, {
+    cwd: repoRoot,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: options.timeout ?? 60_000,
+    env: options.env ?? process.env,
+  });
+  if (result.error) {
+    throw new Error(`cannot execute ${command}: ${result.error.message}`);
+  }
+  if (result.status === 0) {
+    throw new Error(`${command} ${args[0] ?? ""} unexpectedly succeeded`);
+  }
+  return result;
+}
+
+async function startProviderFixture() {
+  const receivedTokens = [];
+  const server = createServer((request, response) => {
+    if (request.method !== "GET" || request.url?.split("?")[0] !== "/v1/models") {
+      response.writeHead(404, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: "not found" }));
+      return;
+    }
+    const header = request.headers.authorization;
+    const token =
+      typeof header === "string" && header.startsWith("Bearer ")
+        ? header.slice("Bearer ".length)
+        : "";
+    receivedTokens.push(token);
+    if (token.length === 0 || token.startsWith("invalid-")) {
+      response.writeHead(401, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { message: "invalid api key" } }));
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(
+      JSON.stringify({
+        object: "list",
+        data: [{ id: "chartheart-smoke-model", object: "model" }],
+      }),
+    );
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "0.0.0.0", resolve);
+  });
+  const address = server.address();
+  if (typeof address !== "object" || address === null) {
+    throw new Error("provider fixture did not bind a TCP port");
+  }
+  return { server, port: address.port, receivedTokens };
+}
+
 function compose(args, options = {}) {
   return invoke(
     "docker",
@@ -74,6 +160,22 @@ function compose(args, options = {}) {
 
 function composeOut(args, options = {}) {
   return compose(args, options).stdout.trim();
+}
+
+async function resolveProviderFixtureBaseUrl(providerFixture) {
+  const gateway = runOut("docker", [
+    "network",
+    "inspect",
+    `${projectName}_core`,
+    "--format",
+    "{{range .IPAM.Config}}{{.Gateway}}{{end}}",
+  ])
+    .split(/\s+/)
+    .find((entry) => entry.length > 0);
+  if (gateway === undefined) {
+    fail("could not resolve the Compose network gateway for the provider fixture");
+  }
+  return `http://${gateway}:${providerFixture.port}/v1`;
 }
 
 function step(label) {
@@ -163,7 +265,7 @@ async function waitForHealth(baseUrl) {
   fail("app /health did not become healthy");
 }
 
-async function main() {
+async function main(providerFixture) {
   step("building core image");
   compose(["build"], { timeout: 600_000 });
 
@@ -173,6 +275,54 @@ async function main() {
   const postgresId = containerId("postgres");
   const appId = containerId("app");
   const workerId = containerId("worker");
+
+  step("checking app-only Secret Vault keyring mount");
+  const appEnv = parseJson(inspect(appId, "{{json .Config.Env}}"), "app environment");
+  if (!Array.isArray(appEnv) || !appEnv.includes("CHARTHEART_VAULT_KEY_FILE=/run/secrets/chartheart_vault_keyring")) {
+    fail("app container is missing CHARTHEART_VAULT_KEY_FILE for the mounted vault keyring");
+  }
+  for (const keyBytes of [vaultKeyVersionOne, vaultKeyVersionTwo]) {
+    const encoded = keyBytes.toString("base64");
+    if (appEnv.some((entry) => typeof entry === "string" && entry.includes(encoded))) {
+      fail("vault key material must not be provided through app environment variables");
+    }
+  }
+  const appMounts = parseJson(inspect(appId, "{{json .Mounts}}"), "app mounts");
+  if (
+    !Array.isArray(appMounts) ||
+    !appMounts.some(
+      (mount) =>
+        typeof mount === "object" &&
+        mount !== null &&
+        mount.Destination === "/run/secrets/chartheart_vault_keyring",
+    )
+  ) {
+    fail("app container is missing the chartheart_vault_keyring secret mount");
+  }
+  const workerEnv = parseJson(inspect(workerId, "{{json .Config.Env}}"), "worker environment");
+  if (
+    Array.isArray(workerEnv) &&
+    workerEnv.some(
+      (entry) =>
+        typeof entry === "string" &&
+        (entry.startsWith("CHARTHEART_VAULT_KEY_FILE=") ||
+          entry.startsWith("CHARTHEART_VAULT_KEYRING_FILE=")),
+    )
+  ) {
+    fail("worker must not receive the vault key file environment");
+  }
+  const workerMounts = parseJson(inspect(workerId, "{{json .Mounts}}"), "worker mounts");
+  if (
+    Array.isArray(workerMounts) &&
+    workerMounts.some(
+      (mount) =>
+        typeof mount === "object" &&
+        mount !== null &&
+        mount.Destination === "/run/secrets/chartheart_vault_keyring",
+    )
+  ) {
+    fail("worker must not receive the vault keyring secret");
+  }
 
   step("checking memory caps");
   const expectedMemory = {
@@ -215,6 +365,7 @@ async function main() {
 
   const publishedHostPort = String(appBindings[0].HostPort);
   const baseUrl = `http://127.0.0.1:${publishedHostPort}`;
+  const providerFixtureBaseUrl = await resolveProviderFixtureBaseUrl(providerFixture);
 
   step("checking SPA shell, static asset, SPA fallback and /health");
   const health = await waitForHealth(baseUrl);
@@ -323,8 +474,12 @@ async function main() {
   if (!newLoginCookie.startsWith("chartheart_session=")) {
     fail("login after reset did not set a new session cookie");
   }
+  const newLoginBody = parseJson(newLoginResponse.body, "login after reset");
   if (typeof loginBody.csrfToken !== "string" || loginBody.csrfToken.length < 20) {
     fail("login response did not include a CSRF token");
+  }
+  if (typeof newLoginBody.csrfToken !== "string" || newLoginBody.csrfToken.length < 20) {
+    fail("login response after reset did not include a CSRF token");
   }
 
   step("checking expand/contract migrations are idempotent");
@@ -356,8 +511,423 @@ async function main() {
       "SELECT count(*) FROM schema_migrations",
     ]),
   );
-  if (!Number.isFinite(migrationCount) || migrationCount < 4) {
+  if (!Number.isFinite(migrationCount) || migrationCount < 6) {
     fail("expected expand and contract migrations to be recorded");
+  }
+
+  step("checking Secret Vault provider settings, rotation, locked vault and Audit Log");
+  const activeCookie = newLoginCookie;
+  const activeCsrf = String(newLoginBody.csrfToken);
+  const settingsHeaders = {
+    ...mutationHeaders,
+    cookie: activeCookie,
+    "x-csrf-token": activeCsrf,
+  };
+  const providerKeyOne = ["smoke", "provider", "key", randomUUID()].join("-");
+  const providerKeyTwo = ["smoke", "provider", "key", randomUUID()].join("-");
+  const invalidProviderKey = ["invalid", randomUUID()].join("-");
+  const vaultKeyBase64Values = [
+    vaultKeyVersionOne.toString("base64"),
+    vaultKeyVersionTwo.toString("base64"),
+  ];
+  const protectedSecrets = [
+    providerKeyOne,
+    providerKeyTwo,
+    invalidProviderKey,
+    ...vaultKeyBase64Values,
+  ];
+  const assertNoSecret = (text, label) => {
+    for (const secret of protectedSecrets) {
+      if (secret.length > 0 && text.includes(secret)) {
+        fail(`${label} leaked secret material`);
+      }
+    }
+  };
+  const psql = (sql) =>
+    composeOut([
+      "exec",
+      "-T",
+      "postgres",
+      "psql",
+      "-X",
+      "-v",
+      "ON_ERROR_STOP=1",
+      "-U",
+      smokeUser,
+      "-d",
+      smokeDb,
+      "-tAc",
+      sql,
+    ]);
+  const getSettings = async () => {
+    const response = await fetchText(`${baseUrl}/api/settings/providers`, {
+      headers: { cookie: activeCookie },
+    });
+    if (response.status !== 200) {
+      fail(`provider settings GET failed with status ${response.status}`);
+    }
+    assertNoSecret(response.body, "provider settings response");
+    return parseJson(response.body, "provider settings");
+  };
+  const readVaultRows = () => {
+    const rows = parseJson(
+      psql(
+        "SELECT coalesce(json_agg(json_build_object('provider', provider, 'secretType', secret_type, 'keyVersion', key_version, 'nonce', encode(nonce, 'base64'), 'ciphertext', encode(ciphertext, 'base64'), 'authTag', encode(auth_tag, 'base64'))), '[]'::json) FROM vault_secrets",
+      ),
+      "vault secrets",
+    );
+    if (!Array.isArray(rows)) {
+      fail("vault secrets query did not return an array");
+    }
+    for (const row of rows) {
+      const nonce = Buffer.from(String(row.nonce), "base64");
+      const ciphertext = Buffer.from(String(row.ciphertext), "base64");
+      const authTag = Buffer.from(String(row.authTag), "base64");
+      if (nonce.length !== 12 || authTag.length !== 16 || ciphertext.length === 0) {
+        fail("stored vault row has invalid crypto column lengths");
+      }
+      const cipherText = ciphertext.toString("utf8");
+      const cipherBase64 = ciphertext.toString("base64");
+      for (const secret of [providerKeyOne, providerKeyTwo, invalidProviderKey]) {
+        if (cipherText.includes(secret) || cipherBase64 === Buffer.from(secret).toString("base64")) {
+          fail("vault ciphertext contains plaintext secret material");
+        }
+      }
+    }
+    return rows;
+  };
+  const saveProviderKey = async (key, expectedOutcome) => {
+    const response = await fetchText(
+      `${baseUrl}/api/settings/providers/openai_compatible/credentials`,
+      {
+        method: "PUT",
+        headers: settingsHeaders,
+        body: JSON.stringify({
+          credentials: { api_key: key },
+          config: { base_url: providerFixtureBaseUrl },
+        }),
+      },
+    );
+    if (response.status !== 200) {
+      fail(`provider credentials save failed with status ${response.status}`);
+    }
+    assertNoSecret(response.body, "provider credentials save response");
+    const body = parseJson(response.body, "provider credentials save");
+    if (body.result?.outcome !== expectedOutcome) {
+      fail(`provider credentials save returned unexpected outcome ${String(body.result?.outcome)}`);
+    }
+    if (body.provider?.config?.baseUrl !== providerFixtureBaseUrl) {
+      fail("provider credentials save did not persist the normalized Base URL");
+    }
+    return body;
+  };
+  const testProviderConnection = async (expectedOutcome) => {
+    const response = await fetchText(
+      `${baseUrl}/api/settings/providers/openai_compatible/test`,
+      {
+        method: "POST",
+        headers: settingsHeaders,
+        body: "{}",
+      },
+    );
+    if (response.status !== 200) {
+      fail(`provider connection test failed with status ${response.status}`);
+    }
+    assertNoSecret(response.body, "provider connection test response");
+    const body = parseJson(response.body, "provider connection test");
+    if (body.result?.outcome !== expectedOutcome) {
+      fail(`provider connection test returned ${String(body.result?.outcome)} instead of ${expectedOutcome}`);
+    }
+    return body;
+  };
+
+  const initialSettings = await getSettings();
+  if (
+    initialSettings.vault?.state !== "ready" ||
+    initialSettings.vault?.activeKeyVersion !== 1 ||
+    !Array.isArray(initialSettings.providers)
+  ) {
+    fail("Secret Vault did not start ready with active key version 1");
+  }
+  const coinbase = initialSettings.providers.find((provider) => provider.id === "coinbase");
+  if (
+    coinbase?.authMode !== "public" ||
+    coinbase?.state !== "available" ||
+    coinbase?.credentialFields?.length !== 0
+  ) {
+    fail("Coinbase was not exposed as a keyless public provider");
+  }
+
+  await saveProviderKey(providerKeyOne, "created");
+  const firstVaultRows = readVaultRows();
+  if (
+    firstVaultRows.length !== 1 ||
+    firstVaultRows[0]?.provider !== "openai_compatible" ||
+    firstVaultRows[0]?.keyVersion !== 1
+  ) {
+    fail("provider key was not encrypted with vault key version 1");
+  }
+  const firstTest = await testProviderConnection("success");
+  if (
+    providerFixture.receivedTokens.at(-1) !== providerKeyOne ||
+    firstTest.provider?.lastTest?.outcome !== "success"
+  ) {
+    fail("fixture test connection did not receive the decrypted provider key");
+  }
+
+  await saveProviderKey(providerKeyTwo, "replaced");
+  const replacedVaultRows = readVaultRows();
+  if (
+    replacedVaultRows.length !== 1 ||
+    replacedVaultRows[0]?.keyVersion !== 1 ||
+    replacedVaultRows[0]?.ciphertext === firstVaultRows[0]?.ciphertext ||
+    replacedVaultRows[0]?.nonce === firstVaultRows[0]?.nonce
+  ) {
+    fail("replacing credentials did not write a fresh nonce and ciphertext");
+  }
+  await testProviderConnection("success");
+  if (providerFixture.receivedTokens.at(-1) !== providerKeyTwo) {
+    fail("connection test after replacement did not use the new decrypted key");
+  }
+
+  await saveProviderKey(invalidProviderKey, "replaced");
+  const invalidTest = await testProviderConnection("failed");
+  if (
+    invalidTest.result?.reason !== "invalid_credentials" ||
+    !invalidTest.provider?.gaps?.some((gap) => String(gap).includes("Last connection test failed")) ||
+    providerFixture.receivedTokens.at(-1) !== invalidProviderKey
+  ) {
+    fail("invalid provider key did not produce an explicit failed-test gap");
+  }
+  await saveProviderKey(providerKeyTwo, "replaced");
+
+  writeKeyring(2, { 1: vaultKeyVersionOne, 2: vaultKeyVersionTwo });
+  const rotatedSettingsBefore = await getSettings();
+  if (
+    rotatedSettingsBefore.vault?.activeKeyVersion !== 2 ||
+    rotatedSettingsBefore.providers.find((provider) => provider.id === "openai_compatible")?.stored?.keyVersions?.[0] !== 1
+  ) {
+    fail("vault active key version did not update before rotation");
+  }
+  await testProviderConnection("success");
+  if (providerFixture.receivedTokens.at(-1) !== providerKeyTwo) {
+    fail("old key version could not decrypt stored credentials before rotation");
+  }
+  const preRotationVaultRows = readVaultRows();
+  const rotationResult = parseJson(
+    composeOut([
+      "exec",
+      "-T",
+      "app",
+      "node",
+      "packages/db/dist/cli.js",
+      "rotate-secrets",
+    ]),
+    "rotate-secrets",
+  );
+  if (
+    rotationResult.rotated !== 1 ||
+    rotationResult.activeKeyVersion !== 2 ||
+    JSON.stringify(rotationResult.previousKeyVersions) !== JSON.stringify([1])
+  ) {
+    fail("rotate-secrets did not report the expected rotation summary");
+  }
+  assertNoSecret(JSON.stringify(rotationResult), "rotate-secrets output");
+  const postRotationVaultRows = readVaultRows();
+  if (
+    postRotationVaultRows.length !== 1 ||
+    postRotationVaultRows[0]?.keyVersion !== 2 ||
+    postRotationVaultRows[0]?.ciphertext === preRotationVaultRows[0]?.ciphertext ||
+    postRotationVaultRows[0]?.nonce === preRotationVaultRows[0]?.nonce
+  ) {
+    fail("rotate-secrets did not re-encrypt the vault row with active key version 2");
+  }
+  writeKeyring(2, { 2: vaultKeyVersionTwo });
+  await testProviderConnection("success");
+  if (providerFixture.receivedTokens.at(-1) !== providerKeyTwo) {
+    fail("rotated credentials did not decrypt with the new key version");
+  }
+
+  const postRotationRows = readVaultRows();
+  writeFileSync(keyringPath, "{invalid-vault-keyring", "utf8");
+  const lockedSettings = await getSettings();
+  if (
+    lockedSettings.vault?.state !== "locked" ||
+    lockedSettings.vault?.reason !== "keyring_invalid" ||
+    typeof lockedSettings.vault?.message !== "string" ||
+    !lockedSettings.vault.message.includes("Secret Vault is locked") ||
+    lockedSettings.providers.some((provider) => provider.state !== "locked")
+  ) {
+    fail("invalid keyring file did not lock the vault with a clear message");
+  }
+  const fixtureCallsBeforeLocked = providerFixture.receivedTokens.length;
+  const lockedSave = await fetchText(
+    `${baseUrl}/api/settings/providers/openai_compatible/credentials`,
+    {
+      method: "PUT",
+      headers: settingsHeaders,
+      body: JSON.stringify({
+        credentials: { api_key: providerKeyOne },
+        config: { base_url: providerFixtureBaseUrl },
+      }),
+    },
+  );
+  const lockedTest = await fetchText(
+    `${baseUrl}/api/settings/providers/openai_compatible/test`,
+    {
+      method: "POST",
+      headers: settingsHeaders,
+      body: "{}",
+    },
+  );
+  const lockedDelete = await fetchText(
+    `${baseUrl}/api/settings/providers/openai_compatible/credentials`,
+    {
+      method: "DELETE",
+      headers: settingsHeaders,
+    },
+  );
+  for (const [label, response] of [
+    ["locked save", lockedSave],
+    ["locked test", lockedTest],
+    ["locked delete", lockedDelete],
+  ]) {
+    if (response.status !== 423) {
+      fail(`${label} returned ${response.status} instead of 423`);
+    }
+    const body = parseJson(response.body, label);
+    if (body.error?.code !== "vault_locked") {
+      fail(`${label} did not return vault_locked`);
+    }
+    assertNoSecret(response.body, label);
+  }
+  if (providerFixture.receivedTokens.length !== fixtureCallsBeforeLocked) {
+    fail("locked vault allowed a provider connection call");
+  }
+  if (JSON.stringify(readVaultRows()) !== JSON.stringify(postRotationRows)) {
+    fail("locked vault operations modified stored ciphertext");
+  }
+  const lockedHealth = await fetchText(`${baseUrl}/health`);
+  if (lockedHealth.status !== 200) {
+    fail("app health failed while the vault was locked");
+  }
+  const lockedMe = await fetchText(`${baseUrl}/api/auth/me`, {
+    headers: { cookie: activeCookie },
+  });
+  if (lockedMe.status !== 200) {
+    fail("authenticated routes failed while the vault was locked");
+  }
+  writeKeyring(2, { 2: vaultKeyVersionTwo });
+  const unlockedSettings = await getSettings();
+  if (unlockedSettings.vault?.state !== "ready") {
+    fail("vault did not recover after restoring the keyring file");
+  }
+  await testProviderConnection("success");
+
+  const deleteResponse = await fetchText(
+    `${baseUrl}/api/settings/providers/openai_compatible/credentials`,
+    {
+      method: "DELETE",
+      headers: settingsHeaders,
+    },
+  );
+  if (deleteResponse.status !== 200) {
+    fail(`provider credentials delete failed with status ${deleteResponse.status}`);
+  }
+  const deletedBody = parseJson(deleteResponse.body, "provider credentials delete");
+  if (
+    deletedBody.result?.outcome !== "deleted" ||
+    JSON.stringify(deletedBody.result?.fields) !== JSON.stringify(["api_key"]) ||
+    deletedBody.provider?.state !== "missing_credentials"
+  ) {
+    fail("provider credentials delete did not return the expected status");
+  }
+  assertNoSecret(deleteResponse.body, "provider credentials delete response");
+  if (readVaultRows().length !== 0) {
+    fail("provider credentials delete left vault rows behind");
+  }
+  const fixtureCallsBeforeMissingTest = providerFixture.receivedTokens.length;
+  const missingTest = await testProviderConnection("failed");
+  if (
+    missingTest.result?.reason !== "missing_credentials" ||
+    providerFixture.receivedTokens.length !== fixtureCallsBeforeMissingTest
+  ) {
+    fail("connection test without credentials did not fail closed before an outgoing call");
+  }
+
+  const auditRows = parseJson(
+    psql(
+      "SELECT coalesce(json_agg(json_build_object('actor', actor, 'action', action, 'provider', provider, 'outcome', outcome, 'metadata', metadata) ORDER BY occurred_at, id), '[]'::json) FROM audit_events",
+    ),
+    "audit events",
+  );
+  if (!Array.isArray(auditRows)) {
+    fail("audit events query did not return an array");
+  }
+  const auditActions = new Set(auditRows.map((row) => `${row.action}:${row.outcome}`));
+  for (const expected of [
+    "provider.credentials.saved:created",
+    "provider.credentials.saved:replaced",
+    "provider.connection.tested:success",
+    "provider.connection.tested:failed",
+    "provider.credentials.deleted:deleted",
+    "vault.rotated:success",
+    "vault.locked_denied:denied",
+  ]) {
+    if (!auditActions.has(expected)) {
+      fail(`audit log is missing ${expected}`);
+    }
+  }
+  if (
+    !auditRows.some(
+      (row) =>
+        row.action === "vault.rotated" &&
+        row.outcome === "success" &&
+        row.metadata?.keyVersion === 2 &&
+        row.metadata?.rowsReencrypted === 1,
+    )
+  ) {
+    fail("vault rotation audit metadata is missing");
+  }
+  if (auditRows.filter((row) => row.action === "vault.locked_denied").length < 3) {
+    fail("locked-vault denials were not audited");
+  }
+  assertNoSecret(JSON.stringify(auditRows), "audit rows");
+
+  for (const sql of [
+    "UPDATE audit_events SET outcome = 'tampered'",
+    "DELETE FROM audit_events",
+  ]) {
+    expectFailure(
+      "docker",
+      [
+        "compose",
+        "-f",
+        composeFile,
+        "-p",
+        projectName,
+        "exec",
+        "-T",
+        "postgres",
+        "psql",
+        "-X",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-U",
+        smokeUser,
+        "-d",
+        smokeDb,
+        "-c",
+        sql,
+      ],
+      { env: composeEnv },
+    );
+  }
+  const auditCountAfterMutationAttempts = Number(
+    psql("SELECT count(*) FROM audit_events"),
+  );
+  if (!Number.isFinite(auditCountAfterMutationAttempts) || auditCountAfterMutationAttempts < auditRows.length) {
+    fail("audit log rows were modified after update/delete attempts");
   }
 
   step("checking worker heartbeat health");
@@ -440,6 +1010,11 @@ async function main() {
     rawLoginToken,
     rawNewLoginToken,
     typeof loginBody.csrfToken === "string" ? loginBody.csrfToken : "",
+    typeof newLoginBody.csrfToken === "string" ? newLoginBody.csrfToken : "",
+    providerKeyOne,
+    providerKeyTwo,
+    invalidProviderKey,
+    ...vaultKeyBase64Values,
     authToken,
     cookieValue,
   ]) {
@@ -490,6 +1065,29 @@ async function main() {
   if (persistedSession.status !== 200) {
     fail("Admin session did not persist across shutdown/restart");
   }
+  const persistedSettingsResponse = await fetchText(
+    `${baseUrl}/api/settings/providers`,
+    { headers: { cookie: newLoginCookie } },
+  );
+  if (persistedSettingsResponse.status !== 200) {
+    fail("provider settings did not persist across shutdown/restart");
+  }
+  const persistedSettings = parseJson(
+    persistedSettingsResponse.body,
+    "persisted provider settings",
+  );
+  if (
+    persistedSettings.vault?.state !== "ready" ||
+    persistedSettings.vault?.activeKeyVersion !== 2 ||
+    persistedSettings.providers?.find((provider) => provider.id === "openai_compatible")
+      ?.state !== "missing_credentials"
+  ) {
+    fail("provider settings state did not persist across shutdown/restart");
+  }
+  const persistedAuditCount = Number(psql("SELECT count(*) FROM audit_events"));
+  if (persistedAuditCount < auditCountAfterMutationAttempts) {
+    fail("audit log rows did not persist across shutdown/restart");
+  }
   const setupClosedAfterRestart = await fetchText(`${baseUrl}/api/auth/setup`, {
     method: "POST",
     headers: mutationHeaders,
@@ -505,8 +1103,16 @@ async function main() {
   compose(["down", "--timeout", "15"]);
 
   process.stdout.write(
-    "compose-smoke: PASS (health, SPA, DB, migrations, queue/worker, caps, logs, shutdown, volume)\n",
+    "compose-smoke: PASS (health, SPA, DB, migrations, vault/providers/audit, queue/worker, caps, logs, shutdown, volume)\n",
   );
 }
 
-await main();
+const providerFixture = await startProviderFixture();
+try {
+  await main(providerFixture);
+} finally {
+  providerFixture.server.closeAllConnections();
+  await new Promise((resolve) => {
+    providerFixture.server.close(() => resolve());
+  });
+}

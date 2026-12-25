@@ -4,16 +4,19 @@ import { fileURLToPath } from "node:url";
 import fastifyStatic from "@fastify/static";
 import Fastify from "fastify";
 import type { FastifyBaseLogger, FastifyError, FastifyInstance } from "fastify";
-import type { AuthStore } from "@chartheart/db";
+import type { AuthStore, SecretVaultStore } from "@chartheart/db";
 import {
   APP_NAME,
   createLogger,
   healthResponseSchema,
+  type AuditStore,
   type AuthRuntimeConfig,
   type HealthResponse,
   type Logger,
 } from "@chartheart/shared";
 import { registerAuth } from "./auth.js";
+import type { ProviderTransport } from "./providers.js";
+import { ProviderSettingsService, registerSettingsRoutes } from "./settings.js";
 
 export const SERVER_SERVICE_ID = "app" as const;
 
@@ -26,6 +29,11 @@ export interface BuildServerOptions {
   readonly clock?: () => Date;
   readonly authStore: AuthStore;
   readonly authConfig: AuthRuntimeConfig;
+  readonly vaultStore: SecretVaultStore;
+  readonly auditStore: AuditStore;
+  readonly vaultKeyFile?: string;
+  readonly readKeyFile?: (path: string) => string;
+  readonly providerTransport?: ProviderTransport;
 }
 
 function errorCodeOf(error: unknown): string {
@@ -77,6 +85,18 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
     config: options.authConfig,
     clock,
   });
+
+  const settingsService = new ProviderSettingsService({
+    vaultStore: options.vaultStore,
+    auditStore: options.auditStore,
+    clock,
+    ...(options.vaultKeyFile === undefined ? {} : { vaultKeyFile: options.vaultKeyFile }),
+    ...(options.readKeyFile === undefined ? {} : { readKeyFile: options.readKeyFile }),
+    ...(options.providerTransport === undefined
+      ? {}
+      : { transport: options.providerTransport }),
+  });
+  registerSettingsRoutes(app, settingsService);
 
   if (webDistDir !== undefined) {
     app.register(fastifyStatic, {

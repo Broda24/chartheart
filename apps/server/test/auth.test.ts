@@ -16,6 +16,10 @@ import {
   testAuthConfig,
   type MemoryAuthStore,
 } from "./support/auth-fixtures.js";
+import {
+  createMemoryAuditStore,
+  createMemorySecretVaultStore,
+} from "./support/settings-fixtures.js";
 
 const ADMIN_EMAIL = "operator@example.test";
 const ADMIN_PASSWORD = "correct-horse-battery";
@@ -66,6 +70,8 @@ function makeApp(
   const app = buildServer({
     authStore: store,
     authConfig: options.config ?? testAuthConfig(),
+    vaultStore: createMemorySecretVaultStore(),
+    auditStore: createMemoryAuditStore(),
     databaseCheck: () => Promise.resolve(true),
     clock: () => clock.now(),
     logger: options.logger ?? createLogger({ level: "silent" }),

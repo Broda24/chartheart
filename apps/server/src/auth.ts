@@ -42,12 +42,16 @@ interface AuthContext {
 
 const requestContexts = new WeakMap<object, AuthContext>();
 
-function getRequestContext(request: FastifyRequest): AuthContext {
+export function getRequestContext(request: FastifyRequest): AuthContext {
   const context = requestContexts.get(request);
   if (context === undefined) {
     throw new Error("Authenticated request is missing its session context");
   }
   return context;
+}
+
+export function getRequestAdminEmail(request: FastifyRequest): string {
+  return getRequestContext(request).adminEmail;
 }
 
 function sendError(

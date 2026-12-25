@@ -97,6 +97,20 @@ describe("environment config parsing", () => {
     ).toThrow(/could not be read/);
   });
 
+  it("loads only the path of the vault keyring secret file, never key material from env", () => {
+    const parsed = parseServerConfig({
+      DATABASE_URL: validDatabaseUrl,
+      CHARTHEART_VAULT_KEY_FILE: " /run/secrets/chartheart_vault_keyring ",
+      CHARTHEART_VAULT_KEY: "synthetic-plaintext-key-must-be-ignored",
+    });
+    expect(parsed.vaultKeyFile).toBe("/run/secrets/chartheart_vault_keyring");
+    expect(JSON.stringify(parsed)).not.toContain("synthetic-plaintext-key-must-be-ignored");
+
+    const missing = parseServerConfig({ DATABASE_URL: validDatabaseUrl });
+    expect(missing.vaultKeyFile).toBeUndefined();
+    expect(missing).not.toHaveProperty("vaultKeyFile");
+  });
+
   it("parses origin, proxy, session and login backoff settings with bounds", () => {
     const parsed = parseServerConfig({
       DATABASE_URL: validDatabaseUrl,
