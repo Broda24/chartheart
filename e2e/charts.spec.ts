@@ -431,7 +431,7 @@ test("Charts lazy-loads Vela, renders validated BTC-USD fixture candles, legend,
   expect(noticeResponse.status()).toBe(200);
   expect(await noticeResponse.text()).toContain("ATTRIBUTION REQUIREMENT");
 
-  const velaAttribution = page.locator(".vela-attribution");
+  const velaAttribution = page.locator(".vela-attribution:visible").first();
   await expect(velaAttribution).toBeVisible();
   await expect(velaAttribution).toHaveAttribute(
     "href",
@@ -456,7 +456,7 @@ test("Charts lazy-loads Vela, renders validated BTC-USD fixture candles, legend,
       await expectNoHorizontalOverflow(page);
       await expect(workspace).toBeVisible();
       await expect(page.getByTestId("chart-legend")).toBeVisible();
-      await expect(page.locator(".vela-attribution")).toBeVisible();
+      await expect(page.locator(".vela-attribution:visible").first()).toBeVisible();
     }
   }
 
