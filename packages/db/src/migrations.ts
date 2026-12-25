@@ -384,6 +384,21 @@ END
 $$;
 `,
   },
+  {
+    id: "0007_expand_macro_cache",
+    phase: "expand",
+    sql: `
+CREATE TABLE IF NOT EXISTS macro_cache (
+  key text PRIMARY KEY,
+  payload jsonb NOT NULL,
+  fetched_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS macro_cache_fetched_at_idx
+  ON macro_cache (fetched_at);
+`,
+  },
 ];
 
 export function planMigrations(appliedIds: ReadonlySet<string>): readonly Migration[] {

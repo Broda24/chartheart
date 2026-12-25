@@ -311,6 +311,92 @@ The quote updates live through the server stream without a page reload.
   code, reason, HTTP status, retryability, duration) and redact cookies/tokens/
   credentials; raw provider payloads are never logged or returned in errors.
 
+### Macro ingestion, Macro-Regime-Score and Market Pulse regime card
+
+`GET /api/macro/regime` (Admin session required; `Cache-Control: no-store`)
+returns a validated deterministic **Macro-Regime-Score** snapshot. The Market
+Pulse home view renders it in a `RegimeCard` alongside the BTC-USD quote,
+without any LLM or AI provider configured.
+
+- **Official ingestion** (`apps/server/src/macro/` + provider normalizers):
+  - US Treasury Daily Treasury Par Yield Curve CSV (2Y/10Y yields, EOD, daily)
+    computes the 2s10s spread in percentage points and also exposes the 10Y
+    yield reading.
+  - Federal Reserve H.10 Data Download Program CSV reads the Nominal Broad
+    U.S. Dollar Index (`DTWEXBGS`) and its 1-day percent change (EOD, daily
+    observations with weekly release).
+  - BLS public API fetches CPI-U (`CUUR0000SA0`) and the unemployment rate
+    (`LNS14000000`), monthly; keyless v1 is used when no optional key is
+    configured, and v2 with the decrypted optional key is used when stored in
+    the Secret Vault. Unavailable BLS periods (e.g. `"-"`) are skipped, never
+    interpolated.
+  - BEA Data API fetches real GDP growth (`NIPA:T10101:1`) using the optional
+    UserID decrypted in-process from the Secret Vault. Without a configured
+    UserID no BEA request is made and the reading is an explicit gap.
+  - Official Federal Reserve RSS (`press_all.xml`) provides attributed
+    release items (title, link, published timestamp, source) rendered as
+    untrusted data with external-link `rel="noreferrer noopener"`.
+  - Alternative.me Fear & Greed supplies the crypto sentiment input (daily).
+    Deribit public API supplies BTC DVOL (hourly) and BTC-PERPETUAL 8h funding
+    as supporting readings (intraday). Payload validation rejects malformed or
+    mismatched responses; failures become safe gaps, never invented values.
+- **Versioned pure score** (`packages/shared/src/macro.ts`, rule set
+  `macro-regime-score` v1.0.0): five documented weights — 2s10s yield curve
+  25%, broad dollar 20%, realized volatility 20%, market breadth 20%, crypto
+  sentiment 15% (total 100%). Per-input scores are 0–100 with documented
+  thresholds accessible in the API (`ruleNote`) and UI:
+  - Yield curve spread (10Y − 2Y, pp): ≤ -1.00 = 0; -1.00/0.00/+1.00 pp =
+    0/40/80, ≥ +2.00 pp = 100 (linear segments).
+  - Broad dollar 1-day change (%): inverse; ≤ -1.00% = 100, -1.00/0.00/+1.00%
+    = 100/50/0, ≥ +1.00% = 0 (linear).
+  - Realized volatility (annualised 20D %): ≤ 12% = 100, linear to 0 at 30%,
+    ≥ 30% = 0. This input remains an explicit gap until a validated US
+    equity/ETF price-history provider is wired; no proxy is invented.
+  - Market breadth (% above 200DMA): score equals breadth clamped to 0–100.
+    This input also remains an explicit gap until validated constituent price
+    history is available.
+  - Crypto sentiment: Fear & Greed 0–100 equals the input score, clamped.
+  - Weighted score = half-up rounded weighted average over **available**
+    inputs only; missing inputs are excluded and remaining weights are
+    renormalised deterministically. The snapshot exposes per-input scores,
+    weights, sources, series IDs, units, frequencies, as-of/release dates,
+    freshness (`live`/`stale`/`delayed`/`cached`/`missing`), coverage
+    (`availableWeight`, `availableInputs`, `complete`), top-level gaps and a
+    content-addressed `snapshotId`/`snapshotHash`. With no available score
+    input the status is `unavailable`, `score` is `null` and the UI shows an
+    empty state instead of a placeholder score. The server snapshot schema
+    recomputes and verifies score, labels and per-input scores from the
+    serialized inputs on parse.
+- **Gaps and caching**: snapshot status is `complete` (5/5 inputs), `partial`
+  (some inputs) or `unavailable`. Missing data, unconfigured BLS/BEA keys,
+  unrealized volatility/breadth sources, provider errors and RSS failures
+  appear as explicit structured gaps; missing BLS/BEA keys never fall back to
+  fabricated values. Normalized source payloads are validated and cached in
+  Postgres (`macro_cache`, expand migration `0007_expand_macro_cache`); on a
+  provider failure a validated cached payload may be reused but is labelled
+  `stale` with a `cached_fallback` gap, and invalid cache payloads are ignored.
+  Optional BLS/BEA keys are decrypted only in the server process for the
+  outgoing call and never appear in snapshots, gaps or logs.
+- **Regime card**: gauge + label (`Risk-off`/`Neutral`/`Risk-on`) + integer
+  score, rule-set version, coverage badge, each input row with value, weight,
+  per-input score bar, source, unit, frequency, as-of/freshness and rule
+  thresholds, explicit gap list, official macro/sentiment readings, official
+  release list and snapshot footer. Stable `data-*` attributes and `data-testid`
+  hooks (`regime-card`, `regime-input-<id>`, `regime-reading-<id>`,
+  `regime-gap`, etc.) exist for E2E assertions. Loading, HTTP/API error and
+  unavailable/empty states name the missing dependency and never render a
+  score or gauge.
+- **Official endpoints and offline fixtures**: production defaults use the real
+  official endpoints listed above (overridable with
+  `CHARTHEART_{TREASURY,FED_H10,BLS,BEA,RSS,FEAR_GREED,DERIBIT}_BASE_URL`,
+  plus `CHARTHEART_MACRO_REFRESH_MS` default 300000 and
+  `CHARTHEART_MACRO_TIMEOUT_MS` default 5000). The test-only
+  `compose.e2e.yaml` override adds `macro-fixture` running
+  `scripts/macro-fixture-server.mjs` and points the app's macro base URLs at
+  it; CI, Compose smoke and `e2e/macro-regime.spec.ts` compare displayed macro
+  values/score/gaps against the validated API fixture, and browser route
+  interception verifies loading/unavailable/error states.
+
 ### Market-data validation, freshness and display foundation
 
 `@chartheart/shared` provides the pure data-quality building blocks used by
@@ -376,7 +462,10 @@ CI runs the Playwright suites (setup, login, protected-route redirects,
 logout/logout-all, expired session rejection and login throttling; the minimal
 Market Pulse quote live updates, stale/error states, invalid payload rejection
 and accessible loading/empty/error states against the deterministic Coinbase
-fixture service; provider settings save/store/test/replace/delete with
+fixture service; the Macro-Regime-Score regime card values, weights, sources,
+gaps, readings and releases compared against the validated macro API fixture
+and its loading/empty/error states against `scripts/macro-fixture-server.mjs`;
+provider settings save/store/test/replace/delete with
 offline fixture, rate-limit retry guidance, optional-key BLS state/gap updates,
 Settings state/capability gaps matching the server API fixture data for the
 full M1 provider registry, locked-vault UI/API denial, secret-absence checks in
@@ -385,7 +474,8 @@ API/DOM/logs and append-only audit rows; and the compact design gate in
 1366×768 and 1920×1080 in dark/light themes for overflow, accessible controls/
 labels and theme switching) in the `e2e` job. The `compose-smoke` job also
 exercises the authenticated quote REST snapshot, validation, stale error and
-recovery path against the same fixture override. The `build` job additionally
+recovery path and the authenticated macro regime snapshot/score/gaps against
+the same test fixture override. The `build` job additionally
 runs `pnpm bundle-budget` (shell + Market Pulse ≤300 kB gzip; measured
 79,044 B gzip for v0.1.0) and `pnpm license-boundary` (core manifests/lockfile
 exclude `pinets`/`@luxalgo/vela-pinets`).

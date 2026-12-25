@@ -16,7 +16,7 @@ export interface FearGreedProbeData {
   readonly timestamp: string;
 }
 
-function parseIndexValue(value: unknown): number | null {
+function parseFearGreedValue(value: unknown): number | null {
   const numeric =
     typeof value === "number"
       ? value
@@ -29,11 +29,8 @@ function parseIndexValue(value: unknown): number | null {
   return numeric;
 }
 
-function parseTimestamp(value: unknown): string | null {
-  if (
-    typeof value !== "string" ||
-    !/^\d{9,13}$/.test(value)
-  ) {
+function parseFearGreedTimestamp(value: unknown): string | null {
+  if (typeof value !== "string" || !/^\d{9,13}$/.test(value)) {
     return null;
   }
   const numeric = Number(value);
@@ -47,6 +44,37 @@ function parseTimestamp(value: unknown): string | null {
     return null;
   }
   return date.toISOString();
+}
+
+export function parseFearGreedPayload(
+  body: unknown,
+): FearGreedProbeData | null {
+  if (
+    !isRecord(body) ||
+    !Array.isArray(body.data) ||
+    body.data.length === 0
+  ) {
+    return null;
+  }
+  const entry: unknown = (body.data as readonly unknown[])[0];
+  if (
+    !isRecord(entry) ||
+    typeof entry.value_classification !== "string" ||
+    entry.value_classification.length === 0
+  ) {
+    return null;
+  }
+  const value = parseFearGreedValue(entry.value);
+  const timestamp = parseFearGreedTimestamp(entry.timestamp);
+  if (value === null || timestamp === null) {
+    return null;
+  }
+  return {
+    source: "fear_greed",
+    value,
+    classification: entry.value_classification,
+    timestamp,
+  };
 }
 
 export const fearGreedAdapter: ProviderAdapter<FearGreedProbeData> = {
@@ -65,34 +93,10 @@ export const fearGreedAdapter: ProviderAdapter<FearGreedProbeData> = {
     if (httpFailure !== null) {
       return { ok: false, result: httpFailure };
     }
-    if (
-      !isRecord(response.body) ||
-      !Array.isArray(response.body.data) ||
-      response.body.data.length === 0
-    ) {
+    const data = parseFearGreedPayload(response.body);
+    if (data === null) {
       return { ok: false, result: invalidResponseResult() };
     }
-    const entry: unknown = (response.body.data as readonly unknown[])[0];
-    if (
-      !isRecord(entry) ||
-      typeof entry.value_classification !== "string" ||
-      entry.value_classification.length === 0
-    ) {
-      return { ok: false, result: invalidResponseResult() };
-    }
-    const value = parseIndexValue(entry.value);
-    const timestamp = parseTimestamp(entry.timestamp);
-    if (value === null || timestamp === null) {
-      return { ok: false, result: invalidResponseResult() };
-    }
-    return {
-      ok: true,
-      data: {
-        source: "fear_greed",
-        value,
-        classification: entry.value_classification,
-        timestamp,
-      },
-    };
+    return { ok: true, data };
   },
 };

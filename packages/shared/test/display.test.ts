@@ -5,6 +5,9 @@ import {
   formatDelayTierLabel,
   formatFreshnessLabel,
   formatInstrumentPrice,
+  formatMacroFrequency,
+  formatMacroUnit,
+  formatMacroValue,
   formatPercentChange,
   formatPrice,
   formatPriceForSpec,
@@ -160,5 +163,35 @@ describe("timestamp and label formatting helpers", () => {
     expect(formatFreshnessLabel("delayed")).toBe("Delayed");
     expect(formatFreshnessLabel("cached")).toBe("Cached");
     expect(formatFreshnessLabel("missing")).toBe("Missing");
+  });
+
+  it("formats validated macro values, units and frequencies consistently", () => {
+    expect(formatMacroValue("0.42", "percentage_points")).toBe("+0.42 pp");
+    expect(formatMacroValue("-1.005", "percentage_points")).toBe("-1.01 pp");
+    expect(formatMacroValue("0", "percentage_points")).toBe("0.00 pp");
+    expect(formatMacroValue("-0.31", "percent_change")).toBe("-0.31%");
+    expect(formatMacroValue("0.31", "percent_change")).toBe("+0.31%");
+    expect(formatMacroValue("14.8", "percent")).toBe("14.80%");
+    expect(formatMacroValue("4.2", "percent")).toBe("4.20%");
+    expect(formatMacroValue("0.00125", "percent_funding")).toBe("0.00125%");
+    expect(formatMacroValue("103.11", "index")).toBe("103.11");
+    expect(formatMacroValue("57", "sentiment_index")).toBe("57 / 100");
+    expect(formatMacroValue("not-a-number", "percent")).toBe("not-a-number");
+    expect(formatMacroUnit("percentage_points")).toBe("Percentage points (pp)");
+    expect(formatMacroUnit("percent_change")).toBe("Percent change (%)");
+    expect(formatMacroUnit("percent")).toBe("Percent (%)");
+    expect(formatMacroUnit("percent_funding")).toBe(
+      "Percent (8h funding rate)",
+    );
+    expect(formatMacroUnit("index")).toBe("Index");
+    expect(formatMacroUnit("sentiment_index")).toBe(
+      "Fear & Greed index (0–100)",
+    );
+    expect(formatMacroFrequency("daily")).toBe("Daily");
+    expect(formatMacroFrequency("weekly")).toBe("Weekly");
+    expect(formatMacroFrequency("monthly")).toBe("Monthly");
+    expect(formatMacroFrequency("quarterly")).toBe("Quarterly");
+    expect(formatMacroFrequency("intraday")).toBe("Intraday");
+    expect(formatMacroFrequency("event")).toBe("Event");
   });
 });

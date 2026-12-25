@@ -143,7 +143,9 @@ jobs:
       E2E_COMPOSE_PROJECT: chartheart-e2e
       E2E_VAULT_KEYRING_PATH: secrets/vault_keyring.json
       CHARTHEART_FIXTURE_PORT: "18080"
+      CHARTHEART_MACRO_FIXTURE_PORT: "18081"
       E2E_COINBASE_FIXTURE_URL: http://127.0.0.1:18080
+      E2E_MACRO_FIXTURE_URL: http://127.0.0.1:18081
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6

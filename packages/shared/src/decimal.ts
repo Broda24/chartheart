@@ -125,6 +125,23 @@ export function addDecimalStrings(left: string, right: string): string {
   return `${sign}${integerPart}${fractionPart.length > 0 ? `.${fractionPart}` : ""}`;
 }
 
+export function subtractDecimalStrings(left: string, right: string): string {
+  assertSignedDecimal(left);
+  assertSignedDecimal(right);
+  const normalizedRight = normalizeDecimalString(right);
+  if (normalizedRight === null) {
+    throw new RangeError(`Not a decimal string: ${right}`);
+  }
+  const zero = compareDecimalStrings(normalizedRight, "0") === 0;
+  const negated =
+    zero
+      ? normalizedRight
+      : normalizedRight.startsWith("-")
+        ? normalizedRight.slice(1)
+        : `-${normalizedRight}`;
+  return addDecimalStrings(left, negated);
+}
+
 function incrementDigits(digits: string): string {
   const result = digits.split("");
   let index = result.length - 1;

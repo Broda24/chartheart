@@ -222,28 +222,49 @@ describe("Compose core stack topology", () => {
     }
   });
 
-  it("keeps the Coinbase fixture isolated to the test/E2E Compose override", () => {
+  it("keeps the Coinbase and macro fixtures isolated to the test/E2E Compose override", () => {
     const e2eCompose = parse(
       readFileSync(join(repoRoot, "compose.e2e.yaml"), "utf8"),
     ) as ComposeDocument;
     expect(Object.keys(e2eCompose.services).sort()).toEqual([
       "app",
       "coinbase-fixture",
+      "macro-fixture",
     ]);
     expect(e2eCompose.services["coinbase-fixture"]?.image).toBe("node:26-alpine");
     expect(e2eCompose.services["coinbase-fixture"]?.ports).toEqual([
       "127.0.0.1:${CHARTHEART_FIXTURE_PORT:-18080}:8080",
     ]);
     expect(e2eCompose.services["coinbase-fixture"]?.networks).toEqual(["core"]);
+    expect(e2eCompose.services["macro-fixture"]?.image).toBe("node:26-alpine");
+    expect(e2eCompose.services["macro-fixture"]?.ports).toEqual([
+      "127.0.0.1:${CHARTHEART_MACRO_FIXTURE_PORT:-18081}:8080",
+    ]);
+    expect(e2eCompose.services["macro-fixture"]?.networks).toEqual(["core"]);
     const appEnv = e2eCompose.services.app?.environment ?? {};
     expect(appEnv.CHARTHEART_COINBASE_BASE_URL).toBe(
       "http://coinbase-fixture:8080",
     );
     expect(appEnv.CHARTHEART_COINBASE_STALE_AFTER_MS).toBe("3000");
+    for (const envName of [
+      "CHARTHEART_TREASURY_BASE_URL",
+      "CHARTHEART_FED_H10_BASE_URL",
+      "CHARTHEART_BLS_BASE_URL",
+      "CHARTHEART_BEA_BASE_URL",
+      "CHARTHEART_RSS_BASE_URL",
+      "CHARTHEART_FEAR_GREED_BASE_URL",
+      "CHARTHEART_DERIBIT_BASE_URL",
+    ]) {
+      expect(appEnv[envName]).toBe("http://macro-fixture:8080");
+    }
     expect(e2eCompose.services.app?.depends_on?.["coinbase-fixture"]).toEqual({
       condition: "service_healthy",
     });
+    expect(e2eCompose.services.app?.depends_on?.["macro-fixture"]).toEqual({
+      condition: "service_healthy",
+    });
     expect(existsSync(join(repoRoot, "scripts", "coinbase-fixture-server.mjs"))).toBe(true);
+    expect(existsSync(join(repoRoot, "scripts", "macro-fixture-server.mjs"))).toBe(true);
   });
 });
 
@@ -303,6 +324,8 @@ describe("container build and CI smoke guards", () => {
     expect(smokeScript).toContain("waitForQuoteSnapshot");
     expect(smokeScript).toContain("quotePayloadMarker");
     expect(smokeScript).toContain("/api/market/quote/BTC-USD");
+    expect(smokeScript).toContain("/api/macro/regime");
+    expect(smokeScript).toContain("macro regime snapshot did not match");
     expect(ciText).not.toContain("pull_request_target");
     expect(ciText).not.toContain("self-hosted");
   });
@@ -343,10 +366,13 @@ describe("container build and CI smoke guards", () => {
     expect(e2e?.env?.E2E_VAULT_KEYRING_PATH).toBe("secrets/vault_keyring.json");
     expect(e2e?.env?.E2E_COMPOSE_PROJECT).toBe("chartheart-e2e");
     expect(e2e?.env?.CHARTHEART_FIXTURE_PORT).toBe("18080");
+    expect(e2e?.env?.CHARTHEART_MACRO_FIXTURE_PORT).toBe("18081");
     expect(e2e?.env?.E2E_COINBASE_FIXTURE_URL).toBe("http://127.0.0.1:18080");
+    expect(e2e?.env?.E2E_MACRO_FIXTURE_URL).toBe("http://127.0.0.1:18081");
     expect(existsSync(join(repoRoot, "e2e", "auth.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "settings.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "market-pulse.spec.ts"))).toBe(true);
+    expect(existsSync(join(repoRoot, "e2e", "macro-regime.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "playwright.config.ts"))).toBe(true);
   });
 });

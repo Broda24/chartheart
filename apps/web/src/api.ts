@@ -2,6 +2,7 @@ import {
   parseMarketQuoteSnapshot,
   type MarketQuoteSnapshot,
 } from "./market";
+import { parseMacroRegimeSnapshot, type MacroRegimeSnapshot } from "./macro";
 
 export interface AdminIdentity {
   readonly email: string;
@@ -658,6 +659,19 @@ export async function fetchMarketQuote(): Promise<MarketQuoteSnapshot> {
       0,
       "invalid_response",
       "The Chartheart API returned an unexpected market quote snapshot.",
+    );
+  }
+  return snapshot;
+}
+
+export async function fetchMacroRegime(): Promise<MacroRegimeSnapshot> {
+  const body = await requestJson("/api/macro/regime", { method: "GET" });
+  const snapshot = parseMacroRegimeSnapshot(body);
+  if (snapshot === null) {
+    throw new ApiError(
+      0,
+      "invalid_response",
+      "The Chartheart API returned an unexpected macro regime snapshot.",
     );
   }
   return snapshot;

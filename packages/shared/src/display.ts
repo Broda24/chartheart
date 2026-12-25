@@ -10,6 +10,7 @@ import {
 } from "./decimal.js";
 import { instrumentSpecFor, type InstrumentSpec } from "./instruments.js";
 import type { QuoteDelayTier } from "./market.js";
+import type { MacroFrequency, MacroUnit } from "./macro.js";
 
 export const TABULAR_NUMBERS_CLASS = "tabular-nums" as const;
 
@@ -248,5 +249,106 @@ export function formatFreshnessLabel(
       return "Cached";
     case "missing":
       return "Missing";
+  }
+}
+
+export function formatMacroUnit(unit: MacroUnit): string {
+  switch (unit) {
+    case "percentage_points":
+      return "Percentage points (pp)";
+    case "percent_change":
+      return "Percent change (%)";
+    case "percent":
+      return "Percent (%)";
+    case "percent_funding":
+      return "Percent (8h funding rate)";
+    case "index":
+      return "Index";
+    case "sentiment_index":
+      return "Fear & Greed index (0–100)";
+  }
+}
+
+export function formatMacroFrequency(frequency: MacroFrequency): string {
+  switch (frequency) {
+    case "daily":
+      return "Daily";
+    case "weekly":
+      return "Weekly";
+    case "monthly":
+      return "Monthly";
+    case "quarterly":
+      return "Quarterly";
+    case "intraday":
+      return "Intraday";
+    case "event":
+      return "Event";
+  }
+}
+
+function formatSignedFixed(value: string, precision: number): string | null {
+  if (!isSignedDecimalString(value)) {
+    return null;
+  }
+  const rounded = roundDecimalString(value, precision);
+  if (rounded === null) {
+    return null;
+  }
+  if (compareDecimalStrings(rounded, "0") === 0) {
+    return `${(0).toFixed(precision)}`;
+  }
+  const magnitude = rounded.startsWith("-") ? rounded.slice(1) : rounded;
+  return `${rounded.startsWith("-") ? "-" : "+"}${formatRoundedDecimal(
+    magnitude,
+    precision,
+    "",
+  )}`;
+}
+
+/**
+ * Formats a validated macro value according to its unit. Invalid values are
+ * returned unchanged so callers never display a fabricated number.
+ */
+export function formatMacroValue(value: string, unit: MacroUnit): string {
+  if (!isSignedDecimalString(value)) {
+    return value;
+  }
+  switch (unit) {
+    case "percentage_points": {
+      const formatted = formatSignedFixed(value, 2);
+      return formatted === null ? value : `${formatted} pp`;
+    }
+    case "percent_change": {
+      const formatted = formatSignedFixed(value, 2);
+      return formatted === null ? value : `${formatted}%`;
+    }
+    case "percent": {
+      const rounded = roundDecimalString(value, 2);
+      if (rounded === null) {
+        return value;
+      }
+      const unsigned = rounded.startsWith("-") ? rounded.slice(1) : rounded;
+      const sign = rounded.startsWith("-") && compareDecimalStrings(rounded, "0") !== 0 ? "-" : "";
+      return `${sign}${formatRoundedDecimal(unsigned, 2, "")}%`;
+    }
+    case "percent_funding": {
+      const rounded = roundDecimalString(value, 5);
+      if (rounded === null) {
+        return value;
+      }
+      const unsigned = rounded.startsWith("-") ? rounded.slice(1) : rounded;
+      const sign = rounded.startsWith("-") && compareDecimalStrings(rounded, "0") !== 0 ? "-" : "";
+      return `${sign}${formatRoundedDecimal(unsigned, 5, "")}%`;
+    }
+    case "index": {
+      const rounded = roundDecimalString(value, 2);
+      return rounded === null
+        ? value
+        : formatRoundedDecimal(rounded.startsWith("-") ? rounded.slice(1) : rounded, 2, "");
+    }
+    case "sentiment_index": {
+      const rounded = roundDecimalString(value, 0);
+      return rounded === null ? value : `${rounded} / 100`;
+    }
   }
 }
