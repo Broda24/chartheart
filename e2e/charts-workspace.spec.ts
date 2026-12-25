@@ -1254,3 +1254,44 @@ test("Corrupted saved state falls back safely; workspace is accessible, keyboard
   await expect.poll(() => consoleErrors.length).toBe(0);
   await expect.poll(() => pageErrors.length).toBe(0);
 });
+
+test("Browser history restores chart selection and layout from the URL", async ({
+  page,
+}) => {
+  await loginThroughUi(page);
+  await page.goto("/charts?symbol=BTC-USD&timeframe=1h&range=1M");
+  await waitForChartReady(page);
+  const workspace = page.getByTestId("chart-workspace");
+  await expect(workspace).toHaveAttribute("data-symbol", "BTC-USD");
+  await expect(workspace).toHaveAttribute("data-timeframe", "1h");
+
+  await page.getByTestId("chart-timeframe-select").selectOption("4h");
+  await expect(page).toHaveURL(/timeframe=4h/);
+  await expect(workspace).toHaveAttribute("data-timeframe", "4h");
+
+  await page.getByTestId("chart-timeframe-select").selectOption("1d");
+  await expect(page).toHaveURL(/timeframe=1d/);
+  await expect(workspace).toHaveAttribute("data-timeframe", "1d");
+
+  await page.goBack();
+  await expect(page).toHaveURL(/timeframe=4h/);
+  await expect(workspace).toHaveAttribute("data-timeframe", "4h");
+  await expect(page.getByTestId("chart-timeframe-select")).toHaveValue("4h");
+
+  await page.goBack();
+  await expect(page).toHaveURL(/timeframe=1h/);
+  await expect(workspace).toHaveAttribute("data-timeframe", "1h");
+  await expect(page.getByTestId("chart-timeframe-select")).toHaveValue("1h");
+
+  await page.goForward();
+  await expect(page).toHaveURL(/timeframe=4h/);
+  await expect(workspace).toHaveAttribute("data-timeframe", "4h");
+
+  await page.getByTestId("chart-layout-grid").click();
+  await expect(page).toHaveURL(/layout=grid/);
+  await expect(page.getByTestId("chart-grid")).toBeVisible();
+  await page.goBack();
+  await expect(page).not.toHaveURL(/layout=grid/);
+  await expect(page.getByTestId("chart-grid")).toHaveCount(0);
+  await expect(workspace).toHaveAttribute("data-timeframe", "4h");
+});

@@ -16,6 +16,7 @@ import {
   CHART_SAVED_LAYOUT_API_PATH,
   CHART_WORKSPACE_API_PATH,
   applySavedLayoutToWorkspace,
+  applyUrlStateToWorkspace,
   createDefaultChartWorkspaceState,
   createSavedLayoutDocument,
   deleteChartLayout,
@@ -242,6 +243,52 @@ describe("chart workspace client parser and persistence API", () => {
     for (const candidate of corrupted) {
       expect(parseChartWorkspaceState(candidate)).toBeNull();
     }
+  });
+
+  it("applies URL navigation to the active cell and layout without disturbing other cells", () => {
+    const state = validState();
+    expect(
+      applyUrlStateToWorkspace(
+        state,
+        { symbol: "BTC-USD", timeframe: "1h", rangePreset: "1M" },
+        "single",
+      ),
+    ).toBe(state);
+
+    const navigated = applyUrlStateToWorkspace(
+      state,
+      { symbol: "ETH-USD", timeframe: "4h", rangePreset: "3M" },
+      "grid",
+    );
+    expect(navigated.layout).toBe("grid");
+    expect(navigated.activeCellId).toBe("cell-1");
+    expect(navigated.cells[0]?.selection).toEqual({
+      symbol: "ETH-USD",
+      timeframe: "4h",
+      rangePreset: "3M",
+    });
+    expect(navigated.selection).toEqual(navigated.cells[0]?.selection);
+    expect(navigated.cells[1]?.selection).toEqual(state.cells[1]?.selection);
+    expect(navigated.cells[2]?.selection).toEqual(state.cells[2]?.selection);
+    expect(navigated.cells[3]?.selection).toEqual(state.cells[3]?.selection);
+
+    const activeCellTwo = syncChartWorkspaceMirrors({
+      ...state,
+      activeCellId: "cell-2",
+    });
+    const backToSingle = applyUrlStateToWorkspace(
+      activeCellTwo,
+      { symbol: "SOL-USD", timeframe: "1d", rangePreset: "1W" },
+      "single",
+    );
+    expect(backToSingle.layout).toBe("single");
+    expect(backToSingle.activeCellId).toBe("cell-2");
+    expect(backToSingle.cells[1]?.selection).toEqual({
+      symbol: "SOL-USD",
+      timeframe: "1d",
+      rangePreset: "1W",
+    });
+    expect(backToSingle.cells[0]?.selection).toEqual(state.cells[0]?.selection);
   });
 
   it("parses ok, empty and invalid workspace responses and rejects malformed envelopes", () => {

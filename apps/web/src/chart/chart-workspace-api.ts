@@ -883,6 +883,26 @@ export function updateCellSelection(
   return syncChartWorkspaceMirrors({ ...state, cells });
 }
 
+export function applyUrlStateToWorkspace(
+  state: ChartWorkspaceState,
+  selection: ChartWorkspaceSelection,
+  layout: ChartWorkspaceLayout,
+): ChartWorkspaceState {
+  const active = activeCellForState(state);
+  let next = state;
+  if (next.layout !== layout) {
+    next = syncChartWorkspaceMirrors({ ...next, layout });
+  }
+  if (
+    active.selection.symbol !== selection.symbol ||
+    active.selection.timeframe !== selection.timeframe ||
+    active.selection.rangePreset !== selection.rangePreset
+  ) {
+    next = updateCellSelection(next, active.id, selection);
+  }
+  return next;
+}
+
 export function applyCellWorkspaceViewToState(
   state: ChartWorkspaceState,
   cellId: ChartWorkspaceCellId,

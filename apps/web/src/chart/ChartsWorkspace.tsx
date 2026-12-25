@@ -27,6 +27,7 @@ import type { ChartWorkspaceSaveState } from "./ChartWorkspaceToolbar";
 import {
   activeCellForState,
   applySavedLayoutToWorkspace,
+  applyUrlStateToWorkspace,
   createDefaultChartWorkspaceState,
   createSavedLayoutDocument,
   deleteChartLayout,
@@ -121,6 +122,12 @@ export default function ChartsWorkspace({
   });
   const initialLayoutRef = useRef<ChartWorkspaceLayout>(initialLayout);
   const preferSavedSelectionOnMountRef = useRef(preferSavedSelection);
+  const urlStateRef = useRef<{
+    symbol: string;
+    timeframe: ChartHistoryTimeframe;
+    rangePreset: ChartRangePreset;
+    layout: ChartWorkspaceLayout;
+  }>({ symbol, timeframe, rangePreset, layout: initialLayout });
   const feedHubRef = useRef<ChartFeedHub | null>(null);
   if (feedHubRef.current === null) {
     feedHubRef.current = new ChartFeedHub();
@@ -235,6 +242,41 @@ export default function ChartsWorkspace({
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!workspaceReady) {
+      return;
+    }
+    const previous = urlStateRef.current;
+    if (
+      previous.symbol === symbol &&
+      previous.timeframe === timeframe &&
+      previous.rangePreset === rangePreset &&
+      previous.layout === initialLayout
+    ) {
+      return;
+    }
+    const next = { symbol, timeframe, rangePreset, layout: initialLayout };
+    urlStateRef.current = next;
+    updateWorkspace((current) =>
+      applyUrlStateToWorkspace(
+        current,
+        {
+          symbol: next.symbol,
+          timeframe: next.timeframe,
+          rangePreset: next.rangePreset,
+        },
+        next.layout,
+      ),
+    );
+  }, [
+    symbol,
+    timeframe,
+    rangePreset,
+    initialLayout,
+    workspaceReady,
+    updateWorkspace,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
