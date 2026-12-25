@@ -1,0 +1,190 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parse } from "yaml";
+import { describe, expect, it } from "vitest";
+
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+
+interface ComposeService {
+  readonly image?: string;
+  readonly build?: {
+    readonly context?: string;
+    readonly dockerfile?: string;
+  };
+  readonly command?: readonly string[];
+  readonly ports?: readonly string[];
+  readonly environment?: Readonly<Record<string, string>>;
+  readonly volumes?: readonly string[];
+  readonly networks?: readonly string[];
+  readonly healthcheck?: {
+    readonly test?: readonly string[];
+    readonly interval?: string;
+    readonly timeout?: string;
+    readonly retries?: number;
+  };
+  readonly mem_limit?: string;
+  readonly memswap_limit?: string;
+  readonly stop_grace_period?: string;
+  readonly depends_on?: Readonly<Record<string, unknown>>;
+  readonly restart?: string;
+}
+
+interface ComposeDocument {
+  readonly services: Readonly<Record<string, ComposeService>>;
+  readonly volumes?: Readonly<Record<string, unknown>>;
+  readonly networks?: Readonly<Record<string, unknown>>;
+}
+
+interface CiWorkflow {
+  readonly permissions?: Readonly<Record<string, string>>;
+  readonly jobs: Readonly<Record<string, { readonly steps?: ReadonlyArray<{ readonly run?: string }> }>>;
+}
+
+const composeText = readFileSync(join(repoRoot, "compose.yaml"), "utf8");
+const compose = parse(composeText) as ComposeDocument;
+const dockerfileText = readFileSync(join(repoRoot, "deploy", "Dockerfile"), "utf8");
+const dockerignoreText = readFileSync(join(repoRoot, ".dockerignore"), "utf8");
+const ciText = readFileSync(join(repoRoot, ".github", "workflows", "ci.yml"), "utf8");
+const ci = parse(ciText) as CiWorkflow;
+
+function memoryMegabytes(limit: string | undefined): number {
+  if (limit === undefined) {
+    return 0;
+  }
+  const match = /^(\d+)([mg])$/i.exec(limit.trim());
+  if (match === null) {
+    throw new Error(`Unsupported memory limit: ${limit}`);
+  }
+  const value = Number(match[1]);
+  return (match[2] ?? "").toLowerCase() === "g" ? value * 1024 : value;
+}
+
+describe("Compose core stack topology", () => {
+  it("defines exactly the app, worker and postgres core services", () => {
+    expect(Object.keys(compose.services).sort()).toEqual(["app", "postgres", "worker"]);
+    expect(compose.services.postgres?.image).toMatch(/^postgres:\d+-alpine$/);
+    expect(compose.services.app?.command).toEqual(["node", "apps/server/dist/main.js"]);
+    expect(compose.services.worker?.command).toEqual(["node", "apps/worker/dist/main.js"]);
+    expect(compose.services.app?.image).toBe(compose.services.worker?.image);
+    expect(compose.services.app?.build).toMatchObject({
+      context: ".",
+      dockerfile: "deploy/Dockerfile",
+    });
+    expect(compose.services.worker?.build).toMatchObject({
+      context: ".",
+      dockerfile: "deploy/Dockerfile",
+    });
+    expect(compose.services.worker?.depends_on?.postgres).toEqual({
+      condition: "service_healthy",
+    });
+    expect(compose.services.app?.depends_on?.postgres).toEqual({
+      condition: "service_healthy",
+    });
+  });
+
+  it("exposes only the app port and keeps postgres/worker internal on one network", () => {
+    expect(compose.services.app?.ports).toEqual(["${CHARTHEART_PORT:-3000}:3000"]);
+    expect(compose.services.postgres?.ports).toBeUndefined();
+    expect(compose.services.worker?.ports).toBeUndefined();
+    expect(compose.networks?.core).toBeDefined();
+
+    for (const service of Object.values(compose.services)) {
+      expect(service.networks).toEqual(["core"]);
+    }
+  });
+
+  it("defines healthchecks for all three containers", () => {
+    const postgresHealth = compose.services.postgres?.healthcheck?.test?.join(" ") ?? "";
+    const appHealth = compose.services.app?.healthcheck?.test?.join(" ") ?? "";
+    const workerHealth = compose.services.worker?.healthcheck?.test?.join(" ") ?? "";
+
+    expect(postgresHealth).toContain("pg_isready");
+    expect(appHealth).toContain("http://127.0.0.1:3000/health");
+    expect(workerHealth).toContain("worker-health");
+    for (const service of Object.values(compose.services)) {
+      expect(service.healthcheck?.interval).toBeDefined();
+      expect(service.healthcheck?.timeout).toBeDefined();
+      expect(service.healthcheck?.retries).toBeGreaterThan(0);
+    }
+  });
+
+  it("enforces the 2 vCPU / 4 GB home-server memory caps", () => {
+    expect(compose.services.postgres?.mem_limit).toBe("768m");
+    expect(compose.services.app?.mem_limit).toBe("768m");
+    expect(compose.services.worker?.mem_limit).toBe("512m");
+    expect(compose.services.postgres?.memswap_limit).toBe("768m");
+    expect(compose.services.app?.memswap_limit).toBe("768m");
+    expect(compose.services.worker?.memswap_limit).toBe("512m");
+
+    const totalMb =
+      memoryMegabytes(compose.services.postgres?.mem_limit) +
+      memoryMegabytes(compose.services.app?.mem_limit) +
+      memoryMegabytes(compose.services.worker?.mem_limit);
+    expect(totalMb).toBe(2048);
+    expect(totalMb).toBeLessThanOrEqual(4096);
+  });
+
+  it("persists Postgres data in a named volume and supports clean shutdown", () => {
+    expect(compose.services.postgres?.volumes).toContain(
+      "postgres_data:/var/lib/postgresql/data",
+    );
+    expect(compose.volumes?.postgres_data).toBeDefined();
+    for (const service of Object.values(compose.services)) {
+      expect(service.stop_grace_period).toBeDefined();
+    }
+  });
+
+  it("uses environment interpolation for database credentials with placeholders only", () => {
+    const postgresEnv = compose.services.postgres?.environment ?? {};
+    expect(postgresEnv.POSTGRES_PASSWORD).toMatch(/^\$\{POSTGRES_PASSWORD:-[^}]+\}$/);
+    for (const serviceName of ["app", "worker"] as const) {
+      const databaseUrl = compose.services[serviceName]?.environment?.DATABASE_URL ?? "";
+      expect(databaseUrl).toContain("${POSTGRES_PASSWORD");
+      expect(databaseUrl).toContain("@postgres:5432/");
+    }
+  });
+});
+
+describe("container build and CI smoke guards", () => {
+  it("builds one shared core image with a non-root runtime user", () => {
+    expect(dockerfileText).toContain("pnpm install --frozen-lockfile");
+    expect(dockerfileText).toContain("pnpm build");
+    expect(dockerfileText).toContain("pnpm prune --prod");
+    expect(dockerfileText).toMatch(/^USER node$/m);
+    expect(dockerfileText).toContain('CMD ["node", "apps/server/dist/main.js"]');
+    expect(dockerfileText).not.toContain("COPY .env");
+    expect(dockerfileText).not.toMatch(/\broot\b/);
+  });
+
+  it("excludes local environment, git and dependency state from the Docker build context", () => {
+    for (const entry of [".git", "node_modules", "**/node_modules", ".env", ".env.*", "secrets"]) {
+      expect(dockerignoreText.split(/\r?\n/)).toContain(entry);
+    }
+  });
+
+  it("keeps the five required CI job names and adds a real Docker Compose smoke job", () => {
+    expect(ci.permissions).toEqual({ contents: "read" });
+    for (const required of ["typecheck", "lint", "test", "build", "secret-scan"]) {
+      expect(ci.jobs[required]).toBeDefined();
+    }
+    const smoke = ci.jobs["compose-smoke"];
+    expect(smoke).toBeDefined();
+    const runs = (smoke?.steps ?? [])
+      .map((step) => step.run)
+      .filter((run): run is string => typeof run === "string");
+    expect(runs.some((run) => run.includes("docker compose -f compose.yaml config"))).toBe(true);
+    expect(runs.some((run) => run.includes("docker compose -f compose.yaml build"))).toBe(true);
+    expect(runs.some((run) => run.includes("node scripts/compose-smoke.mjs"))).toBe(true);
+    expect(runs.some((run) => run.includes("down --volumes"))).toBe(true);
+
+    expect(existsSync(join(repoRoot, "scripts", "compose-smoke.mjs"))).toBe(true);
+    const smokeScript = readFileSync(join(repoRoot, "scripts", "compose-smoke.mjs"), "utf8");
+    expect(smokeScript).toContain("HostConfig.Memory");
+    expect(smokeScript).toContain("worker-health");
+    expect(smokeScript).toContain("schema_migrations");
+    expect(smokeScript).toContain("secret-like value leaked");
+    expect(ciText).not.toContain("pull_request_target");
+    expect(ciText).not.toContain("self-hosted");
+  });
+});

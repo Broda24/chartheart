@@ -1,13 +1,21 @@
 export const WORKER_SERVICE_ID = "worker" as const;
 
-export interface WorkerPlaceholder {
-  readonly service: typeof WORKER_SERVICE_ID;
-  readonly status: "placeholder";
-}
+export {
+  JOB_HANDLERS,
+  type JobHandler,
+  type JobHandlerContext,
+  type JobHandlers,
+} from "./handlers.js";
 
-export function describeWorker(): WorkerPlaceholder {
-  return {
-    service: WORKER_SERVICE_ID,
-    status: "placeholder",
-  };
-}
+export {
+  createPgWorkerQueue,
+  type WorkerQueuePort,
+} from "./queue.js";
+
+export {
+  createWorkerRuntime,
+  processNextJob,
+  type JobOutcome,
+  type WorkerRuntime,
+  type WorkerRuntimeOptions,
+} from "./runtime.js";

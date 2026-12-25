@@ -1,3 +1,153 @@
-import { APP_NAME } from "@chartheart/shared";
+import { hostname } from "node:os";
+import process from "node:process";
+import {
+  clearWorkerHeartbeat,
+  createDatabasePool,
+  recordWorkerHeartbeat,
+  runMigrations,
+  waitForDatabase,
+} from "@chartheart/db";
+import { createLogger, parseWorkerConfig } from "@chartheart/shared";
+import type { Logger } from "@chartheart/shared";
+import { createPgWorkerQueue } from "./queue.js";
+import { createWorkerRuntime } from "./runtime.js";
 
-process.stdout.write(`${APP_NAME} worker placeholder started (no jobs configured yet).\n`);
+function formatConfigError(error: unknown): string {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "issues" in error &&
+    Array.isArray((error as { issues?: unknown }).issues)
+  ) {
+    const issues = (
+      error as { issues: Array<{ path?: Array<string | number>; message?: string }> }
+    ).issues;
+    return issues
+      .map((issue) => `${issue.path?.join(".") ?? "config"}: ${issue.message ?? "invalid"}`)
+      .join("; ");
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+function errorCodeOf(error: unknown): string {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === "string") {
+      return code;
+    }
+  }
+  return "unknown";
+}
+
+async function main(): Promise<void> {
+  let config;
+  try {
+    config = parseWorkerConfig(process.env, { workerId: hostname() || "worker" });
+  } catch (error) {
+    process.stderr.write(`Invalid worker configuration: ${formatConfigError(error)}\n`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const logger: Logger = createLogger({ level: config.logLevel });
+  const pool = createDatabasePool(config.databaseUrl);
+  pool.on("error", (error) => {
+    logger.error(
+      {
+        service: "worker",
+        errorName: error.name,
+        errorCode: errorCodeOf(error),
+      },
+      "database pool error",
+    );
+  });
+  const queue = createPgWorkerQueue(pool);
+  const runtime = createWorkerRuntime({
+    queue,
+    workerId: config.workerId,
+    pollIntervalMs: config.pollIntervalMs,
+    heartbeatIntervalMs: config.heartbeatIntervalMs,
+    logger,
+    heartbeat: async () => {
+      await recordWorkerHeartbeat(pool, config.workerId, {
+        pid: process.pid,
+        pollIntervalMs: config.pollIntervalMs,
+        heartbeatIntervalMs: config.heartbeatIntervalMs,
+      });
+    },
+    clearHeartbeat: async () => {
+      await clearWorkerHeartbeat(pool, config.workerId);
+    },
+  });
+
+  let shuttingDown = false;
+  let started = false;
+
+  const shutdown = async (signal: string): Promise<void> => {
+    if (shuttingDown) {
+      return;
+    }
+    shuttingDown = true;
+    logger.info({ service: "worker", workerId: config.workerId, signal }, "stopping worker");
+    const forceExit = setTimeout(() => {
+      logger.error({ service: "worker" }, "graceful shutdown timed out");
+      process.exit(1);
+    }, 10_000);
+    forceExit.unref();
+    try {
+      if (started) {
+        await runtime.stop();
+      }
+      await pool.end();
+      logger.info({ service: "worker", workerId: config.workerId }, "worker stopped");
+    } catch (error) {
+      logger.error(
+        {
+          service: "worker",
+          errorName: error instanceof Error ? error.name : "Error",
+          errorCode: errorCodeOf(error),
+        },
+        "worker shutdown failed",
+      );
+      process.exitCode = 1;
+    }
+  };
+
+  process.once("SIGTERM", () => {
+    void shutdown("SIGTERM");
+  });
+  process.once("SIGINT", () => {
+    void shutdown("SIGINT");
+  });
+
+  try {
+    await waitForDatabase(pool);
+    await runMigrations(pool);
+    await runtime.start();
+    started = true;
+    logger.info(
+      {
+        service: "worker",
+        workerId: config.workerId,
+        pollIntervalMs: config.pollIntervalMs,
+      },
+      "worker started",
+    );
+  } catch (error) {
+    logger.error(
+      {
+        service: "worker",
+        errorName: error instanceof Error ? error.name : "Error",
+        errorCode: errorCodeOf(error),
+      },
+      "worker failed to start",
+    );
+    if (started) {
+      await runtime.stop().catch(() => undefined);
+    }
+    await pool.end().catch(() => undefined);
+    process.exitCode = 1;
+  }
+}
+
+await main();

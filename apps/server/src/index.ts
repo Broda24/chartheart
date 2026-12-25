@@ -1,17 +1,144 @@
+import { existsSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import fastifyStatic from "@fastify/static";
 import Fastify from "fastify";
-import type { FastifyInstance } from "fastify";
-import { APP_NAME } from "@chartheart/shared";
+import type { FastifyBaseLogger, FastifyError, FastifyInstance } from "fastify";
+import {
+  APP_NAME,
+  createLogger,
+  healthResponseSchema,
+  type HealthResponse,
+  type Logger,
+} from "@chartheart/shared";
 
-export const SERVER_SERVICE_ID = "server" as const;
+export const SERVER_SERVICE_ID = "app" as const;
 
-export function buildServer(): FastifyInstance {
-  const app = Fastify({ logger: false });
+export type DatabaseHealthCheck = () => Promise<boolean>;
 
-  app.get("/health", () => ({
-    status: "ok",
-    service: SERVER_SERVICE_ID,
-    app: APP_NAME,
-  }));
+export interface BuildServerOptions {
+  readonly databaseCheck?: DatabaseHealthCheck;
+  readonly webDistDir?: string;
+  readonly logger?: Logger;
+  readonly clock?: () => Date;
+}
+
+function errorCodeOf(error: unknown): string {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === "string") {
+      return code;
+    }
+  }
+  return "unknown";
+}
+
+function resolveWebDistDir(explicit: string | undefined): string | undefined {
+  const candidate = explicit ?? process.env.CHARTHEART_WEB_DIST;
+  if (candidate !== undefined && candidate.length > 0) {
+    return resolve(candidate);
+  }
+  const adjacent = resolve(dirname(fileURLToPath(import.meta.url)), "../../web/dist");
+  return existsSync(adjacent) ? adjacent : undefined;
+}
+
+function isSpaRoute(url: string): boolean {
+  const path = url.split("?")[0] ?? "/";
+  if (path.startsWith("/api/") || path === "/health" || path.startsWith("/health/")) {
+    return false;
+  }
+  if (path.startsWith("/assets/")) {
+    return false;
+  }
+  return !/\.[a-z0-9]+$/i.test(path);
+}
+
+export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
+  const logger = options.logger ?? createLogger();
+  const clock = options.clock ?? (() => new Date());
+  const databaseCheck: DatabaseHealthCheck =
+    options.databaseCheck ?? (() => Promise.resolve(false));
+  const webDistDir = resolveWebDistDir(options.webDistDir);
+
+  const fastifyLogger: FastifyBaseLogger = logger;
+  const app = Fastify({
+    loggerInstance: fastifyLogger,
+    bodyLimit: 64 * 1024,
+  });
+
+  if (webDistDir !== undefined) {
+    app.register(fastifyStatic, {
+      root: webDistDir,
+      prefix: "/",
+      wildcard: true,
+      index: ["index.html"],
+    });
+  }
+
+  app.get("/health", async (request, reply) => {
+    let databaseOk = false;
+    try {
+      databaseOk = await databaseCheck();
+    } catch (error) {
+      request.log.error(
+        {
+          service: SERVER_SERVICE_ID,
+          errorName: error instanceof Error ? error.name : "Error",
+          errorCode: errorCodeOf(error),
+        },
+        "database health check failed",
+      );
+    }
+
+    const response: HealthResponse = healthResponseSchema.parse({
+      status: databaseOk ? "ok" : "degraded",
+      service: SERVER_SERVICE_ID,
+      app: APP_NAME,
+      checks: {
+        api: "ok",
+        database: databaseOk ? "ok" : "unavailable",
+      },
+      timestamp: clock().toISOString(),
+    });
+
+    return reply.code(databaseOk ? 200 : 503).send(response);
+  });
+
+  app.setNotFoundHandler((request, reply) => {
+    if (request.method === "GET" && webDistDir !== undefined && isSpaRoute(request.url)) {
+      return reply.type("text/html; charset=utf-8").sendFile("index.html");
+    }
+    return reply.code(404).send({
+      error: {
+        code: "not_found",
+        message: "Route not found",
+      },
+    });
+  });
+
+  app.setErrorHandler((error: FastifyError, request, reply) => {
+    const statusCode =
+      typeof error.statusCode === "number" && error.statusCode >= 400
+        ? error.statusCode
+        : 500;
+    request.log.error(
+      {
+        service: SERVER_SERVICE_ID,
+        errorName: error.name,
+        errorCode: errorCodeOf(error),
+        statusCode,
+      },
+      "request failed",
+    );
+    if (statusCode >= 500) {
+      return reply.code(statusCode).send({
+        error: { code: "internal_error", message: "Internal server error" },
+      });
+    }
+    return reply.code(statusCode).send({
+      error: { code: "request_error", message: "Request failed" },
+    });
+  });
 
   return app;
 }
