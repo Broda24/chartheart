@@ -1,15 +1,44 @@
 import type { FastifyInstance } from "fastify";
 import type { WatchlistStore } from "@chartheart/db";
 import {
+  DEFAULT_CHART_RANGE_PRESET,
+  DEFAULT_CHART_TIMEFRAME,
+  MAX_CHART_HISTORY_BARS,
+  MAX_CHART_SYMBOL_QUERY_LENGTH,
+  MAX_CHART_SYMBOL_SEARCH_RESULTS,
   catalogInstrumentFor,
+  chartStreamMessageSchema,
   isChartHistoryTimeframe,
+  isChartRangePreset,
   normalizeCatalogSymbol,
+  timeframeDurationMs,
   watchlistAddRequestSchema,
   type AuditStore,
+  type AuthRuntimeConfig,
+  type ChartHistoryTimeframe,
+  type ChartRangePreset,
+  type ChartStreamMessage,
+  type ChartStreamStatusMessage,
   type Logger,
+  type MarketSurfaceError,
 } from "@chartheart/shared";
 import { getRequestAdminEmail } from "../auth.js";
+import {
+  COINBASE_CHART_TIMEFRAME_DEFINITIONS,
+  coinbaseAggregationMetadata,
+} from "./coinbase.js";
+import { MarketProviderError, toMarketSurfaceError } from "./errors.js";
 import type { MarketDataService } from "./service.js";
+
+export const CHART_BARS_PATH = "/api/market/chart/bars";
+export const CHART_SYMBOLS_PATH = "/api/market/chart/symbols";
+export const CHART_STREAM_PATH = "/api/market/chart/stream";
+const DEFAULT_SYMBOL_SEARCH_LIMIT = 12;
+const DEFAULT_STREAM_HEARTBEAT_MS = 15_000;
+
+const SUPPORTED_TIMEFRAME_TEXT =
+  "5m, 15m, 1h, 2h, 4h, 6h, 12h or 1d";
+const SUPPORTED_RANGE_TEXT = "1D, 1W, 1M or 3M";
 
 export interface MarketDataRoutesOptions {
   readonly service: MarketDataService;
@@ -17,12 +46,21 @@ export interface MarketDataRoutesOptions {
   readonly auditStore: AuditStore;
   readonly clock: () => Date;
   readonly logger: Logger;
+  readonly authConfig?: AuthRuntimeConfig;
+  readonly chartStreamPollIntervalMs?: number;
+  readonly chartStreamLookaheadMs?: number;
 }
 
 function safeIso(clock: () => Date): string {
   const now = clock();
   const ms = now.getTime();
   return Number.isFinite(ms) ? now.toISOString() : new Date(0).toISOString();
+}
+
+function safeDate(clock: () => Date): Date {
+  const now = clock();
+  const ms = now.getTime();
+  return Number.isFinite(ms) ? now : new Date(0);
 }
 
 function queryString(query: unknown, name: string): string | null {
@@ -49,11 +87,133 @@ function symbolParam(params: unknown): string | null {
   return null;
 }
 
+interface ParsedChartQuery {
+  readonly symbol: string;
+  readonly timeframe: ChartHistoryTimeframe;
+  readonly rangePreset: ChartRangePreset;
+  readonly limit: number | undefined;
+}
+
+function parseChartQuery(
+  query: unknown,
+): { readonly ok: true; readonly value: ParsedChartQuery } | {
+  readonly ok: false;
+  readonly status: number;
+  readonly code: string;
+  readonly message: string;
+} {
+  const rawSymbol = queryString(query, "symbol") ?? "";
+  const symbol = normalizeCatalogSymbol(rawSymbol);
+  if (symbol === null) {
+    return {
+      ok: false,
+      status: 400,
+      code: "validation_error",
+      message:
+        "Query parameter symbol must be a supported Coinbase market symbol.",
+    };
+  }
+  const rawTimeframe = queryString(query, "timeframe") ?? DEFAULT_CHART_TIMEFRAME;
+  if (!isChartHistoryTimeframe(rawTimeframe)) {
+    return {
+      ok: false,
+      status: 400,
+      code: "unsupported_timeframe",
+      message: `Chart history timeframe must be ${SUPPORTED_TIMEFRAME_TEXT}.`,
+    };
+  }
+  const rawRange = queryString(query, "range") ?? DEFAULT_CHART_RANGE_PRESET;
+  if (!isChartRangePreset(rawRange)) {
+    return {
+      ok: false,
+      status: 400,
+      code: "validation_error",
+      message: `Chart range must be ${SUPPORTED_RANGE_TEXT}.`,
+    };
+  }
+  const rawLimit = queryString(query, "limit");
+  let limit: number | undefined;
+  if (rawLimit !== null) {
+    if (!/^[1-9]\d{0,5}$/.test(rawLimit)) {
+      return {
+        ok: false,
+        status: 400,
+        code: "validation_error",
+        message: `Chart limit must be an integer between 1 and ${String(MAX_CHART_HISTORY_BARS)}.`,
+      };
+    }
+    limit = Number(rawLimit);
+    if (!Number.isInteger(limit) || limit > MAX_CHART_HISTORY_BARS) {
+      return {
+        ok: false,
+        status: 400,
+        code: "validation_error",
+        message: `Chart limit must be an integer between 1 and ${String(MAX_CHART_HISTORY_BARS)}.`,
+      };
+    }
+  }
+  return {
+    ok: true,
+    value: { symbol, timeframe: rawTimeframe, rangePreset: rawRange, limit },
+  };
+}
+
+function providerErrorStatus(error: MarketProviderError): number {
+  if (error.reason === "unsupported_symbol") {
+    return 404;
+  }
+  return error.retryable ? 503 : 502;
+}
+
+function providerErrorPayload(
+  error: MarketProviderError,
+  occurredAt: string,
+): {
+  readonly error: {
+    readonly code: string;
+    readonly reason: string;
+    readonly message: string;
+    readonly occurredAt: string;
+    readonly retryable: boolean;
+  };
+} {
+  return {
+    error: {
+      code:
+        error.reason === "unsupported_symbol" ? "unsupported_symbol" : error.code,
+      reason: error.reason,
+      message: error.message,
+      occurredAt,
+      retryable: error.retryable,
+    },
+  };
+}
+
+function streamErrorMessage(
+  error: MarketProviderError,
+  occurredAt: string,
+): MarketSurfaceError {
+  return toMarketSurfaceError(error, occurredAt);
+}
+
 export function registerMarketDataRoutes(
   app: FastifyInstance,
   options: MarketDataRoutesOptions,
 ): void {
   const { service, watchlistStore, auditStore, clock, logger } = options;
+  const streamPollIntervalMs = Math.max(
+    25,
+    options.chartStreamPollIntervalMs ?? 3_000,
+  );
+  const streamLookaheadMs = Math.max(0, options.chartStreamLookaheadMs ?? 0);
+  const activeStreamCleanups = new Set<() => void>();
+
+  app.addHook("onClose", () => {
+    for (const cleanup of [...activeStreamCleanups]) {
+      cleanup();
+    }
+    activeStreamCleanups.clear();
+  });
 
   const watchlistResponse = async () => {
     const records = await watchlistStore.listSymbols();
@@ -68,39 +228,36 @@ export function registerMarketDataRoutes(
     return reply.code(200).send(await service.getTopMovers());
   });
 
-  app.get("/api/market/chart/bars", async (request, reply) => {
-    const rawSymbol = queryString(request.query, "symbol") ?? "";
-    const rawTimeframe = queryString(request.query, "timeframe") ?? "1h";
-    const symbol = normalizeCatalogSymbol(rawSymbol);
-    const instrument = symbol === null ? null : catalogInstrumentFor(symbol);
-    if (symbol === null || instrument === null) {
-      return reply.code(400).send({
-        error: {
-          code: "validation_error",
-          message:
-            "Query parameter symbol must be a supported market symbol.",
-        },
+  app.get(CHART_BARS_PATH, async (request, reply) => {
+    const parsed = parseChartQuery(request.query);
+    if (!parsed.ok) {
+      return reply.code(parsed.status).send({
+        error: { code: parsed.code, message: parsed.message },
       });
     }
-    if (instrument.source !== "coinbase") {
-      return reply.code(404).send({
-        error: {
-          code: "unsupported_symbol",
-          message:
-            "Chart history is only available for Coinbase crypto symbols in this release.",
+    const { symbol, timeframe, rangePreset, limit } = parsed.value;
+    const resolved = await service.resolveChartInstrument(symbol);
+    if (!resolved.ok) {
+      logger.warn(
+        {
+          service: "app",
+          event: "marketdata.chart.symbol_error",
+          provider: "coinbase",
+          symbol,
+          code: resolved.error.code,
+          reason: resolved.error.reason,
+          retryable: resolved.error.retryable,
         },
-      });
+        "chart symbol resolution failed",
+      );
+      return reply
+        .code(providerErrorStatus(resolved.error))
+        .send(providerErrorPayload(resolved.error, resolved.occurredAt));
     }
-    if (!isChartHistoryTimeframe(rawTimeframe)) {
-      return reply.code(400).send({
-        error: {
-          code: "unsupported_timeframe",
-          message:
-            "Chart history timeframe must be 1h in this release.",
-        },
-      });
-    }
-    const lookup = await service.getChartHistory(instrument, rawTimeframe);
+    const lookup = await service.getChartHistory(resolved.instrument, timeframe, {
+      rangePreset,
+      ...(limit === undefined ? {} : { limit }),
+    });
     if (!lookup.ok) {
       logger.warn(
         {
@@ -108,24 +265,417 @@ export function registerMarketDataRoutes(
           event: "marketdata.chart.provider_error",
           provider: "coinbase",
           symbol,
-          timeframe: rawTimeframe,
+          timeframe,
+          range: rangePreset,
           code: lookup.error.code,
           reason: lookup.error.reason,
           retryable: lookup.error.retryable,
         },
         "chart history provider request failed",
       );
-      return reply.code(lookup.error.retryable ? 503 : 502).send({
+      return reply
+        .code(providerErrorStatus(lookup.error))
+        .send(providerErrorPayload(lookup.error, lookup.occurredAt));
+    }
+    return reply.code(200).send(lookup.history);
+  });
+
+  app.get(CHART_SYMBOLS_PATH, async (request, reply) => {
+    const rawQuery = queryString(request.query, "query") ?? "";
+    if (rawQuery.length > MAX_CHART_SYMBOL_QUERY_LENGTH) {
+      return reply.code(400).send({
         error: {
-          code: lookup.error.code,
-          reason: lookup.error.reason,
-          message: lookup.error.message,
-          occurredAt: lookup.occurredAt,
-          retryable: lookup.error.retryable,
+          code: "validation_error",
+          message: `Symbol search query must be at most ${String(MAX_CHART_SYMBOL_QUERY_LENGTH)} characters.`,
         },
       });
     }
-    return reply.code(200).send(lookup.history);
+    const rawLimit = queryString(request.query, "limit");
+    let limit = DEFAULT_SYMBOL_SEARCH_LIMIT;
+    if (rawLimit !== null) {
+      if (!/^[1-9]\d{0,2}$/.test(rawLimit)) {
+        return reply.code(400).send({
+          error: {
+            code: "validation_error",
+            message: `Symbol search limit must be an integer between 1 and ${String(MAX_CHART_SYMBOL_SEARCH_RESULTS)}.`,
+          },
+        });
+      }
+      limit = Number(rawLimit);
+      if (!Number.isInteger(limit) || limit > MAX_CHART_SYMBOL_SEARCH_RESULTS) {
+        return reply.code(400).send({
+          error: {
+            code: "validation_error",
+            message: `Symbol search limit must be an integer between 1 and ${String(MAX_CHART_SYMBOL_SEARCH_RESULTS)}.`,
+          },
+        });
+      }
+    }
+    const lookup = await service.searchChartSymbols(rawQuery, limit);
+    if (!lookup.ok) {
+      logger.warn(
+        {
+          service: "app",
+          event: "marketdata.chart.symbol_search_error",
+          provider: "coinbase",
+          code: lookup.error.code,
+          reason: lookup.error.reason,
+          retryable: lookup.error.retryable,
+        },
+        "chart symbol search provider request failed",
+      );
+      return reply
+        .code(providerErrorStatus(lookup.error))
+        .send(providerErrorPayload(lookup.error, lookup.occurredAt));
+    }
+    return reply.code(200).send(lookup.result);
+  });
+
+  app.get(CHART_STREAM_PATH, async (request, reply) => {
+    const parsed = parseChartQuery(request.query);
+    if (!parsed.ok) {
+      return reply.code(parsed.status).send({
+        error: { code: parsed.code, message: parsed.message },
+      });
+    }
+    const secFetchSite = request.headers["sec-fetch-site"];
+    if (
+      typeof secFetchSite === "string" &&
+      secFetchSite.length > 0 &&
+      secFetchSite !== "same-origin"
+    ) {
+      logger.warn(
+        {
+          service: "app",
+          event: "marketdata.chart.stream_rejected",
+          reason: "forbidden_origin",
+        },
+        "chart stream request rejected",
+      );
+      return reply.code(403).send({
+        error: {
+          code: "forbidden_origin",
+          message: "Request origin is not allowed",
+        },
+      });
+    }
+    const originHeader = request.headers.origin;
+    if (typeof originHeader === "string" && originHeader.length > 0) {
+      let allowedOrigin: string | null = options.authConfig?.publicOrigin ?? null;
+      if (allowedOrigin === null) {
+        const host = request.headers.host;
+        if (typeof host === "string" && host.length > 0) {
+          try {
+            const parsedOrigin = new URL(`${request.protocol}://${host}`);
+            allowedOrigin =
+              parsedOrigin.username === "" && parsedOrigin.password === ""
+                ? parsedOrigin.origin
+                : null;
+          } catch {
+            allowedOrigin = null;
+          }
+        }
+      }
+      if (allowedOrigin === null || originHeader !== allowedOrigin) {
+        logger.warn(
+          {
+            service: "app",
+            event: "marketdata.chart.stream_rejected",
+            reason: "forbidden_origin",
+          },
+          "chart stream request rejected",
+        );
+        return reply.code(403).send({
+          error: {
+            code: "forbidden_origin",
+            message: "Request origin is not allowed",
+          },
+        });
+      }
+    }
+    const { symbol, timeframe } = parsed.value;
+    const resolved = await service.resolveChartInstrument(symbol);
+    if (!resolved.ok) {
+      logger.warn(
+        {
+          service: "app",
+          event: "marketdata.chart.stream_symbol_error",
+          provider: "coinbase",
+          symbol,
+          timeframe,
+          code: resolved.error.code,
+          reason: resolved.error.reason,
+          retryable: resolved.error.retryable,
+        },
+        "chart stream symbol resolution failed",
+      );
+      return reply
+        .code(providerErrorStatus(resolved.error))
+        .send(providerErrorPayload(resolved.error, resolved.occurredAt));
+    }
+    const instrument = resolved.instrument;
+    reply.hijack();
+    const raw = reply.raw;
+    raw.writeHead(200, {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-store",
+      connection: "keep-alive",
+      "x-accel-buffering": "no",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "no-referrer",
+    });
+    raw.flushHeaders?.();
+    raw.write("retry: 2000\n\n");
+
+    let closed = false;
+    let polling = false;
+    let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+    let lastStatusState: "live" | "stale" | null = null;
+    let lastErrorSignature: string | null = null;
+    let hasSentBars = false;
+    let lastKnownBars: Map<number, string> = new Map();
+    let lastAsOf: string | null = null;
+    let lastFetchedAt: string | null = null;
+
+    const cleanup = (): void => {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      if (pollTimer !== null) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+      if (heartbeatTimer !== null) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      activeStreamCleanups.delete(cleanup);
+      request.raw.off("close", cleanup);
+      raw.off("close", cleanup);
+      raw.off("error", cleanup);
+    };
+    activeStreamCleanups.add(cleanup);
+    request.raw.once("close", cleanup);
+    raw.once("close", cleanup);
+    raw.once("error", cleanup);
+
+    const writeEvent = (message: ChartStreamMessage): void => {
+      if (closed || raw.writableEnded || raw.destroyed) {
+        return;
+      }
+      const validated = chartStreamMessageSchema.parse(message);
+      try {
+        raw.write(`event: ${validated.type}\ndata: ${JSON.stringify(validated)}\n\n`);
+      } catch {
+        cleanup();
+      }
+    };
+
+    const schedulePoll = (): void => {
+      if (closed) {
+        return;
+      }
+      pollTimer = setTimeout(() => {
+        pollTimer = null;
+        void poll();
+      }, streamPollIntervalMs);
+      pollTimer.unref?.();
+    };
+
+    const barSignature = (bar: {
+      readonly open: string;
+      readonly high: string;
+      readonly low: string;
+      readonly close: string;
+      readonly volume: string;
+    }): string =>
+      `${bar.open}|${bar.high}|${bar.low}|${bar.close}|${bar.volume}`;
+
+    const reportProviderError = (
+      error: unknown,
+      occurredAt: string,
+    ): void => {
+      const normalized =
+        error instanceof MarketProviderError
+          ? error
+          : new MarketProviderError({
+              code: "provider_http_error",
+              reason: "unknown_error",
+              message: "The market data provider failed unexpectedly.",
+              retryable: false,
+            });
+      const signature = `${normalized.code}:${normalized.reason}`;
+      if (lastStatusState !== "stale" || lastErrorSignature !== signature) {
+        lastStatusState = "stale";
+        lastErrorSignature = signature;
+        logger.warn(
+          {
+            service: "app",
+            event: "marketdata.chart.stream_provider_error",
+            provider: "coinbase",
+            symbol,
+            timeframe,
+            code: normalized.code,
+            reason: normalized.reason,
+            retryable: normalized.retryable,
+          },
+          "chart stream provider request failed",
+        );
+        try {
+          writeEvent({
+            type: "status",
+            symbol,
+            timeframe,
+            state: "stale",
+            freshness: "stale",
+            error: streamErrorMessage(normalized, occurredAt),
+            asOf: lastAsOf,
+            fetchedAt: lastFetchedAt,
+            occurredAt,
+            aggregation: coinbaseAggregationMetadata(timeframe),
+          } satisfies ChartStreamStatusMessage);
+        } catch {
+          cleanup();
+        }
+      }
+    };
+
+    const poll = async (): Promise<void> => {
+      if (closed || polling) {
+        return;
+      }
+      polling = true;
+      try {
+        const streamNowMs = safeDate(clock).getTime();
+        const definition = COINBASE_CHART_TIMEFRAME_DEFINITIONS[timeframe];
+        const timeframeMs = timeframeDurationMs(timeframe);
+        const effectiveLookaheadMs = definition.aggregated
+          ? 0
+          : Math.min(streamLookaheadMs, timeframeMs);
+        const latest = await service.getChartLatestSnapshot(instrument, timeframe, {
+          endMs: streamNowMs + effectiveLookaheadMs,
+        });
+        if (closed) {
+          return;
+        }
+        const snapshot = latest.snapshot;
+        const bars = snapshot.bars;
+        const latestBar = bars[bars.length - 1];
+        if (latestBar === undefined) {
+          throw new MarketProviderError({
+            code: "invalid_payload",
+            reason: "empty_series",
+            message: "Coinbase returned no validated chart bars for the live stream.",
+            retryable: false,
+          });
+        }
+        const occurredAt = safeIso(clock);
+        const asOf = new Date(latestBar.timestampMs).toISOString();
+        const fetchedAt = new Date(latest.fetchedAtMs).toISOString();
+        lastAsOf = asOf;
+        lastFetchedAt = fetchedAt;
+        const hadError = lastStatusState === "stale";
+        if (lastStatusState !== "live" || hadError) {
+          lastStatusState = "live";
+          lastErrorSignature = null;
+          writeEvent({
+            type: "status",
+            symbol,
+            timeframe,
+            state: "live",
+            freshness: "live",
+            error: null,
+            asOf,
+            fetchedAt,
+            occurredAt,
+            aggregation: latest.aggregation,
+          } satisfies ChartStreamStatusMessage);
+        }
+        const changed = bars.filter((bar) => {
+          const signature = lastKnownBars.get(bar.timestampMs);
+          return signature === undefined || signature !== barSignature(bar);
+        });
+        if (changed.length > 0 || hadError || !hasSentBars) {
+          let toSendBars: Array<{
+            readonly timestampMs: number;
+            readonly open: string;
+            readonly high: string;
+            readonly low: string;
+            readonly close: string;
+            readonly volume: string;
+          }>;
+          if (!hasSentBars) {
+            toSendBars = [
+              {
+                timestampMs: latestBar.timestampMs,
+                open: latestBar.open,
+                high: latestBar.high,
+                low: latestBar.low,
+                close: latestBar.close,
+                volume: latestBar.volume,
+              },
+            ];
+          } else {
+            if (
+              !changed.some((bar) => bar.timestampMs === latestBar.timestampMs)
+            ) {
+              changed.push(latestBar);
+            }
+            toSendBars = changed.slice(-5).map((bar) => ({
+              timestampMs: bar.timestampMs,
+              open: bar.open,
+              high: bar.high,
+              low: bar.low,
+              close: bar.close,
+              volume: bar.volume,
+            }));
+          }
+          writeEvent({
+            type: "bars",
+            symbol,
+            timeframe,
+            bars: toSendBars,
+            freshness: "live",
+            asOf,
+            fetchedAt,
+            updateSnapshotId: snapshot.snapshotId,
+            aggregation: latest.aggregation,
+          });
+          hasSentBars = true;
+        }
+        lastKnownBars = new Map(
+          bars.map((bar) => [bar.timestampMs, barSignature(bar)]),
+        );
+      } catch (error) {
+        if (closed) {
+          return;
+        }
+        reportProviderError(error, safeIso(clock));
+      } finally {
+        polling = false;
+        if (!closed) {
+          schedulePoll();
+        }
+      }
+    };
+
+    heartbeatTimer = setInterval(() => {
+      if (!closed && !raw.writableEnded && !raw.destroyed) {
+        try {
+          raw.write(": keep-alive\n\n");
+        } catch {
+          cleanup();
+        }
+      }
+    }, DEFAULT_STREAM_HEARTBEAT_MS);
+    heartbeatTimer.unref?.();
+
+    raw.once("close", cleanup);
+    request.raw.once("aborted", cleanup);
+    void poll();
   });
 
   app.get("/api/market/watchlist", async (_request, reply) => {

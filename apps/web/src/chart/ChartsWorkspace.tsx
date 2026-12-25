@@ -4,9 +4,14 @@ import {
   useRef,
   useState,
   type ReactElement,
+  type ReactNode,
 } from "react";
 import { VelaWorkspace } from "@luxalgo/vela/workspace";
-import type { ChartHistoryResponse } from "@chartheart/shared";
+import type {
+  ChartHistoryResponse,
+  ChartHistoryTimeframe,
+  ChartRangePreset,
+} from "@chartheart/shared";
 import {
   formatDelayTierLabel,
   formatFreshnessLabel,
@@ -15,19 +20,34 @@ import {
   formatUtcTimestamp,
 } from "@chartheart/shared/display";
 import { ApiError } from "../api";
-import { fetchChartHistory } from "./chart-api";
+import { ChartControls } from "./ChartControls";
+import {
+  CHART_HISTORY_TIMEFRAMES,
+  DEFAULT_CHART_RANGE_PRESET,
+  DEFAULT_CHART_TIMEFRAME,
+  fetchChartHistory,
+  toVelaTimeframe,
+} from "./chart-api";
 import type { ChartTheme } from "./chart-theme";
 import {
   ChartEmptyPanel,
   ChartErrorPanel,
   ChartLoadingPanel,
 } from "./ChartStatePanel";
-import { createChartHistoryProvider } from "./vela-provider";
+import {
+  INITIAL_CHART_STREAM_STATE,
+  createChartHistoryProvider,
+  type ChartStreamUiState,
+} from "./vela-provider";
 import { chartheartVelaTheme } from "./vela-theme";
 
 type ChartState =
   | { readonly kind: "loading" }
-  | { readonly kind: "ready"; readonly snapshot: ChartHistoryResponse }
+  | {
+      readonly kind: "ready";
+      readonly snapshot: ChartHistoryResponse;
+      readonly rangePreset: ChartRangePreset;
+    }
   | { readonly kind: "empty"; readonly snapshot: ChartHistoryResponse }
   | {
       readonly kind: "error";
@@ -37,8 +57,27 @@ type ChartState =
 
 type VelaState = "mounting" | "ready" | "error";
 
+interface Selection {
+  readonly symbol: string;
+  readonly timeframe: ChartHistoryTimeframe;
+  readonly rangePreset: ChartRangePreset;
+}
+
 function errorDependency(error: unknown): { message: string; dependency: string } {
   if (error instanceof ApiError) {
+    if (error.code === "unsupported_symbol") {
+      return {
+        message: error.message,
+        dependency:
+          "Coinbase product catalog (symbol is not an available USD spot product)",
+      };
+    }
+    if (error.code === "validation_error" || error.code === "unsupported_timeframe") {
+      return {
+        message: error.message,
+        dependency: "Chartheart chart history contract validation",
+      };
+    }
     if (error.code === "network_error" || error.code === "invalid_response") {
       return {
         message: error.message,
@@ -62,22 +101,47 @@ function errorDependency(error: unknown): { message: string; dependency: string 
   };
 }
 
+function streamStatusLabel(state: ChartStreamUiState): string {
+  switch (state.connection) {
+    case "live":
+      return "Stream live";
+    case "connecting":
+      return "Connecting stream…";
+    case "reconnecting":
+      return "Stream reconnecting…";
+    case "stale":
+      return "Stream stale";
+    case "error":
+      return "Stream error";
+  }
+}
+
 function VelaWorkspaceSurface({
   initialSnapshot,
   snapshot,
+  rangePreset,
   theme,
+  streamState,
+  controls,
   onSnapshot,
+  onStreamState,
 }: {
   readonly initialSnapshot: ChartHistoryResponse;
   readonly snapshot: ChartHistoryResponse;
+  readonly rangePreset: ChartRangePreset;
   readonly theme: ChartTheme;
+  readonly streamState: ChartStreamUiState;
+  readonly controls: ReactNode;
   readonly onSnapshot: (next: ChartHistoryResponse) => void;
+  readonly onStreamState: (state: ChartStreamUiState) => void;
 }): ReactElement {
   const containerRef = useRef<HTMLDivElement>(null);
   const workspaceRef = useRef<VelaWorkspace | null>(null);
   const themeRef = useRef(theme);
   const onSnapshotRef = useRef(onSnapshot);
+  const onStreamStateRef = useRef(onStreamState);
   onSnapshotRef.current = onSnapshot;
+  onStreamStateRef.current = onStreamState;
   const [surfaceState, setSurfaceState] = useState<VelaState>("mounting");
   const [failure, setFailure] = useState<string | null>(null);
 
@@ -92,17 +156,19 @@ function VelaWorkspaceSurface({
     try {
       const provider = createChartHistoryProvider({
         initialSnapshot,
+        rangePreset,
         onSnapshot: (next) => onSnapshotRef.current(next),
+        onStreamState: (next) => onStreamStateRef.current(next),
       });
       workspace = new VelaWorkspace(container, {
         layout: false,
         symbol: `coinbase:${initialSnapshot.symbol}`,
-        timeframe: initialSnapshot.timeframe,
+        timeframe: toVelaTimeframe(initialSnapshot.timeframe),
         bars: Math.max(initialSnapshot.bars.length, 25),
         live: true,
         theme: chartheartVelaTheme(themeRef.current),
         providers: { coinbase: () => provider },
-        timeframes: [initialSnapshot.timeframe],
+        timeframes: CHART_HISTORY_TIMEFRAMES.map(toVelaTimeframe),
         persist: false,
         autofocus: false,
         layoutMode: "desktop",
@@ -142,7 +208,7 @@ function VelaWorkspaceSurface({
         // Vela cleanup is best-effort during route transitions.
       }
     };
-  }, [initialSnapshot]);
+  }, [initialSnapshot, rangePreset]);
 
   useEffect(() => {
     const workspace = workspaceRef.current;
@@ -158,6 +224,24 @@ function VelaWorkspaceSurface({
   }, [theme]);
 
   const latest = snapshot.bars[snapshot.bars.length - 1];
+  const streamProblem =
+    streamState.connection === "reconnecting" ||
+    streamState.connection === "stale" ||
+    streamState.connection === "error";
+  const effectiveFreshness = streamProblem ? "stale" : snapshot.freshness;
+  const streamErrorMessage =
+    streamState.protocolError ??
+    streamState.error ??
+    snapshot.error?.message ??
+    (streamProblem ? "The live chart stream is unavailable." : null);
+  const errorMessage =
+    snapshot.error?.message ??
+    (streamProblem ? streamErrorMessage : null);
+  const rangeLabel = snapshot.coverage.rangePreset ?? rangePreset;
+  const coverageLabel = snapshot.coverage.truncated
+    ? `${snapshot.coverage.returnedBars} of ${snapshot.coverage.requestedBars} bars (bounded)`
+    : `${snapshot.coverage.returnedBars} bars`;
+
   return (
     <div
       className="charts-workspace"
@@ -167,10 +251,23 @@ function VelaWorkspaceSurface({
       data-vela-state={surfaceState}
       data-symbol={snapshot.symbol}
       data-timeframe={snapshot.timeframe}
+      data-range={rangeLabel}
+      data-range-preset={snapshot.coverage.rangePreset ?? ""}
+      data-requested-bars={String(snapshot.coverage.requestedBars)}
+      data-returned-bars={String(snapshot.coverage.returnedBars)}
+      data-truncated={String(snapshot.coverage.truncated)}
+      data-aggregated={String(snapshot.aggregation.aggregated)}
+      data-aggregation={snapshot.aggregation.label}
+      data-source-timeframe={snapshot.aggregation.sourceTimeframe}
+      data-provider-granularity-seconds={
+        snapshot.aggregation.providerGranularitySeconds === null
+          ? ""
+          : String(snapshot.aggregation.providerGranularitySeconds)
+      }
       data-venue={snapshot.venue}
       data-source={snapshot.source}
       data-source-label={snapshot.sourceLabel}
-      data-freshness={snapshot.freshness}
+      data-freshness={effectiveFreshness}
       data-delay-tier={snapshot.delayTier}
       data-bar-count={String(snapshot.bars.length)}
       data-last-price={latest?.close ?? ""}
@@ -178,7 +275,11 @@ function VelaWorkspaceSurface({
         latest === undefined ? "" : String(latest.timestampMs)
       }
       data-snapshot-id={snapshot.snapshotId ?? ""}
+      data-stream-state={streamState.connection}
+      data-stream-update-id={streamState.updateSnapshotId ?? ""}
+      data-stream-updated-at={streamState.updatedAt ?? ""}
     >
+      {controls}
       {latest === undefined ? null : (
         <div
           className="charts-legend"
@@ -194,27 +295,50 @@ function VelaWorkspaceSurface({
             >
               {snapshot.symbol}
             </span>
-            <span className="charts-legend-name">{snapshot.name}</span>
+            <span
+              className="charts-legend-name"
+              data-testid="chart-legend-name"
+            >
+              {snapshot.name}
+            </span>
             <span className="badge" data-testid="chart-legend-timeframe">
               {snapshot.timeframe}
             </span>
-            <span className="badge" data-testid="chart-legend-venue">
+            <span
+              className="badge"
+              data-testid="chart-legend-venue"
+            >
               {snapshot.venue}
             </span>
             <span className="badge" data-testid="chart-legend-source">
               {snapshot.sourceLabel}
             </span>
             <span
+              className="badge"
+              data-testid="chart-legend-aggregation"
+              data-aggregated={String(snapshot.aggregation.aggregated)}
+            >
+              {snapshot.aggregation.label}
+            </span>
+            <span
+              className="badge"
+              data-testid="chart-legend-range"
+              data-range={rangeLabel}
+              data-truncated={String(snapshot.coverage.truncated)}
+            >
+              {rangeLabel} · {coverageLabel}
+            </span>
+            <span
               className={
-                snapshot.freshness === "live"
+                effectiveFreshness === "live"
                   ? "badge badge-up"
                   : "badge badge-warn"
               }
               data-testid="chart-legend-freshness"
-              data-freshness={snapshot.freshness}
+              data-freshness={effectiveFreshness}
             >
               <span className="dot" aria-hidden="true" />
-              {formatFreshnessLabel(snapshot.freshness)}
+              {formatFreshnessLabel(effectiveFreshness)}
             </span>
             <span className="badge" data-testid="chart-legend-delay">
               {formatDelayTierLabel(snapshot.delayTier)}
@@ -239,6 +363,7 @@ function VelaWorkspaceSurface({
               data-high={latest.high}
               data-low={latest.low}
               data-close={latest.close}
+              data-volume={latest.volume}
               data-timestamp={String(latest.timestampMs)}
             >
               O {formatPrice(latest.open, snapshot.precision, snapshot.currency)} ·
@@ -261,10 +386,45 @@ function VelaWorkspaceSurface({
           </div>
         </div>
       )}
-      {snapshot.error === null ? null : (
-        <p className="alert alert-warn charts-stale-note" role="alert">
-          Coinbase refresh failed; showing cached validated bars labelled{" "}
-          {formatFreshnessLabel(snapshot.freshness)} ({snapshot.error.message}).
+      <div className="charts-stream-row">
+        <span
+          className={
+            streamProblem
+              ? "badge badge-warn"
+              : "badge badge-up"
+          }
+          data-testid="chart-stream-status"
+          data-stream-state={streamState.connection}
+          data-error={streamState.error ?? ""}
+          role="status"
+          aria-live="polite"
+        >
+          <span className="dot" aria-hidden="true" />
+          {streamStatusLabel(streamState)}
+        </span>
+        {streamState.protocolError === null ? null : (
+          <span
+            className="charts-stream-protocol small"
+            role="alert"
+            data-testid="chart-stream-protocol-error"
+          >
+            {streamState.protocolError}
+          </span>
+        )}
+        {streamState.error === null ? null : (
+          <span className="charts-stream-detail small muted">
+            {streamState.error}
+          </span>
+        )}
+      </div>
+      {errorMessage === null ? null : (
+        <p
+          className="alert alert-warn charts-stale-note"
+          role="status"
+          data-testid="chart-stale-note"
+        >
+          Showing the last validated bars labelled{" "}
+          {formatFreshnessLabel(effectiveFreshness)} (not live): {errorMessage}
         </p>
       )}
       {failure === null ? null : (
@@ -288,7 +448,8 @@ function VelaWorkspaceSurface({
         <span data-testid="chart-data-attribution">
           Data: {snapshot.sourceLabel} · {snapshot.venue} venue ·{" "}
           {snapshot.symbol} · {snapshot.timeframe} ·{" "}
-          {formatFreshnessLabel(snapshot.freshness)}
+          {snapshot.aggregation.label} · {rangeLabel} range ·{" "}
+          {formatFreshnessLabel(effectiveFreshness)}
           {latest === undefined
             ? ""
             : ` · last bar ${formatUtcTimestamp(latest.timestampMs)}`}
@@ -318,26 +479,65 @@ function VelaWorkspaceSurface({
   );
 }
 
+function buildChartsUrl(selection: Selection): string {
+  const params = new URLSearchParams({
+    symbol: selection.symbol,
+    timeframe: selection.timeframe,
+    range: selection.rangePreset,
+  });
+  return `/charts?${params.toString()}`;
+}
+
 export default function ChartsWorkspace({
   symbol,
+  timeframe = DEFAULT_CHART_TIMEFRAME,
+  rangePreset = DEFAULT_CHART_RANGE_PRESET,
   theme,
+  onNavigate,
 }: {
   readonly symbol: string;
+  readonly timeframe?: ChartHistoryTimeframe;
+  readonly rangePreset?: ChartRangePreset;
   readonly theme: ChartTheme;
+  readonly onNavigate?: (to: string) => void;
 }): ReactElement {
+  const [selection, setSelection] = useState<Selection>({
+    symbol,
+    timeframe,
+    rangePreset,
+  });
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
   const [state, setState] = useState<ChartState>({ kind: "loading" });
   const [reloadToken, setReloadToken] = useState(0);
   const [displaySnapshot, setDisplaySnapshot] =
     useState<ChartHistoryResponse | null>(null);
-  const onSnapshot = useCallback((next: ChartHistoryResponse) => {
-    setDisplaySnapshot(next);
-  }, []);
+  const [streamState, setStreamState] = useState<ChartStreamUiState>(
+    INITIAL_CHART_STREAM_STATE,
+  );
+
+  useEffect(() => {
+    setSelection((current) =>
+      current.symbol === symbol &&
+      current.timeframe === timeframe &&
+      current.rangePreset === rangePreset
+        ? current
+        : { symbol, timeframe, rangePreset },
+    );
+  }, [symbol, timeframe, rangePreset]);
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     setState({ kind: "loading" });
     setDisplaySnapshot(null);
-    void fetchChartHistory(symbol)
+    setStreamState(INITIAL_CHART_STREAM_STATE);
+    void fetchChartHistory(
+      selection.symbol,
+      selection.timeframe,
+      selection.rangePreset,
+      { signal: controller.signal },
+    )
       .then((snapshot) => {
         if (cancelled) {
           return;
@@ -346,7 +546,11 @@ export default function ChartsWorkspace({
         if (snapshot.status === "empty" || snapshot.bars.length === 0) {
           setState({ kind: "empty", snapshot });
         } else {
-          setState({ kind: "ready", snapshot });
+          setState({
+            kind: "ready",
+            snapshot,
+            rangePreset: selection.rangePreset,
+          });
         }
       })
       .catch((error: unknown) => {
@@ -362,12 +566,71 @@ export default function ChartsWorkspace({
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [symbol, reloadToken]);
+  }, [selection.symbol, selection.timeframe, selection.rangePreset, reloadToken]);
 
   const retry = useCallback(() => {
     setReloadToken((token) => token + 1);
   }, []);
+
+  const onSnapshot = useCallback((next: ChartHistoryResponse) => {
+    setDisplaySnapshot(next);
+  }, []);
+
+  const onStreamState = useCallback((next: ChartStreamUiState) => {
+    setStreamState(next);
+  }, []);
+
+  const active =
+    displaySnapshot ??
+    (state.kind === "ready" || state.kind === "empty" ? state.snapshot : null);
+
+  const applySelection = useCallback(
+    (next: Selection) => {
+      selectionRef.current = next;
+      setSelection(next);
+      setState({ kind: "loading" });
+      setDisplaySnapshot(null);
+      setStreamState(INITIAL_CHART_STREAM_STATE);
+      onNavigate?.(buildChartsUrl(next));
+    },
+    [onNavigate],
+  );
+
+  const controlsFor = (
+    currentSnapshot: ChartHistoryResponse | null,
+  ): ReactElement => {
+    const displayed = currentSnapshot ?? active;
+    const base =
+      displayed === null
+        ? selectionRef.current
+        : {
+            symbol: displayed.symbol,
+            timeframe: displayed.timeframe,
+            rangePreset:
+              displayed.coverage.rangePreset ?? selectionRef.current.rangePreset,
+          };
+    return (
+      <ChartControls
+        symbol={displayed?.symbol ?? selection.symbol}
+        timeframe={displayed?.timeframe ?? selection.timeframe}
+        rangePreset={
+          displayed?.coverage.rangePreset ?? selection.rangePreset
+        }
+        snapshot={displayed}
+        onSelectSymbol={(nextSymbol) => {
+          applySelection({ ...base, symbol: nextSymbol });
+        }}
+        onSelectTimeframe={(nextTimeframe) => {
+          applySelection({ ...base, timeframe: nextTimeframe });
+        }}
+        onSelectRange={(nextRange) => {
+          applySelection({ ...base, rangePreset: nextRange });
+        }}
+      />
+    );
+  };
 
   if (state.kind === "loading") {
     return (
@@ -375,9 +638,16 @@ export default function ChartsWorkspace({
         className="charts-workspace-shell"
         data-testid="chart-workspace"
         data-chart-state="loading"
-        data-symbol={symbol}
+        data-symbol={selection.symbol}
+        data-timeframe={selection.timeframe}
+        data-range={selection.rangePreset}
       >
-        <ChartLoadingPanel symbol={symbol} />
+        {controlsFor(null)}
+        <ChartLoadingPanel
+          symbol={selection.symbol}
+          timeframe={selection.timeframe}
+          rangePreset={selection.rangePreset}
+        />
       </div>
     );
   }
@@ -387,10 +657,13 @@ export default function ChartsWorkspace({
         className="charts-workspace-shell"
         data-testid="chart-workspace"
         data-chart-state="error"
-        data-symbol={symbol}
+        data-symbol={selection.symbol}
+        data-timeframe={selection.timeframe}
+        data-range={selection.rangePreset}
       >
+        {controlsFor(null)}
         <ChartErrorPanel
-          symbol={symbol}
+          symbol={selection.symbol}
           message={state.message}
           dependency={state.dependency}
           onRetry={retry}
@@ -404,10 +677,14 @@ export default function ChartsWorkspace({
         className="charts-workspace-shell"
         data-testid="chart-workspace"
         data-chart-state="empty"
-        data-symbol={symbol}
+        data-symbol={selection.symbol}
+        data-timeframe={selection.timeframe}
+        data-range={selection.rangePreset}
       >
+        {controlsFor(state.snapshot)}
         <ChartEmptyPanel
           symbol={state.snapshot.symbol}
+          timeframe={state.snapshot.timeframe}
           title={`No validated Coinbase bars for ${state.snapshot.symbol}`}
           message={`Coinbase returned no validated ${state.snapshot.timeframe} bars for ${state.snapshot.symbol}. The chart stays empty instead of showing placeholder candles.`}
           dependency="Coinbase market data provider (empty bar series)"
@@ -417,13 +694,20 @@ export default function ChartsWorkspace({
   }
   const display = displaySnapshot ?? state.snapshot;
   return (
-    <div className="charts-workspace-shell" data-testid="chart-workspace-ready-shell">
+    <div
+      className="charts-workspace-shell"
+      data-testid="chart-workspace-ready-shell"
+    >
       <VelaWorkspaceSurface
-        key={`${state.snapshot.symbol}:${state.snapshot.timeframe}`}
+        key={`${state.snapshot.symbol}:${state.snapshot.timeframe}:${state.rangePreset}:${String(reloadToken)}`}
         initialSnapshot={state.snapshot}
         snapshot={display}
+        rangePreset={state.rangePreset}
         theme={theme}
+        streamState={streamState}
+        controls={controlsFor(display)}
         onSnapshot={onSnapshot}
+        onStreamState={onStreamState}
       />
     </div>
   );

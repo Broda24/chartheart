@@ -110,7 +110,15 @@ const serverEnvSchema = z.object({
   CHARTHEART_COINBASE_TIMEOUT_MS: marketDurationSchema,
   CHARTHEART_COINBASE_POLL_INTERVAL_MS: marketDurationSchema,
   CHARTHEART_COINBASE_STALE_AFTER_MS: marketDurationSchema,
+  CHARTHEART_CHART_STREAM_POLL_INTERVAL_MS: marketDurationSchema,
+  CHARTHEART_CHART_STREAM_LOOKAHEAD_MS: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().min(0).max(86_400_000).optional(),
+  ),
 });
+
+export const DEFAULT_CHART_STREAM_POLL_INTERVAL_MS = 3_000;
+export const DEFAULT_CHART_STREAM_LOOKAHEAD_MS = 0;
 
 export interface CoinbaseQuoteConfig {
   readonly baseUrl: string;
@@ -138,6 +146,8 @@ export interface ServerConfig {
   readonly vaultKeyFile?: string;
   readonly auth: AuthRuntimeConfig;
   readonly coinbase: CoinbaseQuoteConfig;
+  readonly chartStreamPollIntervalMs: number;
+  readonly chartStreamLookaheadMs: number;
 }
 
 export interface WorkerConfig {
@@ -321,6 +331,8 @@ export function parseServerConfig(
     vaultKeyFile?: string;
     auth: AuthRuntimeConfig;
     coinbase: CoinbaseQuoteConfig;
+    chartStreamPollIntervalMs: number;
+    chartStreamLookaheadMs: number;
   } = {
     databaseUrl: parsed.DATABASE_URL,
     port: parsed.CHARTHEART_PORT,
@@ -328,6 +340,12 @@ export function parseServerConfig(
     logLevel: parsed.LOG_LEVEL,
     auth: parseAuthConfig(parsed, options),
     coinbase: parseCoinbaseConfig(parsed),
+    chartStreamPollIntervalMs:
+      parsed.CHARTHEART_CHART_STREAM_POLL_INTERVAL_MS ??
+      DEFAULT_CHART_STREAM_POLL_INTERVAL_MS,
+    chartStreamLookaheadMs:
+      parsed.CHARTHEART_CHART_STREAM_LOOKAHEAD_MS ??
+      DEFAULT_CHART_STREAM_LOOKAHEAD_MS,
   };
   if (parsed.CHARTHEART_WEB_DIST !== undefined) {
     config.webDistDir = parsed.CHARTHEART_WEB_DIST;

@@ -269,7 +269,9 @@ other mutations.
 | `POST` | `/api/market/watchlist` | Add a catalog symbol `{ "symbol": "BTC-USD" }`; audited as `watchlist.symbol.added` |
 | `DELETE` | `/api/market/watchlist/:symbol` | Remove a persisted symbol; audited as `watchlist.symbol.removed` |
 | `GET` | `/api/market/movers` | Crypto majors top-3 (Coinbase candles) and US large caps top-3 (Alpaca BYOK), with explicit gaps/partial coverage for missing inputs |
-| `GET` | `/api/market/chart/bars?symbol=BTC-USD&timeframe=1h` | Validated canonical Coinbase chart bars with source, venue, symbol, timeframe, delay tier, freshness, as-of/fetched timestamps and snapshot identity; explicit 502/503 provider errors and stale-labelled cached bars |
+| `GET` | `/api/market/chart/bars?symbol=BTC-USD&timeframe=1h&range=1M` | Validated deep paginated Coinbase chart bars (`1D/1W/1M/3M` ranges; direct `5m/15m/1h/6h/1d` + aggregated `2h/4h/12h`) with aggregation/coverage metadata, snapshot identity, explicit 502/503 errors and stale-labelled cached bars |
+| `GET` | `/api/market/chart/symbols?query=link&limit=12` | Coinbase product search from the validated official `/products` payload (symbol, name, base/quote, precision, tick size) |
+| `GET` | `/api/market/chart/stream?symbol=BTC-USD&timeframe=1h` | Authenticated SSE chart stream emitting validated `status` (`live`/`stale` with safe error) and `bars` (forming candle/new bar) events with reconnect/backfill support |
 | `GET` | `/api/macro/regime` | Deterministic Macro-Regime-Score snapshot with inputs, weights, scores, sources, timestamps, readings, releases and gaps |
 | `GET` | `/api/news/calendar` | Official Federal Reserve RSS news and validated Treasury/Fed H.10/BLS/BEA macro-release calendar with official allowlisted links, timestamps, release details and explicit BLS/BEA key-missing placeholders/gaps |
 
@@ -281,14 +283,19 @@ Alpaca BYOK credentials inside the server, US 10Y comes from the official
 Treasury Daily Treasury Par Yield Curve CSV, and the DXY proxy comes from the
 Federal Reserve H.10 broad dollar index CSV. Missing keys/sources render
 explicit gaps with no fabricated values; provider failures label cached values
-stale, never live. The SPA exposes `/charts?symbol=...` as the lazy-loaded
-Vela™ chart workspace (default `BTC-USD`, 1h Coinbase bars via
-`GET /api/market/chart/bars`) with accessible symbol/timeframe/venue legend,
-dark/light host tokens, visible Vela attribution plus shipped
-NOTICE/LICENSE files (`/third-party-notices.txt`, `/vela-LICENSE.txt`,
-`/vela-NOTICE.txt`, `licenses/vela/` in the image) and explicit loading/error/
-empty states. Deeper history, live streaming and symbol search arrive in the
-next M2 ticket; Alpaca-backed symbols show an explicit gap for now.
+stale, never live. The SPA exposes `/charts?symbol=...&timeframe=...&range=...`
+as the lazy-loaded Vela™ chart workspace (default `BTC-USD`, 1h, 1M range via
+`GET /api/market/chart/bars`) with visible Coinbase symbol search, timeframe
+selector, range presets, stream status, deep paginated Coinbase history
+(fixing the 299-bar stop), deterministic aggregation labels, live forming/new
+bar SSE updates with reconnect/backfill, accessible legend labels, dark/light
+host tokens, visible Vela attribution plus shipped NOTICE/LICENSE files
+(`/third-party-notices.txt`, `/vela-LICENSE.txt`, `/vela-NOTICE.txt`,
+`licenses/vela/` in the image) and explicit loading/error/empty/unsupported
+states. Alpaca-backed symbols still show an explicit gap for now. Chart stream
+polling defaults to 3 s (`CHARTHEART_CHART_STREAM_POLL_INTERVAL_MS`) and the
+lookahead override defaults to 0 (`CHARTHEART_CHART_STREAM_LOOKAHEAD_MS`,
+used only by the deterministic fixture E2E).
 
 The complete Market Pulse home also renders the official news/release calendar
 from `GET /api/news/calendar` (Admin session required, `Cache-Control:

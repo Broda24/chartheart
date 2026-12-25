@@ -155,6 +155,8 @@ async function main(): Promise<void> {
     macroRegimeService: macroService,
     watchlistStore,
     marketDataService,
+    chartStreamPollIntervalMs: config.chartStreamPollIntervalMs,
+    chartStreamLookaheadMs: config.chartStreamLookaheadMs,
     ...(config.webDistDir === undefined ? {} : { webDistDir: config.webDistDir }),
   });
 
@@ -207,6 +209,8 @@ async function main(): Promise<void> {
         marketSource: "coinbase",
         marketPollIntervalMs: config.coinbase.pollIntervalMs,
         marketStaleAfterMs: config.coinbase.staleAfterMs,
+        chartStreamPollIntervalMs: config.chartStreamPollIntervalMs,
+        chartStreamLookaheadMs: config.chartStreamLookaheadMs,
         macroRefreshMs: macroConfig.refreshMs,
       },
       "app service listening",

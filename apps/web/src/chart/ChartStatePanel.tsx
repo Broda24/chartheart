@@ -2,8 +2,12 @@ import type { ReactElement } from "react";
 
 export function ChartLoadingPanel({
   symbol,
+  timeframe = "1h",
+  rangePreset = "1M",
 }: {
   readonly symbol: string;
+  readonly timeframe?: string;
+  readonly rangePreset?: string;
 }): ReactElement {
   return (
     <div
@@ -18,7 +22,8 @@ export function ChartLoadingPanel({
         <div>
           <h2>Loading Vela chart workspace…</h2>
           <p className="muted">
-            Loading validated Coinbase bars for {symbol} (1h timeframe).
+            Loading validated Coinbase bars for {symbol} ({timeframe} timeframe ·{" "}
+            {rangePreset} range).
           </p>
         </div>
       </div>
@@ -88,11 +93,13 @@ export function ChartErrorPanel({
 
 export function ChartEmptyPanel({
   symbol,
+  timeframe = "1h",
   title,
   message,
   dependency,
 }: {
   readonly symbol: string;
+  readonly timeframe?: string;
   readonly title: string;
   readonly message: string;
   readonly dependency: string;
@@ -118,8 +125,8 @@ export function ChartEmptyPanel({
         production paths.
       </p>
       <p className="small muted">
-        Requested symbol: <span className="mono">{symbol}</span> · timeframe
-        1h · venue Coinbase.
+        Requested symbol: <span className="mono">{symbol}</span> · timeframe{" "}
+        {timeframe} · venue Coinbase.
       </p>
     </div>
   );

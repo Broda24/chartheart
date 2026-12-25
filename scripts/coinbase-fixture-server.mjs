@@ -39,9 +39,26 @@ const MARKET_MODES = ["valid", "error", "sparse", "invalid"];
 
 let state = { ...DEFAULT_STATE };
 let requestCount = 0;
+let chartClockOffsetMs = 0;
+const chartOverrides = new Map();
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
+const SUPPORTED_GRANULARITIES = new Set([60, 300, 900, 3600, 21600, 86400]);
+const CHART_TIMEFRAME_GRANULARITY = Object.freeze({
+  "5m": 300,
+  "15m": 900,
+  "1h": 3_600,
+  "6h": 21_600,
+  "1d": 86_400,
+});
+const CHART_RANGE_DURATION_MS = Object.freeze({
+  "1D": DAY_MS,
+  "1W": 7 * DAY_MS,
+  "1M": 30 * DAY_MS,
+  "3M": 90 * DAY_MS,
+});
+const MAX_CHART_HISTORY_BARS = 5_000;
 
 const CRYPTO_SPECS = Object.freeze({
   "BTC-USD": {
@@ -80,9 +97,35 @@ const CRYPTO_SPECS = Object.freeze({
     low: "2.3000",
     high: "2.4200",
   },
+  "LTC-USD": {
+    symbol: "LTC-USD",
+    name: "Litecoin",
+    precision: 2,
+    prevClose: "100.00",
+    lastClose: "104.25",
+    low: "98.50",
+    high: "105.00",
+  },
+  "LINK-USD": {
+    symbol: "LINK-USD",
+    name: "Chainlink",
+    precision: 2,
+    prevClose: "21.00",
+    lastClose: "22.84",
+    low: "20.80",
+    high: "23.10",
+  },
 });
 
 const CRYPTO_ORDER = ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD"];
+const PRODUCT_ORDER = [
+  "BTC-USD",
+  "ETH-USD",
+  "SOL-USD",
+  "XRP-USD",
+  "LTC-USD",
+  "LINK-USD",
+];
 
 const ALPACA_SPECS = Object.freeze({
   SPY: { name: "SPDR S&P 500 ETF Trust", assetClass: "us_etf", prev: "590.00", last: "594.50", low: "588.00", high: "595.20" },
@@ -222,6 +265,144 @@ function buildSeries(def, precision, endMs) {
       dayLow: formatScaledFixed(low, precision),
       dayHigh: formatScaledFixed(high, precision),
     },
+  };
+}
+
+function productPayload(spec) {
+  const base = spec.symbol.split("-")[0] ?? spec.symbol;
+  return {
+    id: spec.symbol,
+    base_currency: base,
+    quote_currency: "USD",
+    display_name: spec.name,
+    status: "online",
+    trading_disabled: false,
+    quote_increment: spec.precision === 4 ? "0.0001" : "0.01",
+    base_increment: "0.00000001",
+    base_min_size: "0.0001",
+    base_max_size: "1000000",
+    min_market_funds: "1",
+    max_market_funds: "1000000",
+    margin_enabled: false,
+    post_only: false,
+    limit_only: false,
+    cancel_only: false,
+    auction_mode: false,
+    fx_stablecoin: false,
+  };
+}
+
+function deepCloseScaled(spec, granularityMs, offset) {
+  const precision = spec.precision;
+  const prev = parseScaled(spec.prevClose, precision);
+  const last = parseScaled(spec.lastClose, precision);
+  if (offset === 0) {
+    return last;
+  }
+  const hoursAgo = offset * (granularityMs / HOUR_MS);
+  const noise = Math.round(
+    prev *
+      0.0005 *
+      Math.sin(offset * 0.37) *
+      Math.sin(offset * 0.11 + 0.4),
+  );
+  let value;
+  if (hoursAgo <= 24) {
+    value = prev + Math.round((last - prev) * (1 - hoursAgo / 24)) + noise;
+  } else {
+    const swing =
+      Math.sin((hoursAgo - 24) * 0.021) * Math.sin(offset * 0.053);
+    value = prev + Math.round(prev * 0.025 * swing) + noise;
+  }
+  return Math.max(1, value);
+}
+
+function applyChartOverrides(symbol, granularitySeconds, bars) {
+  let previousCloseScaled = null;
+  for (const bar of bars) {
+    const override = chartOverrides.get(
+      `${symbol}:${granularitySeconds}:${bar.timestampMs}`,
+    );
+    let open = previousCloseScaled ?? bar.openScaled;
+    let close = override?.closeScaled ?? bar.closeScaled;
+    if (override?.openScaled !== undefined) {
+      open = override.openScaled;
+    }
+    let high = override?.highScaled ?? bar.highScaled;
+    let low = override?.lowScaled ?? bar.lowScaled;
+    high = Math.max(high, open, close);
+    low = Math.max(1, Math.min(low, open, close));
+    const volume =
+      override?.volume !== undefined ? String(override.volume) : bar.volume;
+    bar.openScaled = open;
+    bar.highScaled = high;
+    bar.lowScaled = low;
+    bar.closeScaled = close;
+    bar.volume = volume;
+    previousCloseScaled = close;
+  }
+}
+
+function buildDeepAscendingBars(spec, granularitySeconds, startMs, endMs) {
+  if (endMs <= startMs) {
+    return [];
+  }
+  const granularityMs = granularitySeconds * 1_000;
+  const latestOpenMs =
+    Math.floor((Date.now() + chartClockOffsetMs) / granularityMs) *
+    granularityMs;
+  const firstTimestamp = Math.ceil(startMs / granularityMs) * granularityMs;
+  const lastTimestamp = Math.min(
+    latestOpenMs,
+    Math.floor((endMs - 1) / granularityMs) * granularityMs,
+  );
+  if (lastTimestamp < firstTimestamp) {
+    return [];
+  }
+  const oldestOffset = (latestOpenMs - firstTimestamp) / granularityMs;
+  const newestOffset = (latestOpenMs - lastTimestamp) / granularityMs;
+  const base = parseScaled(spec.prevClose, spec.precision);
+  const bars = [];
+  for (let offset = oldestOffset; offset >= newestOffset; offset -= 1) {
+    const timestampMs = latestOpenMs - offset * granularityMs;
+    const closeScaled = deepCloseScaled(spec, granularityMs, offset);
+    const openScaled = deepCloseScaled(spec, granularityMs, offset + 1);
+    let highScaled;
+    let lowScaled;
+    if (offset === 0) {
+      highScaled = parseScaled(spec.high, spec.precision);
+      lowScaled = parseScaled(spec.low, spec.precision);
+    } else {
+      const wick = Math.max(
+        1,
+        Math.round(base * 0.0006 * (0.5 + Math.abs(Math.sin(offset * 0.41)))),
+      );
+      highScaled = Math.max(openScaled, closeScaled) + wick;
+      lowScaled = Math.max(1, Math.min(openScaled, closeScaled) - wick);
+    }
+    highScaled = Math.max(highScaled, openScaled, closeScaled);
+    lowScaled = Math.max(1, Math.min(lowScaled, openScaled, closeScaled));
+    bars.push({
+      timestampMs,
+      openScaled,
+      highScaled,
+      lowScaled,
+      closeScaled,
+      volume: String(100 + ((offset * 7) % 500)),
+    });
+  }
+  applyChartOverrides(spec.symbol, granularitySeconds, bars);
+  return bars;
+}
+
+function formatDeepBar(spec, bar) {
+  return {
+    timestampMs: bar.timestampMs,
+    open: formatScaledFixed(bar.openScaled, spec.precision),
+    high: formatScaledFixed(bar.highScaled, spec.precision),
+    low: formatScaledFixed(bar.lowScaled, spec.precision),
+    close: formatScaledFixed(bar.closeScaled, spec.precision),
+    volume: bar.volume,
   };
 }
 
@@ -485,38 +666,45 @@ function marketFailure(response) {
   return false;
 }
 
-function buildFixtureChart(symbol, timeframe) {
-  if (timeframe !== "1h") {
+function buildFixtureChart(symbol, timeframe, range = "1M") {
+  const granularitySeconds = CHART_TIMEFRAME_GRANULARITY[timeframe];
+  const rangeDurationMs = CHART_RANGE_DURATION_MS[range];
+  if (granularitySeconds === undefined || rangeDurationMs === undefined) {
     return null;
   }
   const spec = CRYPTO_SPECS[symbol];
   if (spec === undefined) {
     return null;
   }
-  const nowHourMs = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
-  const series = buildSeries(spec, spec.precision, nowHourMs);
+  const granularityMs = granularitySeconds * 1_000;
+  const requestedBars = Math.max(1, Math.ceil(rangeDurationMs / granularityMs));
+  const targetBars = Math.min(requestedBars, MAX_CHART_HISTORY_BARS);
+  const latestOpenMs =
+    Math.floor((Date.now() + chartClockOffsetMs) / granularityMs) *
+    granularityMs;
+  const startMs = latestOpenMs - (targetBars - 1) * granularityMs;
+  const bars = buildDeepAscendingBars(
+    spec,
+    granularitySeconds,
+    startMs,
+    latestOpenMs + granularityMs,
+  );
   return {
     symbol,
     name: spec.name,
     timeframe,
+    range,
     source: "coinbase",
     sourceLabel: "Coinbase",
     venue: "Coinbase",
     delayTier: "real-time",
     precision: spec.precision,
     currency: "USD",
-    bars: series.ascending.map((bar) => ({
-      timestampMs: bar.timestampMs,
-      open: formatScaledFixed(bar.openScaled, spec.precision),
-      high: formatScaledFixed(bar.highScaled, spec.precision),
-      low: formatScaledFixed(bar.lowScaled, spec.precision),
-      close: formatScaledFixed(bar.closeScaled, spec.precision),
-      volume: String(bar.volume),
-    })),
+    bars: bars.map((bar) => formatDeepBar(spec, bar)),
   };
 }
 
-function handleCryptoCandles(response, symbol) {
+function handleCryptoCandles(response, symbol, url) {
   requestCount += 1;
   if (marketFailure(response)) {
     return;
@@ -526,17 +714,206 @@ function handleCryptoCandles(response, symbol) {
     sendJson(response, 404, { error: { message: "unsupported fixture symbol" } });
     return;
   }
-  const nowHourMs = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
-  const series = buildSeries(spec, spec.precision, nowHourMs);
-  const candles = [...series.ascending].reverse().map((bar) => [
+  const startRaw = url.searchParams.get("start");
+  const endRaw = url.searchParams.get("end");
+  const granularityRaw = url.searchParams.get("granularity");
+  if (startRaw === null && endRaw === null) {
+    if (granularityRaw !== "3600" && granularityRaw !== null) {
+      sendJson(response, 400, { error: { message: "unsupported granularity" } });
+      return;
+    }
+    const nowHourMs = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
+    const series = buildSeries(spec, spec.precision, nowHourMs);
+    const candles = [...series.ascending].reverse().map((bar) => [
+      Math.floor(bar.timestampMs / 1000),
+      scaledToNumber(bar.lowScaled, spec.precision),
+      scaledToNumber(bar.highScaled, spec.precision),
+      scaledToNumber(bar.openScaled, spec.precision),
+      scaledToNumber(bar.closeScaled, spec.precision),
+      bar.volume,
+    ]);
+    sendJson(response, 200, candles);
+    return;
+  }
+  if (startRaw === null || endRaw === null) {
+    sendJson(response, 400, { error: { message: "incomplete candle window" } });
+    return;
+  }
+  const granularitySeconds = Number(granularityRaw ?? "");
+  if (!SUPPORTED_GRANULARITIES.has(granularitySeconds)) {
+    sendJson(response, 400, { error: { message: "unsupported granularity" } });
+    return;
+  }
+  const startMs = Date.parse(startRaw);
+  const endMs = Date.parse(endRaw);
+  if (
+    !Number.isFinite(startMs) ||
+    !Number.isFinite(endMs) ||
+    endMs <= startMs
+  ) {
+    sendJson(response, 400, { error: { message: "invalid candle window" } });
+    return;
+  }
+  const bars = buildDeepAscendingBars(
+    spec,
+    granularitySeconds,
+    startMs,
+    endMs,
+  );
+  const page = bars.slice(Math.max(0, bars.length - 300));
+  const candles = [...page].reverse().map((bar) => [
     Math.floor(bar.timestampMs / 1000),
     scaledToNumber(bar.lowScaled, spec.precision),
     scaledToNumber(bar.highScaled, spec.precision),
     scaledToNumber(bar.openScaled, spec.precision),
     scaledToNumber(bar.closeScaled, spec.precision),
-    bar.volume,
+    Number(bar.volume),
   ]);
   sendJson(response, 200, candles);
+}
+
+function handleProducts(response) {
+  requestCount += 1;
+  if (marketFailure(response)) {
+    return;
+  }
+  sendJson(
+    response,
+    200,
+    PRODUCT_ORDER.map((symbol) => productPayload(CRYPTO_SPECS[symbol])),
+  );
+}
+
+function handleProduct(response, symbol) {
+  requestCount += 1;
+  if (marketFailure(response)) {
+    return;
+  }
+  const spec = CRYPTO_SPECS[symbol];
+  if (spec === undefined) {
+    sendJson(response, 404, { error: { message: "unsupported fixture product" } });
+    return;
+  }
+  sendJson(response, 200, productPayload(spec));
+}
+
+function parsePositiveScaledValue(value, precision, label) {
+  if (typeof value !== "string" && typeof value !== "number") {
+    throw new Error(`${label} must be a positive number`);
+  }
+  const text = String(value).trim();
+  if (text.length === 0) {
+    throw new Error(`${label} must be a positive number`);
+  }
+  if (typeof value === "string" && !/^\d+(?:\.\d+)?$/.test(text)) {
+    throw new Error(`${label} must be a positive decimal number`);
+  }
+  const parsed =
+    typeof value === "string"
+      ? parseScaled(text, precision)
+      : Math.round(Number(value) * 10 ** precision);
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`${label} must be a positive number`);
+  }
+  return parsed;
+}
+
+async function handleChartTick(request, response) {
+  try {
+    const body = await readJsonBody(request);
+    const allowed = ["symbol", "granularity", "open", "high", "low", "close", "volume"];
+    for (const key of Object.keys(body)) {
+      if (!allowed.includes(key)) {
+        sendJson(response, 400, { error: "unsupported chart tick field" });
+        return;
+      }
+    }
+    const symbol = typeof body.symbol === "string" ? body.symbol : "BTC-USD";
+    const spec = CRYPTO_SPECS[symbol];
+    if (spec === undefined) {
+      sendJson(response, 400, { error: "unsupported fixture symbol" });
+      return;
+    }
+    const granularitySeconds = Number(body.granularity ?? 3600);
+    if (!SUPPORTED_GRANULARITIES.has(granularitySeconds)) {
+      sendJson(response, 400, { error: "unsupported granularity" });
+      return;
+    }
+    const update = {};
+    for (const field of ["open", "high", "low", "close"]) {
+      if (body[field] !== undefined) {
+        update[`${field}Scaled`] = parsePositiveScaledValue(
+          body[field],
+          spec.precision,
+          field,
+        );
+      }
+    }
+    if (body.volume !== undefined) {
+      const volume = Number(body.volume);
+      if (!Number.isFinite(volume) || volume < 0) {
+        throw new Error("volume must be a non-negative number");
+      }
+      update.volume = volume;
+    }
+    if (Object.keys(update).length === 0) {
+      sendJson(response, 400, { error: "chart tick requires at least one price field" });
+      return;
+    }
+    const granularityMs = granularitySeconds * 1_000;
+    const timestampMs =
+      Math.floor((Date.now() + chartClockOffsetMs) / granularityMs) *
+      granularityMs;
+    const key = `${symbol}:${granularitySeconds}:${timestampMs}`;
+    const previous = chartOverrides.get(key) ?? {};
+    chartOverrides.set(key, { ...previous, ...update });
+    sendJson(response, 200, {
+      ok: true,
+      symbol,
+      granularity: granularitySeconds,
+      timestampMs,
+      overrides: chartOverrides.size,
+    });
+  } catch (error) {
+    sendJson(response, 400, {
+      error: error instanceof Error ? error.message : "invalid chart tick body",
+    });
+  }
+}
+
+async function handleChartAppend(request, response) {
+  try {
+    const body = await readJsonBody(request);
+    const allowed = ["symbol", "granularity"];
+    for (const key of Object.keys(body)) {
+      if (!allowed.includes(key)) {
+        sendJson(response, 400, { error: "unsupported chart append field" });
+        return;
+      }
+    }
+    const symbol = typeof body.symbol === "string" ? body.symbol : "BTC-USD";
+    const spec = CRYPTO_SPECS[symbol];
+    if (spec === undefined) {
+      sendJson(response, 400, { error: "unsupported fixture symbol" });
+      return;
+    }
+    const granularitySeconds = Number(body.granularity ?? 3600);
+    if (!SUPPORTED_GRANULARITIES.has(granularitySeconds)) {
+      sendJson(response, 400, { error: "unsupported granularity" });
+      return;
+    }
+    chartClockOffsetMs += granularitySeconds * 1_000;
+    sendJson(response, 200, {
+      ok: true,
+      symbol,
+      granularity: granularitySeconds,
+      chartClockOffsetMs,
+    });
+  } catch (error) {
+    sendJson(response, 400, {
+      error: error instanceof Error ? error.message : "invalid chart append body",
+    });
+  }
 }
 
 function handleAlpacaSnapshots(response, url) {
@@ -694,15 +1071,19 @@ const server = createServer((request, response) => {
       handleQuote(response);
       return;
     }
+    if (request.method === "GET" && url.pathname === "/products") {
+      handleProducts(response);
+      return;
+    }
     if (request.method === "GET" && url.pathname.startsWith("/products/")) {
       const segments = url.pathname.split("/").filter(Boolean);
       const product = decodeURIComponent(segments[1] ?? "");
+      if (segments.length === 2 && product.length > 0) {
+        handleProduct(response, product);
+        return;
+      }
       if (segments[2] === "candles" && product.endsWith("-USD")) {
-        if (url.searchParams.get("granularity") !== "3600") {
-          sendJson(response, 400, { error: { message: "unsupported granularity" } });
-          return;
-        }
-        handleCryptoCandles(response, product);
+        handleCryptoCandles(response, product, url);
         return;
       }
     }
@@ -752,7 +1133,12 @@ const server = createServer((request, response) => {
       return;
     }
     if (request.method === "GET" && url.pathname === "/__fixture/state") {
-      sendJson(response, 200, { state, requestCount });
+      sendJson(response, 200, {
+        state,
+        requestCount,
+        chartClockOffsetMs,
+        chartOverrideCount: chartOverrides.size,
+      });
       return;
     }
     if (request.method === "GET" && url.pathname === "/__fixture/market") {
@@ -762,12 +1148,27 @@ const server = createServer((request, response) => {
     if (request.method === "GET" && url.pathname === "/__fixture/chart") {
       const symbol = url.searchParams.get("symbol") ?? "BTC-USD";
       const timeframe = url.searchParams.get("timeframe") ?? "1h";
-      const chart = buildFixtureChart(symbol, timeframe);
+      const range = url.searchParams.get("range") ?? "1M";
+      const chart = buildFixtureChart(symbol, timeframe, range);
       if (chart === null) {
         sendJson(response, 404, { error: "unsupported fixture chart" });
         return;
       }
       sendJson(response, 200, chart);
+      return;
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/__fixture/chart/tick"
+    ) {
+      await handleChartTick(request, response);
+      return;
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/__fixture/chart/append"
+    ) {
+      await handleChartAppend(request, response);
       return;
     }
     if (request.method === "POST" && url.pathname === "/__fixture/state") {
@@ -792,7 +1193,12 @@ const server = createServer((request, response) => {
           return;
         }
         state = { ...state, ...patch };
-        sendJson(response, 200, { state, requestCount });
+        sendJson(response, 200, {
+          state,
+          requestCount,
+          chartClockOffsetMs,
+          chartOverrideCount: chartOverrides.size,
+        });
       } catch (error) {
         sendJson(response, 400, {
           error: error instanceof Error ? error.message : "invalid body",
@@ -803,6 +1209,8 @@ const server = createServer((request, response) => {
     if (request.method === "POST" && url.pathname === "/__fixture/reset") {
       state = { ...DEFAULT_STATE };
       requestCount = 0;
+      chartClockOffsetMs = 0;
+      chartOverrides.clear();
       sendJson(response, 200, { state, requestCount });
       return;
     }

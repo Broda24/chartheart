@@ -1,12 +1,19 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DataUnavailableError } from "@luxalgo/vela";
+import { ChartControls } from "../src/chart/ChartControls";
 import {
   ChartEmptyPanel,
   ChartErrorPanel,
   ChartLoadingPanel,
 } from "../src/chart/ChartStatePanel";
-import { parseChartHistoryResponse } from "../src/chart/chart-api";
+import {
+  applyChartStreamBars,
+  applyChartStreamStatus,
+  parseChartHistoryResponse,
+  parseChartStreamMessage,
+  parseChartSymbolSearchResponse,
+} from "../src/chart/chart-api";
 import {
   createChartHistoryProvider,
   filterChartBarsForRange,
@@ -14,6 +21,18 @@ import {
   toVelaBar,
 } from "../src/chart/vela-provider";
 import { chartheartVelaTheme } from "../src/chart/vela-theme";
+
+const T1 = Date.parse("2026-12-25T09:00:00.000Z");
+const T0 = T1 - 3_600_000;
+const T2 = T1 + 3_600_000;
+const T_OLD = T0 - 3_600_000;
+
+const aggregation = {
+  aggregated: false,
+  sourceTimeframe: "1h",
+  providerGranularitySeconds: 3_600,
+  label: "Coinbase 1h candles",
+} as const;
 
 const readyResponse = {
   status: "ready",
@@ -25,6 +44,15 @@ const readyResponse = {
   currency: "USD",
   tickSize: "0.01",
   timeframe: "1h",
+  aggregation,
+  coverage: {
+    rangePreset: "1M",
+    requestedBars: 2,
+    returnedBars: 2,
+    truncated: false,
+    earliestTimestampMs: T0,
+    latestTimestampMs: T1,
+  },
   source: "coinbase",
   sourceLabel: "Coinbase",
   venue: "Coinbase",
@@ -39,7 +67,7 @@ const readyResponse = {
   demoLabel: null,
   bars: [
     {
-      timestampMs: 1_766_643_600_000,
+      timestampMs: T0,
       open: "95000.00",
       high: "95000.00",
       low: "94500.00",
@@ -47,7 +75,7 @@ const readyResponse = {
       volume: "100",
     },
     {
-      timestampMs: 1_766_647_200_000,
+      timestampMs: T1,
       open: "95000.00",
       high: "96500.00",
       low: "95000.00",
@@ -61,6 +89,14 @@ const readyResponse = {
 const emptyResponse = {
   ...readyResponse,
   status: "empty",
+  coverage: {
+    rangePreset: "1M",
+    requestedBars: 720,
+    returnedBars: 0,
+    truncated: false,
+    earliestTimestampMs: null,
+    latestTimestampMs: null,
+  },
   freshness: "missing",
   asOf: null,
   fetchedAt: null,
@@ -69,8 +105,94 @@ const emptyResponse = {
   bars: [],
 } as const;
 
+const liveStatusMessage = {
+  type: "status",
+  symbol: "BTC-USD",
+  timeframe: "1h",
+  state: "live",
+  freshness: "live",
+  error: null,
+  asOf: "2026-12-25T09:00:00.000Z",
+  fetchedAt: "2026-12-25T10:00:01.000Z",
+  occurredAt: "2026-12-25T10:00:01.000Z",
+  aggregation,
+} as const;
+
+const staleStatusMessage = {
+  ...liveStatusMessage,
+  state: "stale",
+  freshness: "stale",
+  error: {
+    code: "provider_http_error",
+    reason: "http_status",
+    message: "Coinbase returned HTTP 503 for BTC-USD chart history.",
+    occurredAt: "2026-12-25T10:00:02.000Z",
+    retryable: true,
+  },
+} as const;
+
+const barsMessage = {
+  type: "bars",
+  symbol: "BTC-USD",
+  timeframe: "1h",
+  bars: [
+    {
+      timestampMs: T2,
+      open: "96123.45",
+      high: "96150.00",
+      low: "96100.00",
+      close: "96140.00",
+      volume: "125",
+    },
+  ],
+  freshness: "live",
+  asOf: "2026-12-25T10:00:00.000Z",
+  fetchedAt: "2026-12-25T10:00:01.000Z",
+  updateSnapshotId: `sha256:${"c".repeat(64)}`,
+  aggregation,
+} as const;
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+class FakeEventSource {
+  static readonly instances: FakeEventSource[] = [];
+  readonly url: string;
+  readonly listeners = new Map<string, Array<(event: Event) => void>>();
+  onerror: ((event: Event) => void) | null = null;
+  closed = false;
+
+  constructor(url: string) {
+    this.url = url;
+    FakeEventSource.instances.push(this);
+  }
+
+  addEventListener(type: string, listener: (event: Event) => void): void {
+    const existing = this.listeners.get(type) ?? [];
+    existing.push(listener);
+    this.listeners.set(type, existing);
+  }
+
+  emit(type: string, data: unknown): void {
+    const event = { data } as MessageEvent;
+    for (const listener of this.listeners.get(type) ?? []) {
+      listener(event);
+    }
+  }
+
+  emitError(): void {
+    this.onerror?.(new Event("error"));
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+}
+
 describe("chart history response parser", () => {
-  it("accepts validated ready and empty responses from the server bridge", () => {
+  it("accepts validated ready and empty responses with aggregation and coverage metadata", () => {
     const ready = parseChartHistoryResponse(readyResponse);
     expect(ready).not.toBeNull();
     expect(ready?.status).toBe("ready");
@@ -78,6 +200,18 @@ describe("chart history response parser", () => {
     expect(ready?.bars[1]?.close).toBe("96123.45");
     expect(ready?.venue).toBe("Coinbase");
     expect(ready?.timeframe).toBe("1h");
+    expect(ready?.aggregation).toEqual({
+      aggregated: false,
+      sourceTimeframe: "1h",
+      providerGranularitySeconds: 3_600,
+      label: "Coinbase 1h candles",
+    });
+    expect(ready?.coverage).toMatchObject({
+      rangePreset: "1M",
+      requestedBars: 2,
+      returnedBars: 2,
+      truncated: false,
+    });
 
     const empty = parseChartHistoryResponse(emptyResponse);
     expect(empty).not.toBeNull();
@@ -85,10 +219,10 @@ describe("chart history response parser", () => {
     expect(empty?.bars).toHaveLength(0);
   });
 
-  it("rejects malformed bars, inconsistent empty/ready states and non-canonical decimals", () => {
+  it("rejects malformed bars, OHLC violations, coverage mismatches, bad aggregation and non-canonical decimals", () => {
     expect(parseChartHistoryResponse(null)).toBeNull();
     expect(
-      parseChartHistoryResponse({ ...readyResponse, timeframe: "1d" }),
+      parseChartHistoryResponse({ ...readyResponse, timeframe: "1y" }),
     ).toBeNull();
     expect(
       parseChartHistoryResponse({
@@ -99,7 +233,63 @@ describe("chart history response parser", () => {
     expect(
       parseChartHistoryResponse({
         ...readyResponse,
+        bars: [{ ...readyResponse.bars[0], high: "94000.00" }],
+      }),
+    ).toBeNull();
+    expect(
+      parseChartHistoryResponse({
+        ...readyResponse,
+        bars: [{ ...readyResponse.bars[0], low: "96000.00" }],
+      }),
+    ).toBeNull();
+    expect(
+      parseChartHistoryResponse({
+        ...readyResponse,
         bars: [{ ...readyResponse.bars[0], timestampMs: 1.5 }],
+      }),
+    ).toBeNull();
+    expect(
+      parseChartHistoryResponse({
+        ...readyResponse,
+        bars: [readyResponse.bars[1], readyResponse.bars[0]],
+        coverage: {
+          ...readyResponse.coverage,
+          earliestTimestampMs: readyResponse.bars[1].timestampMs,
+          latestTimestampMs: readyResponse.bars[0].timestampMs,
+        },
+      }),
+    ).toBeNull();
+    expect(
+      parseChartHistoryResponse({
+        ...readyResponse,
+        aggregation: {
+          aggregated: true,
+          sourceTimeframe: "1h",
+          providerGranularitySeconds: null,
+          label: "Aggregated from Coinbase 1h candles",
+        },
+      }),
+    ).toBeNull();
+    expect(
+      parseChartHistoryResponse({
+        ...readyResponse,
+        coverage: { ...readyResponse.coverage, returnedBars: 3 },
+      }),
+    ).toBeNull();
+    expect(
+      parseChartHistoryResponse({
+        ...readyResponse,
+        coverage: {
+          ...readyResponse.coverage,
+          requestedBars: 1,
+          returnedBars: 2,
+        },
+      }),
+    ).toBeNull();
+    expect(
+      parseChartHistoryResponse({
+        ...readyResponse,
+        extraField: true,
       }),
     ).toBeNull();
     expect(
@@ -121,15 +311,257 @@ describe("chart history response parser", () => {
       }),
     ).toBeNull();
   });
+
+  it("parses symbol search responses and stream messages with strict validation", () => {
+    const search = parseChartSymbolSearchResponse({
+      query: "ltc",
+      source: "coinbase",
+      venue: "Coinbase",
+      fetchedAt: "2026-12-25T10:00:00.000Z",
+      symbols: [
+        {
+          symbol: "LTC-USD",
+          name: "Litecoin",
+          base: "LTC",
+          quote: "USD",
+          assetClass: "crypto",
+          precision: 2,
+          currency: "USD",
+          tickSize: "0.01",
+          tradable: true,
+        },
+      ],
+      truncated: false,
+      error: null,
+    });
+    expect(search?.symbols[0]?.symbol).toBe("LTC-USD");
+    expect(
+      parseChartSymbolSearchResponse({
+        query: "x",
+        source: "coinbase",
+        venue: "Coinbase",
+        fetchedAt: null,
+        symbols: [{ symbol: "BAD SYMBOL", name: "Bad" }],
+        truncated: false,
+        error: null,
+      }),
+    ).toBeNull();
+
+    expect(parseChartStreamMessage(liveStatusMessage)).toMatchObject({
+      type: "status",
+      state: "live",
+    });
+    expect(parseChartStreamMessage(staleStatusMessage)).toMatchObject({
+      type: "status",
+      state: "stale",
+      error: { code: "provider_http_error" },
+    });
+    expect(parseChartStreamMessage(barsMessage)).toMatchObject({
+      type: "bars",
+      bars: [{ close: "96140.00" }],
+    });
+    expect(
+      parseChartStreamMessage({
+        ...liveStatusMessage,
+        state: "stale",
+      }),
+    ).toBeNull();
+    expect(
+      parseChartStreamMessage({
+        ...staleStatusMessage,
+        error: null,
+      }),
+    ).toBeNull();
+    expect(
+      parseChartStreamMessage({
+        ...barsMessage,
+        bars: [
+          barsMessage.bars[0],
+          { ...barsMessage.bars[0], close: "96141.00" },
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      parseChartStreamMessage({
+        ...barsMessage,
+        bars: [{ ...barsMessage.bars[0], high: "1.00" }],
+      }),
+    ).toBeNull();
+    expect(
+      parseChartStreamMessage({
+        ...barsMessage,
+        asOf: "2026-12-25T09:00:00.000Z",
+      }),
+    ).toBeNull();
+    expect(parseChartStreamMessage({ type: "bars" })).toBeNull();
+  });
+});
+
+describe("chart stream snapshot application", () => {
+  it("marks cached bars stale on provider errors and clears the error on live status", () => {
+    const parsed = parseChartHistoryResponse(readyResponse);
+    if (parsed === null) {
+      throw new Error("Expected valid ready fixture");
+    }
+    const stale = applyChartStreamStatus(parsed, {
+      type: "status",
+      symbol: "BTC-USD",
+      timeframe: "1h",
+      state: "stale",
+      freshness: "stale",
+      error: staleStatusMessage.error,
+      asOf: parsed.asOf,
+      fetchedAt: parsed.fetchedAt,
+      occurredAt: "2026-12-25T10:00:02.000Z",
+      aggregation,
+    });
+    expect(stale).not.toBeNull();
+    if (stale === null) {
+      throw new Error("Expected stale chart snapshot");
+    }
+    expect(stale).toMatchObject({
+      freshness: "stale",
+      error: { code: "provider_http_error" },
+    });
+    expect(stale.bars).toEqual(parsed.bars);
+    expect(stale.snapshotId).toBe(parsed.snapshotId);
+
+    const live = applyChartStreamStatus(stale, {
+      type: "status",
+      symbol: "BTC-USD",
+      timeframe: "1h",
+      state: "live",
+      freshness: "live",
+      error: null,
+      asOf: "2026-12-25T09:00:00.000Z",
+      fetchedAt: "2026-12-25T10:00:03.000Z",
+      occurredAt: "2026-12-25T10:00:03.000Z",
+      aggregation,
+    });
+    expect(live).toMatchObject({
+      freshness: "live",
+      error: null,
+      fetchedAt: "2026-12-25T10:00:03.000Z",
+    });
+    expect(
+      applyChartStreamStatus(parsed, {
+        ...liveStatusMessage,
+        symbol: "ETH-USD",
+      }),
+    ).toBeNull();
+  });
+
+  it("replaces forming candles, appends new bars and rejects unseen older or mismatched bars", () => {
+    const parsed = parseChartHistoryResponse(readyResponse);
+    if (parsed === null) {
+      throw new Error("Expected valid ready fixture");
+    }
+    const updatedBar = {
+      timestampMs: T1,
+      open: "95000.00",
+      high: "96600.00",
+      low: "95000.00",
+      close: "96500.00",
+      volume: "150",
+    };
+    const updated = applyChartStreamBars(parsed, {
+      type: "bars",
+      symbol: "BTC-USD",
+      timeframe: "1h",
+      bars: [updatedBar],
+      freshness: "live",
+      asOf: new Date(updatedBar.timestampMs).toISOString(),
+      fetchedAt: "2026-12-25T10:00:05.000Z",
+      updateSnapshotId: barsMessage.updateSnapshotId,
+      aggregation,
+    });
+    expect(updated).not.toBeNull();
+    expect(updated?.bars).toHaveLength(2);
+    expect(updated?.bars[1]?.close).toBe("96500.00");
+    expect(updated?.bars[1]?.high).toBe("96600.00");
+
+    expect(updated).not.toBeNull();
+    if (updated === null) {
+      throw new Error("Expected updated chart snapshot");
+    }
+    const appendedBar = {
+      timestampMs: T2,
+      open: "96500.00",
+      high: "96700.00",
+      low: "96400.00",
+      close: "96650.00",
+      volume: "120",
+    };
+    const appended = applyChartStreamBars(updated, {
+      type: "bars",
+      symbol: "BTC-USD",
+      timeframe: "1h",
+      bars: [appendedBar],
+      freshness: "live",
+      asOf: new Date(appendedBar.timestampMs).toISOString(),
+      fetchedAt: "2026-12-25T10:00:06.000Z",
+      updateSnapshotId: barsMessage.updateSnapshotId,
+      aggregation,
+    });
+    expect(appended?.bars).toHaveLength(3);
+    expect(appended?.bars.at(-1)?.timestampMs).toBe(appendedBar.timestampMs);
+    expect(appended?.coverage).toMatchObject({
+      requestedBars: 3,
+      returnedBars: 3,
+      earliestTimestampMs: T0,
+      latestTimestampMs: appendedBar.timestampMs,
+    });
+    expect(appended?.asOf).toBe(
+      new Date(appendedBar.timestampMs).toISOString(),
+    );
+    expect(appended?.freshness).toBe("live");
+    expect(appended?.error).toBeNull();
+    expect(appended?.snapshotId).toBe(parsed.snapshotId);
+
+    expect(
+      applyChartStreamBars(parsed, {
+        type: "bars",
+        symbol: "BTC-USD",
+        timeframe: "1h",
+        bars: [
+          {
+            timestampMs: T_OLD,
+            open: "95000.00",
+            high: "95000.00",
+            low: "94500.00",
+            close: "95000.00",
+            volume: "100",
+          },
+        ],
+        freshness: "live",
+        asOf: new Date(T_OLD).toISOString(),
+        fetchedAt: "2026-12-25T10:00:07.000Z",
+        updateSnapshotId: barsMessage.updateSnapshotId,
+        aggregation,
+      }),
+    ).toBeNull();
+    expect(
+      applyChartStreamBars(parsed, {
+        ...barsMessage,
+        bars: [...barsMessage.bars],
+        timeframe: "4h",
+      }),
+    ).toBeNull();
+  });
 });
 
 describe("Vela chart history provider adapter", () => {
-  it("maps canonical bars to Vela OHLCV and filters ranges without synthesizing bars", () => {
+  it("maps canonical bars to Vela OHLCV, timeframes and filters ranges without synthesizing bars", () => {
     expect(normalizeVelaTimeframe("1h")).toBe("1h");
     expect(normalizeVelaTimeframe("60")).toBe("1h");
-    expect(normalizeVelaTimeframe("1d")).toBeNull();
+    expect(normalizeVelaTimeframe("1d")).toBe("1d");
+    expect(normalizeVelaTimeframe("D")).toBe("1d");
+    expect(normalizeVelaTimeframe("240")).toBe("4h");
+    expect(normalizeVelaTimeframe("12h")).toBe("12h");
+    expect(normalizeVelaTimeframe("M")).toBeNull();
+    expect(normalizeVelaTimeframe("1y")).toBeNull();
     expect(toVelaBar(readyResponse.bars[1])).toEqual({
-      time: 1_766_647_200_000,
+      time: T1,
       open: 95000,
       high: 96500,
       low: 95000,
@@ -143,37 +575,111 @@ describe("Vela chart history provider adapter", () => {
     ).toEqual(["96123.45"]);
     expect(
       filterChartBarsForRange([...readyResponse.bars], {
-        to: 1_766_643_600_000,
+        to: T0,
       }).map((bar) => bar.close),
     ).toEqual(["95000.00"]);
     expect(
       filterChartBarsForRange([...readyResponse.bars], {
-        from: 1_766_650_000_000,
+        from: T2,
       }),
     ).toHaveLength(0);
   });
 
-  it("serves preloaded validated bars, refuses unsupported timeframes and exposes venue metadata", async () => {
+  it("serves preloaded validated bars, search-backed symbols, supported timeframes and refuses unsupported timeframes", async () => {
     const parsed = parseChartHistoryResponse(readyResponse);
     expect(parsed).not.toBeNull();
     if (parsed === null) {
       throw new Error("Expected valid ready fixture");
     }
+    const searchResponse = {
+      query: "",
+      source: "coinbase",
+      venue: "Coinbase",
+      fetchedAt: "2026-12-25T10:00:00.000Z",
+      symbols: [
+        {
+          symbol: "BTC-USD",
+          name: "Bitcoin",
+          base: "BTC",
+          quote: "USD",
+          assetClass: "crypto",
+          precision: 2,
+          currency: "USD",
+          tickSize: "0.01",
+          tradable: true,
+        },
+        {
+          symbol: "LTC-USD",
+          name: "Litecoin",
+          base: "LTC",
+          quote: "USD",
+          assetClass: "crypto",
+          precision: 2,
+          currency: "USD",
+          tickSize: "0.01",
+          tradable: true,
+        },
+      ],
+      truncated: false,
+      error: null,
+    };
+    const fetchMock = vi.fn((input: string | URL | Request) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      if (url.startsWith("/api/market/chart/symbols")) {
+        return new Response(JSON.stringify(searchResponse), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("DOGE-USD")) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: "unsupported_symbol",
+              message:
+                "Coinbase product DOGE-USD is not available for USD spot charting.",
+            },
+          }),
+          { status: 404, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ error: { code: "not_found", message: "not found" } }),
+        { status: 404, headers: { "content-type": "application/json" } },
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
     const provider = createChartHistoryProvider({ initialSnapshot: parsed });
     expect(provider.info?.()).toMatchObject({
       name: "coinbase",
       displayName: "Coinbase",
       requiresApiKey: false,
+      supportedTimeframes: ["5", "15", "60", "120", "240", "360", "720", "1D"],
       capabilities: { enumerate: true, stream: true, symbolInfo: true },
     });
     await expect(provider.listSymbols?.()).resolves.toEqual([
       { ticker: "BTC-USD", description: "Bitcoin", type: "crypto" },
+      { ticker: "LTC-USD", description: "Litecoin", type: "crypto" },
     ]);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/market/chart/symbols?query=&limit=50",
+      expect.objectContaining({ method: "GET" }),
+    );
     await expect(provider.getSymbolInfo?.("BTC-USD")).resolves.toMatchObject({
       ticker: "BTC-USD",
       timezone: "Etc/UTC",
       session: "24x7",
-      timeframes: { finest: "60", default: "60", list: ["60"] },
+      timeframes: {
+        finest: "5",
+        default: "60",
+        list: ["5", "15", "60", "120", "240", "360", "720", "1D"],
+      },
+      volume: true,
     });
     const bars = await provider.getBars("BTC-USD", "1h", { limit: 10 });
     expect(bars).toHaveLength(2);
@@ -181,7 +687,7 @@ describe("Vela chart history provider adapter", () => {
 
     let thrown: unknown;
     try {
-      await provider.getBars("BTC-USD", "1d", {});
+      await provider.getBars("BTC-USD", "1M", {});
     } catch (error) {
       thrown = error;
     }
@@ -189,12 +695,156 @@ describe("Vela chart history provider adapter", () => {
     expect(thrown).toMatchObject({
       name: "DataUnavailableError",
       reason: "timeframe",
-      finest: "60",
+      finest: "5",
       default: "60",
     });
-    await expect(provider.getBars("BTC-USD", "1h", {
-      to: 1_766_643_600_000 - 3_600_000,
-    })).resolves.toEqual([]);
+    await expect(
+      provider.getBars("BTC-USD", "1h", {
+        to: T0 - 3_600_000,
+      }),
+    ).resolves.toEqual([]);
+
+    let missingSymbol: unknown;
+    try {
+      await provider.getBars("DOGE-USD", "1h", {});
+    } catch (error) {
+      missingSymbol = error;
+    }
+    expect(missingSymbol).toBeInstanceOf(DataUnavailableError);
+    expect(missingSymbol).toMatchObject({
+      name: "DataUnavailableError",
+      reason: "symbol",
+    });
+  });
+
+  it("consumes the authenticated SSE stream, updates snapshots, reconnects with backoff and backfills history", async () => {
+    const streamRequests: string[] = [];
+    class TrackingEventSource extends FakeEventSource {
+      constructor(url: string) {
+        super(url);
+        streamRequests.push(url);
+      }
+    }
+    vi.stubGlobal("EventSource", TrackingEventSource);
+    let backfillCount = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string | URL | Request) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        if (url.startsWith("/api/market/chart/bars")) {
+          backfillCount += 1;
+          return new Response(
+            JSON.stringify({
+              ...readyResponse,
+              fetchedAt: "2026-12-25T10:00:05.000Z",
+              bars: [
+                readyResponse.bars[0],
+                {
+                  ...readyResponse.bars[1],
+                  timestampMs: T2,
+                  open: "96123.45",
+                  high: "96950.00",
+                  low: "96100.00",
+                  close: "96900.00",
+                  volume: "200",
+                },
+              ],
+              coverage: {
+                ...readyResponse.coverage,
+                earliestTimestampMs: readyResponse.bars[0].timestampMs,
+                latestTimestampMs: T2,
+              },
+              asOf: "2026-12-25T10:00:00.000Z",
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ error: { code: "not_found", message: "not found" } }),
+          { status: 404, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+    const parsed = parseChartHistoryResponse(readyResponse);
+    if (parsed === null) {
+      throw new Error("Expected valid ready fixture");
+    }
+    const snapshots: unknown[] = [];
+    const streamStates: unknown[] = [];
+    const barsSeen: number[] = [];
+    const provider = createChartHistoryProvider({
+      initialSnapshot: parsed,
+      onSnapshot: (next) => snapshots.push(next),
+      onStreamState: (next) => streamStates.push(next),
+    });
+    const unsubscribe = provider.subscribe?.("BTC-USD", "1h", (bar) => {
+      barsSeen.push(bar.time);
+    });
+    expect(unsubscribe).toBeTypeOf("function");
+    expect(streamRequests).toEqual([
+      "/api/market/chart/stream?symbol=BTC-USD&timeframe=1h",
+    ]);
+    const first = TrackingEventSource.instances[0];
+    if (first === undefined) {
+      throw new Error("Expected EventSource instance");
+    }
+    first.emit("status", JSON.stringify(liveStatusMessage));
+    first.emit(
+      "bars",
+      JSON.stringify({
+        ...barsMessage,
+        bars: [
+          {
+            timestampMs: T1,
+            open: "95000.00",
+            high: "96600.00",
+            low: "95000.00",
+            close: "96500.00",
+            volume: "150",
+          },
+        ],
+        asOf: new Date(T1).toISOString(),
+      }),
+    );
+    expect(streamStates.at(-1)).toMatchObject({ connection: "live" });
+    expect(snapshots.length).toBeGreaterThanOrEqual(1);
+    expect((snapshots.at(-1) as { bars: { close: string }[] }).bars.at(-1)?.close).toBe(
+      "96500.00",
+    );
+    expect(barsSeen).toContain(T1);
+
+    first.emitError();
+    expect(first.closed).toBe(true);
+    expect(streamStates.at(-1)).toMatchObject({
+      connection: "reconnecting",
+    });
+    expect(snapshots.at(-1)).toMatchObject({ freshness: "stale" });
+    expect((snapshots.at(-1) as { error: { code: string } }).error.code).toBe(
+      "network_error",
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    const reconnected = TrackingEventSource.instances[1];
+    expect(reconnected).toBeDefined();
+    if (reconnected === undefined) {
+      unsubscribe?.();
+      return;
+    }
+    reconnected.emit("status", JSON.stringify(liveStatusMessage));
+    await vi.waitFor(() => expect(backfillCount).toBe(1));
+    await vi.waitFor(() => expect(barsSeen).toContain(T2));
+    const latestSnapshot = snapshots.at(-1) as {
+      freshness: string;
+      bars: { close: string }[];
+    };
+    expect(latestSnapshot.freshness).toBe("live");
+    expect(latestSnapshot.bars.at(-1)?.close).toBe("96900.00");
+    unsubscribe?.();
   });
 });
 
@@ -226,7 +876,7 @@ describe("Vela theme tokens", () => {
   });
 });
 
-describe("chart workspace state panels", () => {
+describe("chart workspace state panels and controls", () => {
   it("keeps workspace context and names the missing dependency in loading, error and empty states", () => {
     const loading = renderToStaticMarkup(
       <ChartLoadingPanel symbol="BTC-USD" />,
@@ -263,5 +913,28 @@ describe("chart workspace state panels", () => {
     expect(empty).toContain('role="status"');
     expect(empty).toContain("No validated Coinbase bars for BTC-USD");
     expect(empty).toContain("Coinbase market data provider");
+  });
+
+  it("renders accessible symbol search, timeframe and range controls with aggregation labels", () => {
+    const html = renderToStaticMarkup(
+      <ChartControls
+        symbol="BTC-USD"
+        timeframe="4h"
+        rangePreset="1M"
+        snapshot={readyResponse as never}
+        onSelectSymbol={() => undefined}
+        onSelectTimeframe={() => undefined}
+        onSelectRange={() => undefined}
+      />,
+    );
+    expect(html).toContain('data-testid="chart-controls"');
+    expect(html).toContain('for="chart-symbol-search"');
+    expect(html).toContain("Search Coinbase symbols");
+    expect(html).toContain('data-testid="chart-timeframe-select"');
+    expect(html).toContain("4h · aggregated from 1h");
+    expect(html).toContain("5m · Coinbase");
+    expect(html).toContain('data-testid="chart-range-1D"');
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain("1M · 2 bars");
   });
 });

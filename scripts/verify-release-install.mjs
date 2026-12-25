@@ -377,8 +377,20 @@ async function main() {
   if (chartUnauth.status !== 401) {
     fail("release chart history endpoint is accessible without a session");
   }
+  const chartStreamUnauth = await fetchText(
+    `${baseUrl}/api/market/chart/stream?symbol=BTC-USD&timeframe=1h`,
+  );
+  if (chartStreamUnauth.status !== 401) {
+    fail("release chart stream endpoint is accessible without a session");
+  }
+  const chartSymbolsUnauth = await fetchText(
+    `${baseUrl}/api/market/chart/symbols?query=btc`,
+  );
+  if (chartSymbolsUnauth.status !== 401) {
+    fail("release chart symbol search endpoint is accessible without a session");
+  }
   const chartResponse = await fetchText(
-    `${baseUrl}/api/market/chart/bars?symbol=BTC-USD&timeframe=1h`,
+    `${baseUrl}/api/market/chart/bars?symbol=BTC-USD&timeframe=1h&range=1M`,
     { headers: { cookie: loginCookie } },
   );
   if (chartResponse.status === 200) {
@@ -389,7 +401,15 @@ async function main() {
       chartHistory.source !== "coinbase" ||
       chartHistory.venue !== "Coinbase" ||
       !Array.isArray(chartHistory.bars) ||
-      !["ready", "empty"].includes(chartHistory.status)
+      !["ready", "empty"].includes(chartHistory.status) ||
+      chartHistory.aggregation?.aggregated !== false ||
+      chartHistory.aggregation?.sourceTimeframe !== "1h" ||
+      typeof chartHistory.aggregation?.label !== "string" ||
+      typeof chartHistory.coverage?.requestedBars !== "number" ||
+      typeof chartHistory.coverage?.returnedBars !== "number" ||
+      typeof chartHistory.coverage?.truncated !== "boolean" ||
+      chartHistory.coverage?.rangePreset !== "1M" ||
+      chartHistory.bars.length > 5_000
     ) {
       fail("release chart history endpoint returned an invalid shape");
     }
