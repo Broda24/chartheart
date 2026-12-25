@@ -154,6 +154,26 @@ prefers an anonymous pull and falls back to `GITHUB_TOKEN` with a warning if
 the package is still private. See
 [`docs/operations/release-install.md`](release-install.md).
 
+A separate read-only manual workflow,
+[`.github/workflows/verify-release.yml`](../../.github/workflows/verify-release.yml), can
+re-run the same fresh-runner clean-install verification against any already
+published immutable digest:
+
+```bash
+gh workflow run verify-release.yml \
+  -f image_ref=ghcr.io/broda24/chartheart@sha256:<64 lowercase hex digest>
+```
+
+It is `workflow_dispatch` only, validates the input strictly to
+`ghcr.io/broda24/chartheart@sha256:<64 lowercase hex>` via environment
+variables (no shell interpolation), has only `contents: read` permissions at
+workflow and job level, uses no secrets, runs only on `ubuntu-latest`
+GitHub-hosted runners, checks out `main`, pulls the core digest and
+`postgres:17-alpine`, runs the Compose release stack with `--pull never` and
+tears it down. It cannot publish, tag, push or modify repository
+contents/releases; keep all write-capable release publishing in the tag-only
+`release.yml` under the protected `release` environment.
+
 ### 4. Protect `main` with a ruleset
 
 The CI workflow job names are `typecheck`, `lint`, `test`, `build` and

@@ -36,10 +36,10 @@ if (
   adminPassword === undefined ||
   adminPassword.length < 12 ||
   expectedImage === undefined ||
-  expectedImage.length === 0
+  !/^ghcr\.io\/broda24\/chartheart@sha256:[0-9a-f]{64}$/.test(expectedImage)
 ) {
   fail(
-    "release verification requires CHARTHEART_SETUP_TOKEN, RELEASE_VERIFY_ADMIN_PASSWORD and CHARTHEART_IMAGE",
+    "release verification requires CHARTHEART_SETUP_TOKEN, RELEASE_VERIFY_ADMIN_PASSWORD and an immutable CHARTHEART_IMAGE (ghcr.io/broda24/chartheart@sha256:<64 lowercase hex>)",
   );
 }
 const setupTokenValue = setupToken;

@@ -1,0 +1,94 @@
+name: Verify release image
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_ref:
+        description: "Immutable published image reference (ghcr.io/broda24/chartheart@sha256:<64 lowercase hex>)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify-release-install:
+    name: verify-published-release-install
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      CHARTHEART_PORT: "3000"
+      CHARTHEART_PUBLIC_ORIGIN: http://127.0.0.1:3000
+      CHARTHEART_VAULT_KEYRING_FILE: secrets/vault_keyring.json
+      POSTGRES_USER: chartheart_release
+      POSTGRES_DB: chartheart_release
+      WORKER_ID: release-verify-worker
+      RELEASE_VERIFY_PROJECT: chartheart-release-verify
+      RELEASE_VERIFY_BASE_URL: http://127.0.0.1:3000
+      RELEASE_VERIFY_EMAIL: release-verify@chartheart.invalid
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Validate immutable image reference and prepare synthetic env
+        env:
+          IMAGE_INPUT: ${{ inputs.image_ref }}
+        run: |
+          set -euo pipefail
+          image="${IMAGE_INPUT}"
+          case "${image}" in
+            ghcr.io/broda24/chartheart@sha256:*)
+              digest="${image#ghcr.io/broda24/chartheart@sha256:}"
+              ;;
+            *)
+              echo "::error::image_ref must match ghcr.io/broda24/chartheart@sha256:<64 lowercase hex>"
+              exit 1
+              ;;
+          esac
+          if [ "${#digest}" -ne 64 ]; then
+            echo "::error::image_ref digest must contain exactly 64 lowercase hex characters"
+            exit 1
+          fi
+          case "${digest}" in
+            *[!0-9a-f]*)
+              echo "::error::image_ref digest must contain only lowercase hex characters"
+              exit 1
+              ;;
+          esac
+          mkdir -p secrets
+          printf '{"activeVersion":1,"keys":{"1":"%s"}}\n' "$(openssl rand -base64 32)" > secrets/vault_keyring.json
+          chmod 0644 secrets/vault_keyring.json
+          setup_token="$(openssl rand -hex 32)"
+          admin_password="$(openssl rand -hex 24)"
+          postgres_password="$(openssl rand -hex 24)"
+          echo "::add-mask::${setup_token}"
+          echo "::add-mask::${admin_password}"
+          echo "::add-mask::${postgres_password}"
+          {
+            echo "CHARTHEART_IMAGE=ghcr.io/broda24/chartheart@sha256:${digest}"
+            echo "CHARTHEART_SETUP_TOKEN=${setup_token}"
+            echo "POSTGRES_PASSWORD=${postgres_password}"
+            echo "RELEASE_VERIFY_ADMIN_PASSWORD=${admin_password}"
+          } >> "$GITHUB_ENV"
+      - name: Pull published image and external service images (anonymous)
+        run: |
+          set -euo pipefail
+          docker logout ghcr.io >/dev/null 2>&1 || true
+          docker pull "${CHARTHEART_IMAGE}"
+          docker compose -f compose.release.yaml -p "${RELEASE_VERIFY_PROJECT}" config --quiet
+          docker compose -f compose.release.yaml -p "${RELEASE_VERIFY_PROJECT}" pull postgres
+      - name: Start release stack without local build
+        run: |
+          set -euo pipefail
+          docker compose -f compose.release.yaml -p "${RELEASE_VERIFY_PROJECT}" up -d --wait --wait-timeout 180 --pull never
+      - name: Verify release stack health, auth, data and caps
+        run: node scripts/verify-release-install.mjs
+      - name: Tear down release verification stack
+        if: always()
+        run: |
+          if [ -f compose.release.yaml ]; then
+            docker compose -f compose.release.yaml -p "${RELEASE_VERIFY_PROJECT}" down --volumes --remove-orphans
+          fi

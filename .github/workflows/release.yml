@@ -231,6 +231,10 @@ jobs:
             printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USER}" --password-stdin >/dev/null
             docker pull "${IMAGE_REF}"
           fi
+      - name: Pull external service images
+        run: |
+          set -euo pipefail
+          docker compose -f compose.release.yaml -p "${RELEASE_VERIFY_PROJECT}" pull postgres
       - name: Start release stack without local build
         run: |
           set -euo pipefail
@@ -255,6 +259,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: release-sbom
@@ -272,7 +278,7 @@ jobs:
           set -euo pipefail
           sbom="release-assets/chartheart-${VERSION}.spdx.json"
           test -s "${sbom}"
-          if gh release view "${TAG}" >/dev/null 2>&1; then
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             echo "::error::GitHub Release ${TAG} already exists; refusing to overwrite a published release."
             exit 1
           fi
@@ -291,7 +297,7 @@ jobs:
             echo "- Signature: keyless Cosign signature on the image digest via GitHub Actions OIDC"
             echo "- Release workflow: \`.github/workflows/release.yml\` at tag \`${TAG}\`"
           } >> "${body}"
-          args=(release create "${TAG}" "${sbom}" --title "Chartheart v${VERSION}" --notes-file "${body}" --verify-tag)
+          args=(release create "${TAG}" "${sbom}" --repo "${GITHUB_REPOSITORY}" --title "Chartheart v${VERSION}" --notes-file "${body}" --verify-tag)
           if [ "${PRE_RELEASE}" = "true" ]; then
             args+=(--prerelease)
           fi
