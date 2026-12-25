@@ -13,6 +13,33 @@ const VIEWPORTS = [
 ] as const;
 const THEMES = ["dark", "light"] as const;
 type Theme = (typeof THEMES)[number];
+const EXPECTED_BACKGROUND: Record<Theme, string> = {
+  dark: "#131722",
+  light: "#ffffff",
+};
+
+function normalizeColor(value: string): string {
+  const color = value.trim().toLowerCase();
+  const shortHex = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/.exec(color);
+  if (shortHex !== null) {
+    const [, r = "", g = "", b = ""] = shortHex;
+    return `#${r}${r}${g}${g}${b}${b}`;
+  }
+  const longHex = /^#([0-9a-f]{6})$/.exec(color);
+  if (longHex !== null) {
+    return `#${longHex[1] ?? ""}`;
+  }
+  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*1(?:\.0+)?)?\s*\)$/.exec(
+    color,
+  );
+  if (rgb !== null) {
+    const [, r = "0", g = "0", b = "0"] = rgb;
+    return `#${[r, g, b]
+      .map((part) => Number(part).toString(16).padStart(2, "0"))
+      .join("")}`;
+  }
+  return color;
+}
 
 function psql(query: string): string {
   return execFileSync(
@@ -70,19 +97,27 @@ async function setTheme(page: Page, theme: Theme): Promise<void> {
   await expect(
     page.getByRole("button", { name: expectedLabel, exact: true }),
   ).toBeVisible();
-  const backgroundToken = await page.evaluate(() => {
+  const colors = await page.evaluate(() => {
     const scope = globalThis as unknown as {
-      document: { documentElement: unknown };
+      document: { documentElement: unknown; body: unknown };
       getComputedStyle: (element: unknown) => {
         getPropertyValue: (name: string) => string;
+        backgroundColor: string;
       };
     };
-    return scope
-      .getComputedStyle(scope.document.documentElement)
-      .getPropertyValue("--bg")
-      .trim();
+    const rootStyle = scope.getComputedStyle(scope.document.documentElement);
+    const bodyStyle = scope.getComputedStyle(scope.document.body);
+    return {
+      backgroundToken: rootStyle.getPropertyValue("--bg").trim(),
+      bodyBackgroundColor: bodyStyle.backgroundColor.trim(),
+    };
   });
-  expect(backgroundToken).toBe(theme === "dark" ? "#131722" : "#ffffff");
+  expect(normalizeColor(colors.backgroundToken)).toBe(
+    EXPECTED_BACKGROUND[theme],
+  );
+  expect(normalizeColor(colors.bodyBackgroundColor)).toBe(
+    EXPECTED_BACKGROUND[theme],
+  );
 }
 
 async function expectNoHorizontalOverflow(page: Page): Promise<void> {

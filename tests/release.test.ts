@@ -519,6 +519,8 @@ describe("M0 gate scripts and documentation", () => {
       "Market Pulse",
       "scrollWidth",
       "data-theme",
+      "normalizeColor",
+      "bodyBackgroundColor",
       "Switch to light theme",
       "Switch to dark theme",
     ]) {
