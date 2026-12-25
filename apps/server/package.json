@@ -16,7 +16,9 @@
     "start": "node dist/main.js"
   },
   "dependencies": {
+    "@chartheart/db": "workspace:*",
     "@chartheart/shared": "workspace:*",
+    "@fastify/static": "^11.0.0",
     "fastify": "^5.12.10"
   }
 }

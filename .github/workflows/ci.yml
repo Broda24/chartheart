@@ -82,3 +82,22 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: node scripts/secret-scan.mjs
+
+  compose-smoke:
+    name: compose-smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: Validate Compose configuration
+        run: docker compose -f compose.yaml config --quiet
+      - name: Build core image locally
+        run: docker compose -f compose.yaml build
+      - name: Run Compose integration smoke check
+        run: node scripts/compose-smoke.mjs
+      - name: Tear down Compose stack
+        if: always()
+        run: docker compose -f compose.yaml -p chartheart-smoke down --volumes --remove-orphans

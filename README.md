@@ -6,23 +6,28 @@ auditable AI Quant without order execution. This repository holds the pnpm
 TypeScript monorepo that will deliver the Docker Compose stack milestone by
 milestone.
 
-> **Status:** Repository skeleton (ticket 23). There are no application
-> features yet; the workspace packages are buildable, typechecked, linted and
-> tested placeholders. Live GitHub repository settings are applied when the
-> remote repository is created (see the hardening runbook).
+> **Status:** Walking-skeleton core stack (tickets 23–24): pnpm workspace,
+> React/Vite SPA shell served by Fastify, `/health` with Postgres status,
+> expand/contract Postgres migrations, a Postgres-backed job queue and worker
+> heartbeat, and the three-container Compose stack (`app`, `worker`,
+> `postgres`) with resource caps. Product features, auth, Secret Vault and
+> market providers arrive in later tickets. Live GitHub repository hardening
+> status is recorded in the GitHub hardening runbook.
 
 ## Repository layout
 
 | Path | Purpose |
 | --- | --- |
-| `apps/web` | React 19 + Vite SPA shell placeholder |
-| `apps/server` | Fastify HTTP API placeholder (`GET /health`) |
-| `apps/worker` | Background worker placeholder |
-| `packages/shared` | Shared contracts and service identifiers |
+| `apps/web` | React 19 + Vite SPA shell (served by the app service) |
+| `apps/server` | Fastify HTTP API (`GET /health`, static SPA shell) |
+| `apps/worker` | Dedicated background worker draining the Postgres job queue |
+| `packages/shared` | Shared contracts, Zod schemas, env config and pino logging |
+| `packages/db` | Postgres pool, expand/contract migrations, job queue, heartbeat and CLI |
 | `packages/widget-catalog` | Governed widget catalog placeholder (empty registry) |
 | `services/pinets-worker` | Optional PineTS worker placeholder; disabled by default, separate AGPL add-on later |
-| `deploy/` | Deployment and Compose asset placeholder (filled by the stack ticket) |
-| `scripts/` | Local secret scan and GitHub hardening verifier |
+| `deploy/` | Shared container Dockerfile and Compose operations documentation |
+| `compose.yaml` | Three-container core stack (`app`, `worker`, `postgres`) |
+| `scripts/` | Compose smoke check, local secret scan and GitHub hardening verifier |
 | `docs/operations/` | Operational runbooks |
 | `.github/` | CI workflow and Dependabot configuration |
 
@@ -50,6 +55,22 @@ pnpm build          # build web app and TypeScript workspaces
 pnpm secret-scan    # deterministic local secret scan of tracked/staged files
 pnpm verify         # all checks in CI order
 ```
+
+Stack commands (Docker/Podman required; CI runs the smoke check on a
+GitHub-hosted runner):
+
+```bash
+cp .env.example .env   # local placeholders only; never commit .env
+docker compose up -d --wait
+curl --fail http://127.0.0.1:3000/health
+docker compose down
+```
+
+See [`deploy/README.md`](deploy/README.md) for the service topology, memory
+caps, healthchecks, Postgres migrations, job queue CLI and
+`scripts/compose-smoke.mjs`. The core stack has `app` (SPA + API), `worker`
+and `postgres` containers; only the app port is published and Postgres data is
+stored in a named volume.
 
 The secret scan exits non-zero on detected credentials or forbidden tracked
 paths (for example `.env` or private key files) and never prints the detected

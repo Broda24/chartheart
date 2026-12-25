@@ -1,11 +1,123 @@
+import process from "node:process";
+import {
+  createDatabasePool,
+  runMigrations,
+  waitForDatabase,
+} from "@chartheart/db";
+import { createLogger, parseServerConfig } from "@chartheart/shared";
+import type { Logger } from "@chartheart/shared";
 import { buildServer } from "./index.js";
 
-const port = Number.parseInt(process.env.CHARTHEART_PORT ?? "3000", 10);
-const app = buildServer();
-
-try {
-  await app.listen({ host: "0.0.0.0", port });
-} catch (error) {
-  app.log.error(error);
-  process.exitCode = 1;
+function formatConfigError(error: unknown): string {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "issues" in error &&
+    Array.isArray((error as { issues?: unknown }).issues)
+  ) {
+    const issues = (error as { issues: Array<{ path?: Array<string | number>; message?: string }> }).issues;
+    return issues
+      .map((issue) => `${issue.path?.join(".") ?? "config"}: ${issue.message ?? "invalid"}`)
+      .join("; ");
+  }
+  return error instanceof Error ? error.message : String(error);
 }
+
+function errorCodeOf(error: unknown): string {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === "string") {
+      return code;
+    }
+  }
+  return "unknown";
+}
+
+async function main(): Promise<void> {
+  let config;
+  try {
+    config = parseServerConfig(process.env);
+  } catch (error) {
+    process.stderr.write(`Invalid app configuration: ${formatConfigError(error)}\n`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const logger: Logger = createLogger({ level: config.logLevel });
+  const pool = createDatabasePool(config.databaseUrl);
+  pool.on("error", (error) => {
+    logger.error(
+      {
+        service: "app",
+        errorName: error.name,
+        errorCode: errorCodeOf(error),
+      },
+      "database pool error",
+    );
+  });
+  const app = buildServer({
+    databaseCheck: async () => {
+      await pool.query("SELECT 1");
+      return true;
+    },
+    logger,
+    ...(config.webDistDir === undefined ? {} : { webDistDir: config.webDistDir }),
+  });
+
+  let shuttingDown = false;
+
+  const shutdown = async (signal: string): Promise<void> => {
+    if (shuttingDown) {
+      return;
+    }
+    shuttingDown = true;
+    logger.info({ service: "app", signal }, "shutting down app service");
+    const forceExit = setTimeout(() => {
+      logger.error({ service: "app" }, "graceful shutdown timed out");
+      process.exit(1);
+    }, 10_000);
+    forceExit.unref();
+    try {
+      await app.close();
+      await pool.end();
+      logger.info({ service: "app" }, "app service stopped");
+    } catch (error) {
+      logger.error(
+        { service: "app", errorName: error instanceof Error ? error.name : "Error", errorCode: errorCodeOf(error) },
+        "app shutdown failed",
+      );
+      process.exitCode = 1;
+    }
+  };
+
+  process.once("SIGTERM", () => {
+    void shutdown("SIGTERM");
+  });
+  process.once("SIGINT", () => {
+    void shutdown("SIGINT");
+  });
+
+  try {
+    await waitForDatabase(pool);
+    await runMigrations(pool);
+    await app.listen({ host: config.host, port: config.port });
+    logger.info(
+      { service: "app", host: config.host, port: config.port },
+      "app service listening",
+    );
+  } catch (error) {
+    logger.error(
+      {
+        service: "app",
+        errorName: error instanceof Error ? error.name : "Error",
+        errorCode: errorCodeOf(error),
+      },
+      "app service failed to start",
+    );
+    await app.close().catch(() => undefined);
+    await pool.end().catch(() => undefined);
+    process.exitCode = 1;
+  }
+}
+
+await main();
