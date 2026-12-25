@@ -74,8 +74,8 @@ The repository is prepared to become public safely:
 - `tests/secret-scan.test.ts` proves a synthetic fake-secret commit is detected
   and redacted, while clean files and ignored local files pass.
 - Dependabot version-update groups are configured in `.github/dependabot.yml`;
-  Dependabot alerts/security updates and auto-merge require live repository
-  activation.
+  alerts, security updates and dependency update PRs are active on the live
+  repository.
 
 Runbooks:
 
@@ -88,7 +88,14 @@ Runbooks:
   — history audit, private staging verification and the final switch to public
   visibility.
 
-**Live GitHub status:** no remote is configured in this checkout yet. The
-verifier script and CI workflow are tested locally; applying and verifying the
-live repository settings is a pending external step to run when the GitHub
-repository is created.
+**Live GitHub status:** [Broda24/chartheart](https://github.com/Broda24/chartheart)
+is public (since 2026-12-25) and the read-only verifier passes 17/17:
+
+```bash
+node scripts/verify-github-hardening.mjs --repo Broda24/chartheart --expect-visibility public
+```
+
+CI and CodeQL are active on pull requests and pushes; protected `main` requires
+the five CI check contexts. Issues and pull requests stay enabled, but creation
+is restricted to collaborators only. Do not disable the Pull requests feature
+entirely: it blocks merges to protected `main` for the Operator too.

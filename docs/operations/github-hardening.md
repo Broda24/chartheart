@@ -1,8 +1,9 @@
 # GitHub repository hardening runbook
 
-Status: runbook ready; **live GitHub settings are pending** because this
-checkout has no remote repository yet. Apply this checklist immediately after
-creating the GitHub repository, before working with real data or publishing.
+Status: applied live on `Broda24/chartheart` (public since 2026-12-25). The
+read-only verifier passes 17/17 with `--expect-visibility public`; CI and CodeQL
+runs are green. Re-run the verifier after any repository settings change. The
+checklist below remains the procedure for new deployments or re-verification.
 
 The repository is intended to be public, read-only for everyone except the
 Operator: only the Operator can create issues and pull requests, push, merge
@@ -32,8 +33,8 @@ PRs and cannot run workflows without approval.
 ## Apply checklist (after the GitHub repository exists)
 
 Set `REPO=OWNER/REPO` in your shell. All commands are examples to run manually
-after authenticating with `gh auth login`; this ticket did not run them because
-there is no remote yet.
+after authenticating with `gh auth login`. The live repository is
+`REPO=Broda24/chartheart`.
 
 ### 1. Create repository and push
 
@@ -201,12 +202,14 @@ gh api --method PATCH "repos/$REPO/code-scanning/default-setup" --input - <<'JSO
 JSON
 ```
 
-Entitlement note for private staging: on a private repository, secret
-scanning/push protection and code scanning can require GitHub Secret
-Protection/Code Security entitlements, while they are free on public
-repositories. Enable everything the private staging repo allows, run the
-manual checklist, and enable/verify the remaining security features immediately
-when switching to public. The verifier must pass fully on the public repo.
+Private-staging note: on a private free-plan repository, branch rulesets,
+fork-workflow approval, secret scanning/push protection and code scanning are
+not available (GitHub returns Pro/entitlement errors). Complete the local
+public-release hygiene audit and push while private, switch to public, then
+enable rulesets, fork approval, secret scanning, push protection and CodeQL
+immediately before announcing the repository, and verify with
+`--expect-visibility public`. On the live repository the optional
+non-provider-pattern and validity-check features remain disabled.
 
 Version updates are configured in `.github/dependabot.yml` (grouped weekly npm
 and GitHub Actions updates). Auto-merge is not enabled by this ticket; if
@@ -242,18 +245,19 @@ checks:
 - `code-scanning-default-setup`
 - `workflow-safety` (static scan of `.github/workflows` in the current checkout)
 
-The verifier was tested locally against synthetic `gh` fixtures
-(`tests/github-hardening.test.ts`). It has not been executed against a live
-GitHub repository yet; record the output when the remote is created.
+The verifier is covered locally against synthetic `gh` fixtures
+(`tests/github-hardening.test.ts`) and passed 17/17 checks against the live
+repository `Broda24/chartheart` on 2026-12-25 with
+`--expect-visibility public`.
 
-## Live activation checklist (pending)
+## Live activation record (2026-12-25)
 
-- [ ] GitHub repository created (private staging first) and `main`/`integration` pushed.
-- [ ] Issues creation set to Collaborators only (UI) and PR creation policy `collaborators_only`.
-- [ ] Wiki, Discussions, Projects disabled; no extra collaborators.
-- [ ] Actions workflow token read-only; PR approval disabled; fork approval `all_external_contributors`; zero self-hosted runners.
-- [ ] Active `main` ruleset with deletion/non-fast-forward/PR/required checks, no bypass actors.
-- [ ] Secret scanning + push protection, Dependabot alerts/security updates, CodeQL default setup enabled.
-- [ ] `node scripts/verify-github-hardening.mjs --repo OWNER/REPO --expect-visibility private` passes during staging.
-- [ ] Public release hygiene runbook completed and visibility switched to public.
-- [ ] Verifier re-run with `--expect-visibility public` and attached to the ticket.
+- [x] GitHub repository `Broda24/chartheart` created (private staging first) and `main`/`integration` pushed.
+- [x] Issues creation set to Collaborators only and PR creation policy `collaborators_only`; keep Pull requests enabled because disabling the feature also blocks merges to protected `main`.
+- [x] Wiki, Discussions, Projects disabled; only `Broda24` has access.
+- [x] Actions workflow token read-only; PR approval disabled; fork approval `all_external_contributors`; zero self-hosted runners.
+- [x] Active `main` ruleset `protect-main` with deletion/non-fast-forward/PR/required checks, no bypass actors.
+- [x] Secret scanning + push protection, Dependabot alerts/security updates, CodeQL default setup enabled.
+- [x] `node scripts/verify-github-hardening.mjs --repo Broda24/chartheart --expect-visibility private` passed 12 checks on the private staging repo; the remaining protections were unavailable on the free private plan.
+- [x] Public release hygiene: local audit and secret scan passed, visibility switched to public, and `--expect-visibility public` passed 17/17.
+- [x] CI passed on push, pull request and merge to `main`; CodeQL analysis passed on `main`.
