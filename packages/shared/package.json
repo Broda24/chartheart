@@ -12,6 +12,10 @@
     "./display": {
       "types": "./dist/display.d.ts",
       "import": "./dist/display.js"
+    },
+    "./catalog": {
+      "types": "./dist/catalog.d.ts",
+      "import": "./dist/catalog.js"
     }
   },
   "dependencies": {

@@ -125,6 +125,168 @@ export function addDecimalStrings(left: string, right: string): string {
   return `${sign}${integerPart}${fractionPart.length > 0 ? `.${fractionPart}` : ""}`;
 }
 
+/**
+ * Exact signed decimal subtraction returning a canonical string.
+ * Uses BigInt scaling so no binary floating-point rounding leaks in.
+ */
+export function subtractDecimalStrings(left: string, right: string): string {
+  assertSignedDecimal(left);
+  assertSignedDecimal(right);
+  const negated = right.startsWith("-")
+    ? right.slice(1)
+    : right.startsWith("0") && parseDecimalParts(right).fraction.length === 0
+      ? "0"
+      : `-${right}`;
+  return addDecimalStrings(left, negated);
+}
+
+function toScaledBigInt(parts: DecimalParts, scale: number): bigint {
+  const digits = `${parts.integer}${parts.fraction.padEnd(scale, "0")}`;
+  const magnitude = BigInt(digits);
+  return parts.negative ? -magnitude : magnitude;
+}
+
+function formatScaledBigInt(value: bigint, precision: number): string {
+  const negative = value < 0n;
+  const magnitude = negative ? -value : value;
+  const digits = magnitude.toString().padStart(precision + 1, "0");
+  const splitIndex = digits.length - precision;
+  const integerPart = digits.slice(0, splitIndex);
+  const fractionPart = precision > 0 ? digits.slice(splitIndex) : "";
+  const sign = negative && magnitude !== 0n ? "-" : "";
+  return `${sign}${integerPart}${precision > 0 ? `.${fractionPart}` : ""}`;
+}
+
+function divideRoundedHalfAwayFromZero(
+  numerator: bigint,
+  denominator: bigint,
+): bigint | null {
+  if (denominator <= 0n) {
+    return null;
+  }
+  const negative = numerator < 0n;
+  const magnitude = negative ? -numerator : numerator;
+  const quotient = magnitude / denominator;
+  const remainder = magnitude % denominator;
+  const rounded =
+    remainder * 2n >= denominator ? quotient + 1n : quotient;
+  return negative ? -rounded : rounded;
+}
+
+/**
+ * Exact percentage change ((current - previous) / previous * 100) as a fixed
+ * precision decimal string, rounded half-up (away from zero). Returns null
+ * when inputs are invalid or the previous value is not positive.
+ */
+export function percentChangeDecimalString(
+  previous: string,
+  current: string,
+  precision = 2,
+): string | null {
+  if (
+    !isValidPositiveDecimalString(previous) ||
+    !isSignedDecimalString(current) ||
+    !Number.isInteger(precision) ||
+    precision < 0 ||
+    precision > 18
+  ) {
+    return null;
+  }
+  const prevParts = parseDecimalParts(previous);
+  const currentParts = parseDecimalParts(current);
+  const scale = Math.max(prevParts.fraction.length, currentParts.fraction.length);
+  const prevScaled = toScaledBigInt(prevParts, scale);
+  const currentScaled = toScaledBigInt(currentParts, scale);
+  if (prevScaled <= 0n) {
+    return null;
+  }
+  const factor = 100n * 10n ** BigInt(precision);
+  const numerator = (currentScaled - prevScaled) * factor;
+  const rounded = divideRoundedHalfAwayFromZero(numerator, prevScaled);
+  return rounded === null ? null : formatScaledBigInt(rounded, precision);
+}
+
+/**
+ * Position of a value inside [low, high] as a percentage clamped to 0–100,
+ * returned as a fixed-precision decimal string. Returns null for invalid
+ * values or a non-positive range.
+ */
+export function rangePositionPercentDecimalString(
+  low: string,
+  high: string,
+  value: string,
+  precision = 1,
+): string | null {
+  if (
+    !isValidPositiveDecimalString(low) ||
+    !isValidPositiveDecimalString(high) ||
+    !isSignedDecimalString(value) ||
+    !Number.isInteger(precision) ||
+    precision < 0 ||
+    precision > 18
+  ) {
+    return null;
+  }
+  if (compareDecimalStrings(high, low) <= 0) {
+    return null;
+  }
+  const lowParts = parseDecimalParts(low);
+  const highParts = parseDecimalParts(high);
+  const valueParts = parseDecimalParts(value);
+  const scale = Math.max(
+    lowParts.fraction.length,
+    highParts.fraction.length,
+    valueParts.fraction.length,
+  );
+  const lowScaled = toScaledBigInt(lowParts, scale);
+  const highScaled = toScaledBigInt(highParts, scale);
+  const valueScaled = toScaledBigInt(valueParts, scale);
+  const span = highScaled - lowScaled;
+  if (span <= 0n) {
+    return null;
+  }
+  const factor = 100n * 10n ** BigInt(precision);
+  const rounded = divideRoundedHalfAwayFromZero(
+    (valueScaled - lowScaled) * factor,
+    span,
+  );
+  if (rounded === null) {
+    return null;
+  }
+  const clamped =
+    rounded < 0n ? 0n : rounded > 100n * 10n ** BigInt(precision) ? 100n * 10n ** BigInt(precision) : rounded;
+  return formatScaledBigInt(clamped, precision);
+}
+
+/**
+ * Exact percentage ratio (numerator / denominator * 100) as a fixed-precision
+ * decimal string for non-negative integer counts. Returns null for invalid
+ * inputs or a zero denominator.
+ */
+export function ratioPercentDecimalString(
+  numerator: number,
+  denominator: number,
+  precision = 2,
+): string | null {
+  if (
+    !Number.isInteger(numerator) ||
+    !Number.isInteger(denominator) ||
+    numerator < 0 ||
+    denominator <= 0 ||
+    !Number.isInteger(precision) ||
+    precision < 0 ||
+    precision > 18
+  ) {
+    return null;
+  }
+  const factor = 100n * 10n ** BigInt(precision);
+  const rounded = divideRoundedHalfAwayFromZero(
+    BigInt(numerator) * factor,
+    BigInt(denominator),
+  );
+  return rounded === null ? null : formatScaledBigInt(rounded, precision);
+}
+
 function incrementDigits(digits: string): string {
   const result = digits.split("");
   let index = result.length - 1;

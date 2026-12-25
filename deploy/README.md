@@ -243,11 +243,45 @@ See `README.md` for the validation and log-redaction contract.
 
 The test-only [`compose.e2e.yaml`](../compose.e2e.yaml) override adds a
 `coinbase-fixture` service on the internal `core` network and points `app` at
-it with short timeouts/intervals. Never include that override in production
-deployments; production `compose.yaml` defaults to the official Coinbase API.
+it with short timeouts/intervals. The fixture service also serves deterministic
+Alpaca snapshot/bar, US Treasury 10Y CSV and Fed H.10 CSV responses and exposes
+`GET /__fixture/market` with its validated dataset summary. Never include that
+override in production deployments; production `compose.yaml` defaults to the
+official Coinbase, Alpaca, US Treasury and Federal Reserve hosts.
 `scripts/coinbase-fixture-server.mjs` is used only by the smoke and Playwright
 tests and exposes a localhost-only control endpoint for deterministic valid,
-failure, invalid-payload and stale test scenarios.
+sparse, failure, invalid-payload and stale test scenarios.
+
+### Market snapshot, Watchlist and Top Movers
+
+All routes below require the Admin session; watchlist mutations also require
+the same `Origin`, `Sec-Fetch-Site: same-origin` and `X-CSRF-Token` checks as
+other mutations.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/market/snapshot` | Six validated snapshot tiles (US indices, crypto majors, US 10Y, DXY proxy, realised volatility, breadth) with source, unit, precision, delay and freshness metadata, or explicit gaps |
+| `GET` | `/api/market/watchlist` | Persisted watchlist symbols with validated price, 1D change, sparkline, day range/position, source and precision, plus available catalog symbols |
+| `POST` | `/api/market/watchlist` | Add a catalog symbol `{ "symbol": "BTC-USD" }`; audited as `watchlist.symbol.added` |
+| `DELETE` | `/api/market/watchlist/:symbol` | Remove a persisted symbol; audited as `watchlist.symbol.removed` |
+| `GET` | `/api/market/movers` | Crypto majors top-3 (Coinbase candles) and US large caps top-3 (Alpaca BYOK), with explicit gaps/partial coverage for missing inputs |
+
+Watchlist symbols persist in Postgres table `watchlist_symbols` (migrations
+`0008_expand_watchlist`, `0009_contract_watchlist`). Snapshot and watchlist
+values derive from the shared validation/freshness/display foundation: crypto
+values are validated hourly Coinbase candles, US equities/ETFs require decrypted
+Alpaca BYOK credentials inside the server, US 10Y comes from the official
+Treasury Daily Treasury Par Yield Curve CSV, and the DXY proxy comes from the
+Federal Reserve H.10 broad dollar index CSV. Missing keys/sources render
+explicit gaps with no fabricated values; provider failures label cached values
+stale, never live. The SPA exposes `/charts?symbol=...` as an explicit M2 Vela
+chart placeholder reached from watchlist/mover symbol links.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CHARTHEART_ALPACA_BASE_URL` | `https://data.alpaca.markets` | Optional Alpaca data API base URL override (http/https, no credentials/query/hash); test Compose points this at the fixture service |
+| `CHARTHEART_TREASURY_YIELD_BASE_URL` | `https://home.treasury.gov` | Optional US Treasury base URL override for the official 10Y par yield CSV |
+| `CHARTHEART_FED_H10_BASE_URL` | `https://www.federalreserve.gov` | Optional Federal Reserve base URL override for the official H.10 CSV |
 
 ### Authentication, sessions and reverse proxy / TLS
 
@@ -433,7 +467,10 @@ Compose reads these optional values from `.env` or the caller environment:
 | `CHARTHEART_COINBASE_TIMEOUT_MS` | `5000` | Per-request Coinbase quote timeout |
 | `CHARTHEART_COINBASE_POLL_INTERVAL_MS` | `5000` | Coinbase quote poll interval |
 | `CHARTHEART_COINBASE_STALE_AFTER_MS` | `30000` | Freshness threshold before a quote is marked stale |
-| `CHARTHEART_FIXTURE_PORT` | `18080` | Test-only host port used by `compose.e2e.yaml` for the Coinbase fixture control endpoint |
+| `CHARTHEART_ALPACA_BASE_URL` | `https://data.alpaca.markets` | Optional Alpaca data API base URL override (fixture-only in `compose.e2e.yaml`) |
+| `CHARTHEART_TREASURY_YIELD_BASE_URL` | `https://home.treasury.gov` | Optional US Treasury base URL override for the official 10Y yield CSV |
+| `CHARTHEART_FED_H10_BASE_URL` | `https://www.federalreserve.gov` | Optional Federal Reserve base URL override for the official H.10 CSV |
+| `CHARTHEART_FIXTURE_PORT` | `18080` | Test-only host port used by `compose.e2e.yaml` for the fixture control endpoint |
 | `POSTGRES_USER` | `chartheart` | Postgres role (internal only) |
 | `POSTGRES_PASSWORD` | local placeholder | Postgres password (internal only) |
 | `POSTGRES_DB` | `chartheart` | Postgres database (internal only) |

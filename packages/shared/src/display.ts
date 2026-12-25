@@ -215,6 +215,37 @@ export function formatTimestampInTimeZone(
   }
 }
 
+/** Formats a signed percentage level without a leading plus sign, e.g. "4.15%". */
+export function formatPercent(value: string, precision = 2): string {
+  if (
+    !isSignedDecimalString(value) ||
+    !Number.isInteger(precision) ||
+    precision < 0 ||
+    precision > 18
+  ) {
+    return value;
+  }
+  const rounded = roundDecimalString(value, precision);
+  if (rounded === null) {
+    return value;
+  }
+  return `${formatPrice(rounded, precision, "")}%`;
+}
+
+export type LevelValueUnit = "USD" | "percent" | "index";
+
+/** Formats a validated snapshot level using per-tile precision and units. */
+export function formatLevelValue(
+  value: string,
+  precision: number,
+  unit: LevelValueUnit,
+): string {
+  if (unit === "percent") {
+    return formatPercent(value, precision);
+  }
+  return formatPrice(value, precision, unit === "USD" ? "USD" : "");
+}
+
 export function formatStaleThreshold(staleAfterMs: number): string {
   if (staleAfterMs >= 1_000 && staleAfterMs % 1_000 === 0) {
     const seconds = staleAfterMs / 1_000;

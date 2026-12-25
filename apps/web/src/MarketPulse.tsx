@@ -18,6 +18,9 @@ import {
   parseMarketServerMessage,
   type MarketQuoteSnapshot,
 } from "./market";
+import { SnapshotTiles } from "./SnapshotTiles";
+import { TopMovers } from "./TopMovers";
+import { WatchlistPanel } from "./WatchlistPanel";
 
 export type MarketPulsePanelState =
   | { readonly kind: "loading" }
@@ -380,8 +383,12 @@ export function MarketPulsePanel({
 
 export function MarketPulse({
   onRefreshSession,
+  csrfToken,
+  onNavigate,
 }: {
   readonly onRefreshSession: () => Promise<void>;
+  readonly csrfToken?: string;
+  readonly onNavigate?: (to: string) => void;
 }): ReactElement {
   const [state, setState] = useState<MarketPulsePanelState>({ kind: "loading" });
   const [reloadToken, setReloadToken] = useState(0);
@@ -583,6 +590,16 @@ export function MarketPulse({
         </div>
       </div>
       <MarketPulsePanel state={state} onRetry={retry} />
+      <SnapshotTiles onRefreshSession={onRefreshSession} />
+      <WatchlistPanel
+        {...(csrfToken === undefined ? {} : { csrfToken })}
+        onRefreshSession={onRefreshSession}
+        {...(onNavigate === undefined ? {} : { onNavigate })}
+      />
+      <TopMovers
+        onRefreshSession={onRefreshSession}
+        {...(onNavigate === undefined ? {} : { onNavigate })}
+      />
     </div>
   );
 }

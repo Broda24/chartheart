@@ -213,6 +213,15 @@ describe("Compose core stack topology", () => {
     expect(appEnv.CHARTHEART_COINBASE_STALE_AFTER_MS).toBe(
       "${CHARTHEART_COINBASE_STALE_AFTER_MS:-30000}",
     );
+    expect(appEnv.CHARTHEART_ALPACA_BASE_URL).toBe(
+      "${CHARTHEART_ALPACA_BASE_URL:-https://data.alpaca.markets}",
+    );
+    expect(appEnv.CHARTHEART_TREASURY_YIELD_BASE_URL).toBe(
+      "${CHARTHEART_TREASURY_YIELD_BASE_URL:-https://home.treasury.gov}",
+    );
+    expect(appEnv.CHARTHEART_FED_H10_BASE_URL).toBe(
+      "${CHARTHEART_FED_H10_BASE_URL:-https://www.federalreserve.gov}",
+    );
     expect(composeText).not.toContain("coinbase-fixture");
     expect(composeText).not.toContain("compose.e2e.yaml");
     for (const service of Object.values(compose.services)) {
@@ -238,6 +247,15 @@ describe("Compose core stack topology", () => {
     const appEnv = e2eCompose.services.app?.environment ?? {};
     expect(appEnv.CHARTHEART_COINBASE_BASE_URL).toBe(
       "http://coinbase-fixture:8080",
+    );
+    expect(appEnv.CHARTHEART_ALPACA_BASE_URL).toBe(
+      "http://coinbase-fixture:8080/alpaca",
+    );
+    expect(appEnv.CHARTHEART_TREASURY_YIELD_BASE_URL).toBe(
+      "http://coinbase-fixture:8080/treasury",
+    );
+    expect(appEnv.CHARTHEART_FED_H10_BASE_URL).toBe(
+      "http://coinbase-fixture:8080/fed",
     );
     expect(appEnv.CHARTHEART_COINBASE_STALE_AFTER_MS).toBe("3000");
     expect(e2eCompose.services.app?.depends_on?.["coinbase-fixture"]).toEqual({
@@ -347,6 +365,9 @@ describe("container build and CI smoke guards", () => {
     expect(existsSync(join(repoRoot, "e2e", "auth.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "settings.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "market-pulse.spec.ts"))).toBe(true);
+    expect(
+      existsSync(join(repoRoot, "e2e", "market-snapshot-watchlist.spec.ts")),
+    ).toBe(true);
     expect(existsSync(join(repoRoot, "playwright.config.ts"))).toBe(true);
   });
 });

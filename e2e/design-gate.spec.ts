@@ -194,6 +194,21 @@ async function verifyMarketPulseSurface(page: Page): Promise<void> {
   ).toBeVisible();
   const card = page.getByTestId("market-pulse-card");
   await expect(card).toHaveAttribute("data-status", "live", { timeout: 15_000 });
+  await expect(page.getByTestId("snapshot-tiles")).toHaveAttribute(
+    "data-state",
+    "ready",
+    { timeout: 15_000 },
+  );
+  await expect(page.getByTestId("watchlist")).toHaveAttribute(
+    "data-state",
+    "ready",
+    { timeout: 15_000 },
+  );
+  await expect(page.getByTestId("top-movers")).toHaveAttribute(
+    "data-state",
+    "ready",
+    { timeout: 15_000 },
+  );
 
   for (const viewport of VIEWPORTS) {
     await page.setViewportSize(viewport);
@@ -205,6 +220,10 @@ async function verifyMarketPulseSurface(page: Page): Promise<void> {
       await expect(page.getByTestId("market-pulse-source-detail")).toBeVisible();
       await expect(page.getByTestId("market-pulse-as-of")).toBeVisible();
       await expect(page.getByTestId("market-pulse-retry")).toBeVisible();
+      await expect(page.getByTestId("snapshot-tile-crypto_majors")).toBeVisible();
+      await expect(page.getByTestId("snapshot-tile-us_10y")).toBeVisible();
+      await expect(page.getByTestId("watchlist")).toBeVisible();
+      await expect(page.getByTestId("top-movers")).toBeVisible();
       await expect(page.getByRole("link", { name: "Market Pulse", exact: true })).toBeVisible();
       await expect(page.getByRole("link", { name: "Settings", exact: true })).toBeVisible();
       await expect(page.getByRole("button", { name: "Log out", exact: true })).toBeVisible();

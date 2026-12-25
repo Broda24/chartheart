@@ -4,6 +4,7 @@ import {
   createPostgresAuditStore,
   createPostgresAuthStore,
   createPostgresSecretVaultStore,
+  createPostgresWatchlistStore,
   runMigrations,
   waitForDatabase,
 } from "@chartheart/db";
@@ -13,6 +14,12 @@ import { logAuthConfigState } from "./auth.js";
 import { buildServer } from "./index.js";
 import { createCoinbaseQuoteAdapter } from "./market/coinbase.js";
 import { MarketQuoteFeed } from "./market/feed.js";
+import {
+  parseMarketDataEndpointOverrides,
+  resolveMarketDataEndpoints,
+} from "./marketdata/config.js";
+import { MarketDataService } from "./marketdata/service.js";
+import { createFetchProviderTransport } from "./provider/transport.js";
 
 function formatConfigError(error: unknown): string {
   if (
@@ -48,6 +55,16 @@ async function main(): Promise<void> {
     process.exitCode = 1;
     return;
   }
+  let endpointOverrides;
+  try {
+    endpointOverrides = parseMarketDataEndpointOverrides(process.env);
+  } catch (error) {
+    process.stderr.write(
+      `Invalid market data configuration: ${formatConfigError(error)}\n`,
+    );
+    process.exitCode = 1;
+    return;
+  }
 
   const logger: Logger = createLogger({ level: config.logLevel });
   logAuthConfigState(logger, config.auth);
@@ -80,14 +97,33 @@ async function main(): Promise<void> {
     staleAfterMs: config.coinbase.staleAfterMs,
     logger,
   });
-  const app = buildServer({
-    authStore: createPostgresAuthStore(pool),
-    authConfig: config.auth,
-    vaultStore: createPostgresSecretVaultStore(pool),
-    auditStore: createPostgresAuditStore(pool),
+  const authStore = createPostgresAuthStore(pool);
+  const vaultStore = createPostgresSecretVaultStore(pool);
+  const auditStore = createPostgresAuditStore(pool);
+  const watchlistStore = createPostgresWatchlistStore(pool);
+  const providerTransport = createFetchProviderTransport();
+  const marketDataService = new MarketDataService({
+    clock,
+    logger,
+    transport: providerTransport,
+    vaultStore,
     ...(config.vaultKeyFile === undefined
       ? {}
       : { vaultKeyFile: config.vaultKeyFile }),
+    endpoints: resolveMarketDataEndpoints({
+      coinbaseBaseUrl: config.coinbase.baseUrl,
+      overrides: endpointOverrides,
+    }),
+  });
+  const app = buildServer({
+    authStore,
+    authConfig: config.auth,
+    vaultStore,
+    auditStore,
+    ...(config.vaultKeyFile === undefined
+      ? {}
+      : { vaultKeyFile: config.vaultKeyFile }),
+    providerTransport,
     databaseCheck: async () => {
       await pool.query("SELECT 1");
       return true;
@@ -95,6 +131,8 @@ async function main(): Promise<void> {
     logger,
     clock,
     marketFeed: quoteFeed,
+    watchlistStore,
+    marketDataService,
     ...(config.webDistDir === undefined ? {} : { webDistDir: config.webDistDir }),
   });
 

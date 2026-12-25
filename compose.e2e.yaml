@@ -35,6 +35,9 @@ services:
       CHARTHEART_COINBASE_TIMEOUT_MS: "1000"
       CHARTHEART_COINBASE_POLL_INTERVAL_MS: "400"
       CHARTHEART_COINBASE_STALE_AFTER_MS: "3000"
+      CHARTHEART_ALPACA_BASE_URL: http://coinbase-fixture:8080/alpaca
+      CHARTHEART_TREASURY_YIELD_BASE_URL: http://coinbase-fixture:8080/treasury
+      CHARTHEART_FED_H10_BASE_URL: http://coinbase-fixture:8080/fed
     depends_on:
       coinbase-fixture:
         condition: service_healthy

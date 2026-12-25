@@ -128,8 +128,69 @@ export {
   maxDecimalString,
   minDecimalString,
   normalizeDecimalString,
+  percentChangeDecimalString,
+  rangePositionPercentDecimalString,
+  ratioPercentDecimalString,
   roundDecimalString,
+  subtractDecimalStrings,
 } from "./decimal.js";
+
+export {
+  CRYPTO_MAJOR_SYMBOLS,
+  MARKET_INSTRUMENT_CATALOG,
+  US_INDEX_PROXY_SYMBOLS,
+  US_LARGE_CAP_SYMBOLS,
+  alpacaMarketInstruments,
+  catalogInstrumentFor,
+  cryptoMajorInstruments,
+  normalizeCatalogSymbol,
+  usIndexProxyInstruments,
+  usLargeCapInstruments,
+  watchlistInstruments,
+  type MarketAssetClass,
+  type MarketDataSourceId,
+  type MarketInstrumentDefinition,
+} from "./catalog.js";
+
+export { realizedVolatilityPercent } from "./market-metrics.js";
+
+export {
+  MARKET_SURFACE_ERROR_CODES,
+  SNAPSHOT_TILE_IDS,
+  SNAPSHOT_TILE_LABELS,
+  SNAPSHOT_VALUE_UNITS,
+  TOP_MOVER_GROUP_IDS,
+  WATCHLIST_ASSET_CLASSES,
+  marketSnapshotResponseSchema,
+  marketSurfaceErrorSchema,
+  snapshotComponentSchema,
+  snapshotTileSchema,
+  topMoverGroupSchema,
+  topMoverItemSchema,
+  topMoversResponseSchema,
+  watchlistAddRequestSchema,
+  watchlistItemSchema,
+  watchlistResponseSchema,
+  watchlistSparklinePointSchema,
+  watchlistSymbolOptionSchema,
+  type MarketSnapshotResponse,
+  type MarketSurfaceError,
+  type MarketSurfaceErrorCode,
+  type SnapshotComponent,
+  type SnapshotTile,
+  type SnapshotTileId,
+  type SnapshotValueUnit,
+  type TopMoverGroup,
+  type TopMoverGroupId,
+  type TopMoverItem,
+  type TopMoversResponse,
+  type WatchlistAddRequest,
+  type WatchlistAssetClass,
+  type WatchlistItem,
+  type WatchlistResponse,
+  type WatchlistSparklinePoint,
+  type WatchlistSymbolOption,
+} from "./market-snapshot.js";
 
 export {
   MARKET_TIMEFRAMES,
@@ -221,6 +282,8 @@ export {
   formatDelayTierLabel,
   formatFreshnessLabel,
   formatInstrumentPrice,
+  formatLevelValue,
+  formatPercent,
   formatPercentChange,
   formatPrice,
   formatPriceForSpec,
@@ -231,6 +294,7 @@ export {
   formatUtcTimestamp,
   tabularNumberClassName,
   type DisplayPriceSpec,
+  type LevelValueUnit,
 } from "./display.js";
 
 export {

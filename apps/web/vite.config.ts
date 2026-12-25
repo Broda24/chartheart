@@ -9,6 +9,9 @@ export default defineConfig({
       "@chartheart/shared/display": fileURLToPath(
         new URL("../../packages/shared/src/display.ts", import.meta.url),
       ),
+      "@chartheart/shared/catalog": fileURLToPath(
+        new URL("../../packages/shared/src/catalog.ts", import.meta.url),
+      ),
     },
   },
   build: {
