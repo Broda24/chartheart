@@ -658,12 +658,20 @@ describe("Chart route shell", () => {
     expect(missing).toContain('data-symbol="BTC-USD"');
     expect(missing).toContain("validated market data bridge");
 
-    const unknown = renderToStaticMarkup(<ChartsPage symbol="DOGE-USD" />);
+    const unknown = renderToStaticMarkup(<ChartsPage symbol="NOPE" />);
     expect(unknown).toContain('data-testid="chart-workspace-empty"');
     expect(unknown).toContain(
-      "DOGE-USD is not in the supported Coinbase chart catalog",
+      "NOPE is not in the supported Coinbase chart catalog",
     );
     expect(unknown).toContain("Coinbase chart catalog");
+
+    const product = renderToStaticMarkup(
+      <ChartsPage symbol="LTC-USD" timeframe="4h" range="1W" />,
+    );
+    expect(product).toContain('data-symbol="LTC-USD"');
+    expect(product).toContain('data-timeframe="4h"');
+    expect(product).toContain('data-range="1W"');
+    expect(product).toContain('data-testid="chart-workspace-loading"');
 
     const equity = renderToStaticMarkup(<ChartsPage symbol="SPY" />);
     expect(equity).toContain('data-testid="chart-workspace-empty"');

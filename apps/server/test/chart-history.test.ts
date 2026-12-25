@@ -1,9 +1,13 @@
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  catalogInstrumentFor,
   chartHistoryResponseSchema,
+  chartSymbolSearchResponseSchema,
   createLogger,
+  findBarGaps,
   type DestinationStream,
+  type MarketInstrumentDefinition,
 } from "@chartheart/shared";
 import { buildServer } from "@chartheart/server";
 import {
@@ -23,6 +27,7 @@ import {
 } from "./support/market-data-fixtures.js";
 import { createMemoryWatchlistStore } from "./support/watchlist-fixtures.js";
 import { MarketDataService } from "../src/marketdata/service.js";
+import type { ProviderTransport } from "../src/provider/transport.js";
 
 const ADMIN_EMAIL = "operator-chart@example.test";
 const ADMIN_PASSWORD = "correct-horse-battery";
@@ -33,6 +38,7 @@ const MUTATION_HEADERS = {
 
 interface ChartHarness {
   readonly app: FastifyInstance;
+  readonly service: MarketDataService;
   readonly fixture: ReturnType<typeof createMarketFixtureTransport>;
   readonly logs: string[];
   readonly cookie: string;
@@ -46,7 +52,9 @@ afterEach(async () => {
   }
 });
 
-async function createHarness(): Promise<ChartHarness> {
+async function createHarness(options: {
+  readonly wrapTransport?: (base: ProviderTransport) => ProviderTransport;
+} = {}): Promise<ChartHarness> {
   const logs: string[] = [];
   const destination: DestinationStream = {
     write(line: string): void {
@@ -60,10 +68,14 @@ async function createHarness(): Promise<ChartHarness> {
   const watchlistStore = createMemoryWatchlistStore();
   const fixture = createMarketFixtureTransport();
   const material = createTestKeyringMaterial(1, [1]);
+  const transport =
+    options.wrapTransport === undefined
+      ? fixture.transport
+      : options.wrapTransport(fixture.transport);
   const marketDataService = new MarketDataService({
     clock,
     logger,
-    transport: fixture.transport,
+    transport,
     vaultStore: createMemorySecretVaultStore(),
     vaultKeyFile: "/run/secrets/test_keyring",
     readKeyFile: keyringReader(material.json),
@@ -98,13 +110,27 @@ async function createHarness(): Promise<ChartHarness> {
   });
   expect(login.statusCode).toBe(200);
   const cookie = String(login.headers["set-cookie"] ?? "").split(";")[0] ?? "";
-  const harness = { app, fixture, logs, cookie };
+  const harness: ChartHarness = {
+    app,
+    service: marketDataService,
+    fixture,
+    logs,
+    cookie,
+  };
   harnesses.push(harness);
   return harness;
 }
 
+function instrument(symbol: string): MarketInstrumentDefinition {
+  const value = catalogInstrumentFor(symbol);
+  if (value === null) {
+    throw new Error(`Missing test instrument ${symbol}`);
+  }
+  return value;
+}
+
 describe("Chart history route", () => {
-  it("requires an Admin session and validates symbol and timeframe parameters", async () => {
+  it("requires an Admin session and validates symbol, timeframe, range and limit parameters", async () => {
     const harness = await createHarness();
     const url = "/api/market/chart/bars?symbol=BTC-USD&timeframe=1h";
     const unauthenticated = await harness.app.inject({ method: "GET", url });
@@ -123,13 +149,13 @@ describe("Chart history route", () => {
       error: { code: "validation_error" },
     });
 
-    const unknown = await harness.app.inject({
+    const invalid = await harness.app.inject({
       method: "GET",
-      url: "/api/market/chart/bars?symbol=DOGE-USD&timeframe=1h",
+      url: "/api/market/chart/bars?symbol=not%20a%20symbol&timeframe=1h",
       headers: { cookie: harness.cookie },
     });
-    expect(unknown.statusCode).toBe(400);
-    expect(unknown.json()).toMatchObject({
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json()).toMatchObject({
       error: { code: "validation_error" },
     });
 
@@ -145,21 +171,38 @@ describe("Chart history route", () => {
 
     const timeframe = await harness.app.inject({
       method: "GET",
-      url: "/api/market/chart/bars?symbol=BTC-USD&timeframe=1d",
+      url: "/api/market/chart/bars?symbol=BTC-USD&timeframe=1y",
       headers: { cookie: harness.cookie },
     });
     expect(timeframe.statusCode).toBe(400);
     expect(timeframe.json()).toMatchObject({
       error: { code: "unsupported_timeframe" },
     });
+
+    for (const badQuery of [
+      "range=2Y",
+      "limit=0",
+      "limit=5001",
+      "limit=abc",
+    ]) {
+      const response = await harness.app.inject({
+        method: "GET",
+        url: `/api/market/chart/bars?symbol=BTC-USD&timeframe=1h&${badQuery}`,
+        headers: { cookie: harness.cookie },
+      });
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toMatchObject({
+        error: { code: "validation_error" },
+      });
+    }
     expect(harness.fixture.requests).toHaveLength(0);
   });
 
-  it("returns validated canonical BTC-USD 1h bars with source, venue, timeframe, freshness and snapshot identity", async () => {
+  it("returns validated deep BTC-USD 1h bars well beyond 300 with pagination, contiguous timestamps and snapshot identity", async () => {
     const harness = await createHarness();
     const response = await harness.app.inject({
       method: "GET",
-      url: "/api/market/chart/bars?symbol=BTC-USD&timeframe=1h",
+      url: "/api/market/chart/bars?symbol=BTC-USD&timeframe=1h&range=1M",
       headers: { cookie: harness.cookie },
     });
     expect(response.statusCode).toBe(200);
@@ -178,31 +221,400 @@ describe("Chart history route", () => {
       venue: "Coinbase",
       delayTier: "real-time",
       freshness: "live",
-      asOf: "2026-12-25T09:00:00.000Z",
+      asOf: "2026-12-25T10:00:00.000Z",
       fetchedAt: "2026-12-25T10:00:00.000Z",
       staleAfterMs: 3_630_000,
       dataOrigin: "provider",
       demoLabel: null,
       error: null,
+      aggregation: {
+        aggregated: false,
+        sourceTimeframe: "1h",
+        providerGranularitySeconds: 3_600,
+        label: "Coinbase 1h candles",
+      },
+      coverage: {
+        rangePreset: "1M",
+        requestedBars: 720,
+        returnedBars: 720,
+        truncated: false,
+      },
     });
-    expect(body.bars).toHaveLength(25);
-    expect(body.bars[0]).toMatchObject({
-      open: "95000.00",
-      close: "95000.00",
-      low: "94500.00",
-      volume: "100",
-    });
+    expect(body.bars).toHaveLength(720);
+    expect(body.coverage.earliestTimestampMs).toBe(body.bars[0]?.timestampMs);
+    expect(body.coverage.latestTimestampMs).toBe(body.bars.at(-1)?.timestampMs);
+    expect(findBarGaps(body.bars, "1h")).toEqual([]);
     expect(body.bars.at(-1)).toMatchObject({
-      open: "96076.64",
       high: "96500.00",
-      low: "96076.64",
+      low: "94500.00",
       close: "96123.45",
-      volume: "124",
     });
     expect(body.snapshotId).toMatch(/^sha256:[0-9a-f]{64}$/);
     expect(body.snapshotHash).toMatch(/^[0-9a-f]{64}$/);
     expect(response.headers["cache-control"]).toBe("no-store");
     expect(JSON.stringify(body)).not.toContain(ADMIN_PASSWORD);
+
+    const candleRequests = harness.fixture.requests.filter((request) =>
+      request.url.includes("/candles"),
+    );
+    expect(candleRequests.length).toBeGreaterThanOrEqual(3);
+    for (const request of candleRequests) {
+      const parsed = new URL(request.url);
+      expect(parsed.searchParams.get("granularity")).toBe("3600");
+      expect(parsed.searchParams.get("start")).not.toBeNull();
+      expect(parsed.searchParams.get("end")).not.toBeNull();
+      const start = Date.parse(parsed.searchParams.get("start") ?? "");
+      const end = Date.parse(parsed.searchParams.get("end") ?? "");
+      expect(end).toBeGreaterThan(start);
+      expect(end - start).toBeLessThanOrEqual(300 * 3_600_000);
+    }
+    expect(JSON.stringify(harness.logs)).not.toContain(ADMIN_PASSWORD);
+  });
+
+  it("loads 3M deep history and remains contiguous when each provider page returns only 299 candles", async () => {
+    const trimmedPages: number[] = [];
+    const harness = await createHarness({
+      wrapTransport: (base) => ({
+        async request(input) {
+          const response = await base.request(input);
+          if (
+            input.url.includes("/candles") &&
+            Array.isArray(response.body)
+          ) {
+            const length = response.body.length;
+            trimmedPages.push(length);
+            if (length > 299) {
+              trimmedPages[trimmedPages.length - 1] = 299;
+              return { ...response, body: response.body.slice(0, 299) };
+            }
+          }
+          return response;
+        },
+      }),
+    });
+    const result = await harness.service.getChartHistory(
+      instrument("BTC-USD"),
+      "1h",
+      { rangePreset: "3M" },
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+    expect(result.history.bars).toHaveLength(2_160);
+    expect(result.history.coverage).toMatchObject({
+      rangePreset: "3M",
+      requestedBars: 2_160,
+      returnedBars: 2_160,
+      truncated: false,
+    });
+    expect(findBarGaps(result.history.bars, "1h")).toEqual([]);
+    expect(trimmedPages.length).toBeGreaterThan(4);
+    expect(trimmedPages.some((length) => length === 299)).toBe(true);
+    expect(result.history.bars.at(-1)?.close).toBe("96123.45");
+    expect(result.history.snapshotId).toMatch(/^sha256:[0-9a-f]{64}$/);
+  });
+
+  it("returns explicit partial coverage when the provider has no deeper history", async () => {
+    let candlePages = 0;
+    const harness = await createHarness({
+      wrapTransport: (base) => ({
+        async request(input) {
+          if (input.url.includes("/candles")) {
+            candlePages += 1;
+            if (candlePages > 1) {
+              return { status: 200, body: [] };
+            }
+          }
+          return base.request(input);
+        },
+      }),
+    });
+    const result = await harness.service.getChartHistory(
+      instrument("BTC-USD"),
+      "1h",
+      { rangePreset: "1M" },
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+    expect(result.history.bars).toHaveLength(300);
+    expect(result.history.coverage).toMatchObject({
+      rangePreset: "1M",
+      requestedBars: 720,
+      returnedBars: 300,
+      truncated: false,
+    });
+    expect(findBarGaps(result.history.bars, "1h")).toEqual([]);
+    expect(result.history.snapshotId).toMatch(/^sha256:[0-9a-f]{64}$/);
+  });
+
+  it("supports deterministic aggregation for derived timeframes and provider granularities for direct ones", async () => {
+    const harness = await createHarness();
+    const oneHourResponse = await harness.app.inject({
+      method: "GET",
+      url: "/api/market/chart/bars?symbol=BTC-USD&timeframe=1h&range=1M",
+      headers: { cookie: harness.cookie },
+    });
+    expect(oneHourResponse.statusCode).toBe(200);
+    const oneHour = chartHistoryResponseSchema.parse(oneHourResponse.json());
+
+    const fourHourResponse = await harness.app.inject({
+      method: "GET",
+      url: "/api/market/chart/bars?symbol=BTC-USD&timeframe=4h&range=1M",
+      headers: { cookie: harness.cookie },
+    });
+    expect(fourHourResponse.statusCode).toBe(200);
+    const fourHour = chartHistoryResponseSchema.parse(fourHourResponse.json());
+    expect(fourHour).toMatchObject({
+      timeframe: "4h",
+      freshness: "live",
+      aggregation: {
+        aggregated: true,
+        sourceTimeframe: "1h",
+        providerGranularitySeconds: 3_600,
+        label: "Aggregated from Coinbase 1h candles",
+      },
+      coverage: {
+        rangePreset: "1M",
+        requestedBars: 180,
+        returnedBars: 180,
+        truncated: false,
+      },
+    });
+    expect(fourHour.bars).toHaveLength(180);
+    const earliestFourHour = fourHour.bars[0]?.timestampMs ?? 0;
+    const sourceBars = oneHour.bars.filter(
+      (bar) => bar.timestampMs >= earliestFourHour,
+    );
+    const firstBucket = sourceBars.slice(0, 4);
+    expect(fourHour.bars[0]).toEqual({
+      timestampMs: fourHour.bars[0]?.timestampMs,
+      open: firstBucket[0]?.open,
+      high: firstBucket
+        .map((bar) => Number(bar.high))
+        .reduce((max, value) => Math.max(max, value), 0)
+        .toFixed(2),
+      low: firstBucket
+        .map((bar) => Number(bar.low))
+        .reduce((min, value) => Math.min(min, value), Number.POSITIVE_INFINITY)
+        .toFixed(2),
+      close: firstBucket[3]?.close,
+      volume: String(
+        firstBucket.reduce((sum, bar) => sum + Number(bar.volume), 0),
+      ),
+    });
+    expect(fourHour.bars.at(-1)?.close).toBe("96123.45");
+
+    const sixHourResponse = await harness.app.inject({
+      method: "GET",
+      url: "/api/market/chart/bars?symbol=BTC-USD&timeframe=6h&range=1M",
+      headers: { cookie: harness.cookie },
+    });
+    expect(sixHourResponse.statusCode).toBe(200);
+    const sixHour = chartHistoryResponseSchema.parse(sixHourResponse.json());
+    expect(sixHour).toMatchObject({
+      timeframe: "6h",
+      aggregation: {
+        aggregated: false,
+        sourceTimeframe: "6h",
+        providerGranularitySeconds: 21_600,
+        label: "Coinbase 6h candles",
+      },
+    });
+    expect(sixHour.bars).toHaveLength(120);
+    expect(
+      harness.fixture.requests.some(
+        (request) =>
+          request.url.includes("/candles") &&
+          request.url.includes("granularity=21600"),
+      ),
+    ).toBe(true);
+
+    for (const [timeframe, expectedBars, label] of [
+      ["2h", 360, "Aggregated from Coinbase 1h candles"],
+      ["12h", 60, "Aggregated from Coinbase 1h candles"],
+    ] as const) {
+      const response = await harness.app.inject({
+        method: "GET",
+        url: `/api/market/chart/bars?symbol=BTC-USD&timeframe=${timeframe}&range=1M`,
+        headers: { cookie: harness.cookie },
+      });
+      expect(response.statusCode).toBe(200);
+      const parsed = chartHistoryResponseSchema.parse(response.json());
+      expect(parsed.bars).toHaveLength(expectedBars);
+      expect(parsed.aggregation).toMatchObject({
+        aggregated: true,
+        sourceTimeframe: "1h",
+        label,
+      });
+    }
+
+    const fiveMinuteResponse = await harness.app.inject({
+      method: "GET",
+      url: "/api/market/chart/bars?symbol=BTC-USD&timeframe=5m&range=1W",
+      headers: { cookie: harness.cookie },
+    });
+    expect(fiveMinuteResponse.statusCode).toBe(200);
+    const fiveMinute = chartHistoryResponseSchema.parse(fiveMinuteResponse.json());
+    expect(fiveMinute.bars).toHaveLength(2_016);
+    expect(fiveMinute.aggregation).toMatchObject({
+      aggregated: false,
+      sourceTimeframe: "5m",
+      providerGranularitySeconds: 300,
+    });
+    expect(
+      harness.fixture.requests.some((request) =>
+        request.url.includes("granularity=300"),
+      ),
+    ).toBe(true);
+  });
+
+  it("bounds oversized ranges honestly with truncated coverage metadata", async () => {
+    const harness = await createHarness();
+    const response = await harness.app.inject({
+      method: "GET",
+      url: "/api/market/chart/bars?symbol=BTC-USD&timeframe=5m&range=1M",
+      headers: { cookie: harness.cookie },
+    });
+    expect(response.statusCode).toBe(200);
+    const body = chartHistoryResponseSchema.parse(response.json());
+    expect(body.bars).toHaveLength(5_000);
+    expect(body.coverage).toMatchObject({
+      rangePreset: "1M",
+      requestedBars: 8_640,
+      returnedBars: 5_000,
+      truncated: true,
+    });
+    expect(findBarGaps(body.bars, "5m")).toEqual([]);
+    expect(body.bars.at(-1)?.close).toBe("96123.45");
+  });
+
+  it("searches Coinbase products, rejects corrupt product payloads and charts discovered products", async () => {
+    const harness = await createHarness();
+    const unauth = await harness.app.inject({
+      method: "GET",
+      url: "/api/market/chart/symbols?query=btc",
+    });
+    expect(unauth.statusCode).toBe(401);
+
+    const ltc = await harness.app.inject({
+      method: "GET",
+      url: "/api/market/chart/symbols?query=ltc",
+      headers: { cookie: harness.cookie },
+    });
+    expect(ltc.statusCode).toBe(200);
+    const ltcBody = chartSymbolSearchResponseSchema.parse(ltc.json());
+    expect(ltcBody).toMatchObject({
+      query: "ltc",
+      source: "coinbase",
+      venue: "Coinbase",
+      fetchedAt: "2026-12-25T10:00:00.000Z",
+      truncated: false,
+      error: null,
+    });
+    expect(ltcBody.symbols[0]).toEqual({
+      symbol: "LTC-USD",
+      name: "Litecoin",
+      base: "LTC",
+      quote: "USD",
+      assetClass: "crypto",
+      precision: 2,
+      currency: "USD",
+      tickSize: "0.01",
+      tradable: true,
+    });
+
+    const link = await harness.app.inject({
+      method: "GET",
+      url: "/api/market/chart/symbols?query=LINK&limit=5",
+      headers: { cookie: harness.cookie },
+    });
+    expect(link.statusCode).toBe(200);
+    const linkBody = chartSymbolSearchResponseSchema.parse(link.json());
+    expect(linkBody.symbols.map((entry) => entry.symbol)).toEqual(["LINK-USD"]);
+    expect(linkBody.symbols[0]?.name).toBe("Chainlink");
+
+    const majors = await harness.app.inject({
+      method: "GET",
+      url: "/api/market/chart/symbols?limit=2",
+      headers: { cookie: harness.cookie },
+    });
+    expect(majors.statusCode).toBe(200);
+    const majorsBody = chartSymbolSearchResponseSchema.parse(majors.json());
+    expect(majorsBody.symbols.map((entry) => entry.symbol)).toEqual([
+      "BTC-USD",
+      "ETH-USD",
+    ]);
+    expect(majorsBody.truncated).toBe(true);
+
+    for (const [badUrl, code] of [
+      ["/api/market/chart/symbols?query=" + "x".repeat(65), "validation_error"],
+      ["/api/market/chart/symbols?limit=0", "validation_error"],
+      ["/api/market/chart/symbols?limit=51", "validation_error"],
+    ] as const) {
+      const bad = await harness.app.inject({
+        method: "GET",
+        url: badUrl,
+        headers: { cookie: harness.cookie },
+      });
+      expect(bad.statusCode).toBe(400);
+      expect(bad.json()).toMatchObject({ error: { code } });
+    }
+
+    const ltcChart = await harness.app.inject({
+      method: "GET",
+      url: "/api/market/chart/bars?symbol=LTC-USD&timeframe=1h&range=1W",
+      headers: { cookie: harness.cookie },
+    });
+    expect(ltcChart.statusCode).toBe(200);
+    const ltcChartBody = chartHistoryResponseSchema.parse(ltcChart.json());
+    expect(ltcChartBody).toMatchObject({
+      symbol: "LTC-USD",
+      name: "Litecoin",
+      timeframe: "1h",
+      precision: 2,
+      currency: "USD",
+      tickSize: "0.01",
+      freshness: "live",
+      coverage: {
+        rangePreset: "1W",
+        requestedBars: 168,
+        returnedBars: 168,
+        truncated: false,
+      },
+    });
+    expect(ltcChartBody.bars.at(-1)?.close).toBe("104.25");
+    expect(findBarGaps(ltcChartBody.bars, "1h")).toEqual([]);
+
+    const unknownProduct = await harness.app.inject({
+      method: "GET",
+      url: "/api/market/chart/bars?symbol=DOGE-USD&timeframe=1h&range=1W",
+      headers: { cookie: harness.cookie },
+    });
+    expect(unknownProduct.statusCode).toBe(404);
+    expect(unknownProduct.json()).toMatchObject({
+      error: { code: "unsupported_symbol" },
+    });
+
+    const corruptHarness = await createHarness();
+    corruptHarness.fixture.setFailure("coinbase", { invalid: true });
+    const corrupt = await corruptHarness.app.inject({
+      method: "GET",
+      url: "/api/market/chart/symbols?query=btc",
+      headers: { cookie: corruptHarness.cookie },
+    });
+    expect(corrupt.statusCode).toBe(502);
+    expect(corrupt.json()).toMatchObject({
+      error: { code: "invalid_payload", reason: "schema_invalid" },
+    });
+    expect(corrupt.body).not.toContain("fixture-payload-marker");
+    expect(
+      corruptHarness.logs.some((line) =>
+        line.includes("marketdata.chart.symbol_search_error"),
+      ),
+    ).toBe(true);
   });
 
   it("reports explicit provider failures and labels cached bars stale instead of live", async () => {
@@ -210,7 +622,7 @@ describe("Chart history route", () => {
     failureHarness.fixture.setFailure("coinbase", { status: 503 });
     const failed = await failureHarness.app.inject({
       method: "GET",
-      url: "/api/market/chart/bars?symbol=BTC-USD&timeframe=1h",
+      url: "/api/market/chart/bars?symbol=BTC-USD&timeframe=1h&range=1M",
       headers: { cookie: failureHarness.cookie },
     });
     expect(failed.statusCode).toBe(503);
@@ -242,7 +654,7 @@ describe("Chart history route", () => {
     failureHarness.fixture.setFailure("coinbase", { invalid: true });
     const invalid = await failureHarness.app.inject({
       method: "GET",
-      url: "/api/market/chart/bars?symbol=BTC-USD&timeframe=1h",
+      url: "/api/market/chart/bars?symbol=BTC-USD&timeframe=1h&range=1M",
       headers: { cookie: failureHarness.cookie },
     });
     expect(invalid.statusCode).toBe(502);
@@ -257,17 +669,18 @@ describe("Chart history route", () => {
     const harness = await createHarness();
     const live = await harness.app.inject({
       method: "GET",
-      url: "/api/market/chart/bars?symbol=BTC-USD&timeframe=1h",
+      url: "/api/market/chart/bars?symbol=BTC-USD&timeframe=1h&range=1M",
       headers: { cookie: harness.cookie },
     });
     expect(live.statusCode).toBe(200);
     const liveBody = chartHistoryResponseSchema.parse(live.json());
     expect(liveBody.freshness).toBe("live");
+    expect(liveBody.bars).toHaveLength(720);
 
     harness.fixture.setFailure("coinbase", { status: 503 });
     const stale = await harness.app.inject({
       method: "GET",
-      url: "/api/market/chart/bars?symbol=BTC-USD&timeframe=1h",
+      url: "/api/market/chart/bars?symbol=BTC-USD&timeframe=1h&range=1M",
       headers: { cookie: harness.cookie },
     });
     expect(stale.statusCode).toBe(200);
@@ -280,11 +693,12 @@ describe("Chart history route", () => {
     });
     expect(staleBody.bars.at(-1)?.close).toBe("96123.45");
     expect(staleBody.snapshotId).toBe(liveBody.snapshotId);
+    expect(staleBody.bars).toHaveLength(720);
 
     harness.fixture.setFailure("coinbase", null);
     const recovered = await harness.app.inject({
       method: "GET",
-      url: "/api/market/chart/bars?symbol=BTC-USD&timeframe=1h",
+      url: "/api/market/chart/bars?symbol=BTC-USD&timeframe=1h&range=1M",
       headers: { cookie: harness.cookie },
     });
     expect(recovered.statusCode).toBe(200);
@@ -298,5 +712,25 @@ describe("Chart history route", () => {
           line.includes("marketdata.chart.provider_error"),
       ),
     ).toBe(true);
+  });
+
+  it("validates Alpaca catalog symbols as unsupported Coinbase chart symbols without provider calls", async () => {
+    const harness = await createHarness();
+    const spy = await harness.app.inject({
+      method: "GET",
+      url: "/api/market/chart/bars?symbol=SPY&timeframe=1h&range=1M",
+      headers: { cookie: harness.cookie },
+    });
+    expect(spy.statusCode).toBe(404);
+    expect(spy.json()).toMatchObject({
+      error: { code: "unsupported_symbol" },
+    });
+    expect(harness.fixture.requests).toHaveLength(0);
+
+    const snapshot = await harness.service.resolveChartInstrument("AAPL");
+    expect(snapshot.ok).toBe(false);
+    if (!snapshot.ok) {
+      expect(snapshot.error.reason).toBe("unsupported_symbol");
+    }
   });
 });

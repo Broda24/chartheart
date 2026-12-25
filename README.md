@@ -27,9 +27,10 @@ milestone.
 > Secret Vault with keyring Docker secret/rotation CLI, provider settings,
 > append-only Audit Log and keyless Coinbase quote feed. The M2 Chart
 > Workspace foundation now embeds Vela™ behind a lazy Charts route, fed by the
-> authenticated server-side Coinbase bar bridge with dark/light host themes,
-> attribution/license notices and loading/error/empty states; deeper history,
-> live streaming and symbol search follow in M2 tickets. M0 live release
+> authenticated server-side Coinbase adapter (paginating deep 1h/3M history,
+> deterministic aggregated timeframes, symbol search and live SSE updates with
+> stale/reconnect recovery), dark/light host themes, attribution/license
+> notices and loading/error/empty states. M0 live release
 > details, digest and runbooks are preserved in
 > [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md).
 
@@ -557,28 +558,57 @@ validation/display foundation (`packages/shared/src/market-snapshot.ts`,
   snapshot data (BYOK). Without Alpaca credentials the US group is an explicit
   gap with no rows; sparse valid provider payloads report partial coverage and
   missing symbols without fabricating missing rows.
-- **Chart Workspace foundation** (`/charts`, `/charts?symbol=...`): the
-  Charts route lazy-loads the Vela workspace chunk only when opened, so Market
-  Pulse does not load the chart bundle. The default symbol is `BTC-USD`;
-  Watchlist and Top Movers symbols link to the route with their symbol context.
-  Writes nothing to provider APIs from the browser: the Vela `DataProvider`
-  reads `GET /api/market/chart/bars?symbol=BTC-USD&timeframe=1h` (Admin
-  session required, `Cache-Control: no-store`), which returns canonical
-  validated Coinbase bars with source, venue, symbol, timeframe, delay tier,
-  freshness, as-of/fetched timestamps and snapshot identity. Provider failures
-  return explicit safe errors (HTTP 502/503 with `code`/`reason`/`message`) and
-  cached validated bars are labelled stale, never live. The host legend/status
-  renders accessible DOM labels for symbol, timeframe, venue, source,
-  freshness, delay, last price, OHLC, bar count and timestamp; Vela renders
-  candles on canvas with its default attribution mark visible, plus host
-  “Vela™”/Apache-2.0/license-notice footer links. The host theme switch calls
-  `ws.setTheme` with Chartheart dark/light tokens (`#131722` / `#ffffff`).
-  Loading, provider error and empty states preserve the workspace panel and
-  name the missing dependency (Chartheart API, Coinbase provider, empty bar
-  series, or unsupported catalog symbol); unsupported symbols such as
-  Alpaca-backed equities show an explicit gap instead of fabricated candles.
-  Deeper pagination, live streaming and symbol search arrive in the next M2
-  ticket.
+- **Chart Workspace** (`/charts`, `/charts?symbol=...&timeframe=...&range=...`):
+  the Charts route lazy-loads the Vela workspace chunk only when opened, so
+  Market Pulse does not load the chart bundle. The default symbol is `BTC-USD`,
+  default timeframe `1h` and default range `1M`; Watchlist and Top Movers link
+  to the route with their symbol context. The browser never calls providers: a
+  Vela `DataProvider` reads the authenticated Chartheart bridge.
+  - **Paginating Coinbase adapter**: `GET /api/market/chart/bars?symbol=...&timeframe=...&range=...`
+    (session required, `Cache-Control: no-store`) serves Chartheart's own
+    paginated Coinbase Exchange candles adapter. It requests bounded provider
+    windows (`granularity` plus `start`/`end`, max 300 rows/request), advances
+    by the earliest returned timestamp (fixing the bundled provider's 299-bar
+    stop), merges pages with timestamp ordering/deduplication and strict OHLC,
+    alignment, precision and snapshot-identity validation. Direct provider
+    timeframes are `5m`, `15m`, `1h`, `6h` and `1d`; `2h`, `4h` and `12h` are
+    deterministically aggregated from `1h` and labelled with source timeframe
+    and provider granularity. Range presets are `1D`, `1W`, `1M` and `3M`
+    (plus an optional explicit `limit`); responses include `aggregation` and
+    `coverage` metadata and are bounded at 5,000 bars with explicit
+    `truncated` coverage. Provider failures return safe 502/503 errors and a
+    cached validated snapshot stays labelled `stale`, never live.
+  - **Coinbase product search**: `GET /api/market/chart/symbols?query=...&limit=...`
+    validates Coinbase's official `/products` payload and returns USD spot
+    products with symbol/name/precision/tick-size metadata; catalog majors and
+    extra products (fixture: `LTC-USD`, `LINK-USD`) chart without page
+    reloads, while unknown products/equities/invalid symbols show explicit
+    gaps instead of fabricated candles.
+  - **Live chart stream**: `GET /api/market/chart/stream?symbol=...&timeframe=...`
+    is an authenticated SSE stream (server-secrets/Origin/session protections
+    unchanged) emitting validated `status` (`live`/`stale` + safe error) and
+    `bars` events for forming-candle changes and newly appended bars. The
+    server refreshes the latest validated bars on
+    `CHARTHEART_CHART_STREAM_POLL_INTERVAL_MS` (default 3 s); provider errors
+    are labelled stale and recovery resumes live updates. The SPA consumes the
+    stream, reconnects with backoff, refetches history to backfill missed bars,
+    and shows stale/reconnecting/error states (`chart-stale-note`,
+    `chart-stream-status`) while keeping only validated data. A bounded
+    lookahead (`CHARTHEART_CHART_STREAM_LOOKAHEAD_MS`, default 0; fixture
+    E2E uses 2 h, capped by the timeframe and disabled for aggregated series)
+    exists only for deterministic fixture append tests.
+  - **Host controls and attribution**: visible symbol search, timeframe
+    selector and range preset buttons stay outside Vela, sync the URL query and
+    reload series without a full page reload. The host legend/status renders
+    accessible DOM labels for symbol, timeframe, venue, source, aggregation
+    label, range/coverage, freshness, delay, last price, OHLC, bar count and
+    timestamps; Vela renders candles on canvas with its default attribution
+    mark visible, plus host “Vela™”/Apache-2.0/license-notice footer links. The
+    host theme switch calls `ws.setTheme` with Chartheart dark/light tokens
+    (`#131722` / `#ffffff`). Loading, provider error and empty states preserve
+    the workspace panel and controls and name the missing dependency
+    (Chartheart API, Coinbase provider, product catalog, empty bar series or
+    unsupported catalog symbol).
 - **Vela attribution and license shipment**: `@luxalgo/vela` 0.11.7 and
   `@luxalgo/vela-ui` 0.4.7 are pinned exact versions (Apache-2.0, no
   `pinets`/`@luxalgo/vela-pinets`). `THIRD-PARTY-NOTICES.md`,
@@ -587,14 +617,22 @@ validation/display foundation (`packages/shared/src/market-snapshot.ts`,
   shipped by the Docker image and Vite dist; `pnpm license-boundary` checks
   them and the exact Vela pins.
 - **Chart fixtures & tests**: `scripts/coinbase-fixture-server.mjs` exposes
-  `/__fixture/chart?symbol=BTC-USD&timeframe=1h` with the same deterministic
-  25-bar series as its Coinbase candle endpoint. `apps/server/test/chart-history.test.ts`,
-  `apps/web/test/chart-workspace.test.tsx` and `e2e/charts.spec.ts` cover route
-  auth/validation, canonical bar/freshness/error/stale handling, parser/theme
-  tokens/state panels, lazy chunk loading, fixture candle equality, DOM legend
-  values, dark/light themes and viewports, attribution/NOTICE serving and
-  intercepted loading/provider-error/empty states with no console errors in
-  the normal flow.
+  deterministic deep candle pages (300 rows/page), `/products`,
+  `/__fixture/chart?symbol=...&timeframe=...&range=...` (720 bars for 1M 1h),
+  and test controls `/__fixture/chart/tick` (forming candle) and
+  `/__fixture/chart/append` (new bar) used by the SSE live tests.
+  `apps/server/test/chart-history.test.ts`, `chart-stream.test.ts`,
+  `coinbase-fixture-server.test.ts`, `apps/web/test/chart-workspace.test.tsx`,
+  `packages/shared/test/chart.test.ts` and `e2e/charts.spec.ts` cover
+  auth/validation, pagination beyond 299/300 bars (1M and 3M),
+  deduplication/ordering/OHLC corruption rejection, deterministic aggregation
+  labels, coverage truncation, symbol search/corrupt product payloads, SSE
+  forming-candle updates/new-bar append/error/recovery, parser/theme
+  tokens/state panels/controls, lazy chunk loading, fixture candle equality,
+  DOM legend values, URL-synced timeframe/range/symbol switching without
+  reload, stale/reconnect backfill, dark/light themes and viewports,
+  attribution/NOTICE serving and error/empty/unsupported states with no
+  console errors in the normal flow.
 - **Offline fixtures & tests**: provider contract tests cover malformed,
   duplicate, out-of-order, unaligned, precision-overflow, OHLC-invariant and
   stale-data cases; Postgres integration tests cover watchlist persistence and
@@ -607,8 +645,8 @@ validation/display foundation (`packages/shared/src/market-snapshot.ts`,
   `CHARTHEART_FED_H10_BASE_URL`, and `CHARTHEART_MARKETDATA_FED_H10_BASE_URL`
   when market data and macro fixtures differ); production defaults remain the
   official hosts. No live network is used by tests. The chart bridge uses the
-  same `CHARTHEART_COINBASE_BASE_URL` fixture override for its validated 1h
-  BTC-USD bars.
+  same `CHARTHEART_COINBASE_BASE_URL` fixture override for its validated
+  deep multi-timeframe history and Coinbase product search.
 
 See [`deploy/README.md`](deploy/README.md) for the service topology, memory
 caps, healthchecks, Postgres migrations, job queue CLI, secret-file setup,
@@ -645,10 +683,13 @@ offline fixture, rate-limit retry guidance, optional-key BLS state/gap updates,
 Settings state/capability gaps matching the server API fixture data for the
 full M1 provider registry, locked-vault UI/API denial, secret-absence checks in
 API/DOM/logs and append-only audit rows; the M2 Charts workspace
-`e2e/charts.spec.ts` (lazy Vela chunk only on Charts, validated fixture
-candle/legend equality, venue/timeframe/attribution labels, dark/light themes at
-1366×768 and 1920×1080 with no console errors, plus intercepted
-loading/provider-error/empty states); the compact design gate in
+`e2e/charts.spec.ts` (lazy Vela chunk only on Charts, validated deep 720-bar
+1M/2160-bar 3M history, legend/venue/timeframe/aggregation/range equality,
+live forming-candle and appended-bar updates without reload, Coinbase product
+search and URL-synced symbol/timeframe/range switching without reload,
+stale/reconnecting/error states with reconnect backfill, dark/light themes at
+1366×768 and 1920×1080 with no console errors in normal flows, plus
+loading/provider-error/empty/unsupported states); the compact design gate in
 `e2e/design-gate.spec.ts` checking login, Settings and the complete Market
 Pulse at 1366×768 and 1920×1080 in dark/light themes for overflow, accessible
 controls/names/labels, theme switching, WCAG contrast tokens and keyboard
@@ -661,7 +702,7 @@ snapshot/placeholders/gaps against the same test fixture override. The `build`
 job additionally runs `pnpm bundle-budget` (shell + Market Pulse ≤300 kB gzip
 and lazy Chart route ≤650 kB gzip; v0.2.0 shell measured 95,917 B gzip in CI
 run `51801069392`, v0.1.0 was 79,044 B; the current M2 build measures
-**97,340 B** shell and **509,792 B** Chart route gzip in this worktree) and
+**97,569 B** shell and **514,721 B** Chart route gzip in this worktree) and
 `pnpm license-boundary` (core manifests/lockfile exclude
 `pinets`/`@luxalgo/vela-pinets` and Vela notices/license files ship).
 

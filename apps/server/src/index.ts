@@ -62,6 +62,10 @@ export type {
 export { MarketDataService } from "./marketdata/service.js";
 export type {
   ChartHistoryLookup,
+  ChartHistoryRequestOptions,
+  ChartInstrumentLookup,
+  ChartLatestSnapshot,
+  ChartSymbolSearchLookup,
   MarketDataServiceOptions,
 } from "./marketdata/service.js";
 export {
@@ -91,6 +95,8 @@ export interface BuildServerOptions {
   readonly providerTransport?: ProviderTransport;
   readonly marketFeed?: MarketQuoteFeed;
   readonly marketHeartbeatIntervalMs?: number;
+  readonly chartStreamPollIntervalMs?: number;
+  readonly chartStreamLookaheadMs?: number;
   readonly macroRegimeService?: MacroRegimeService;
   readonly watchlistStore?: WatchlistStore;
   readonly marketDataService?: MarketDataService;
@@ -195,6 +201,13 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
       auditStore: options.auditStore,
       clock,
       logger,
+      authConfig: options.authConfig,
+      ...(options.chartStreamPollIntervalMs === undefined
+        ? {}
+        : { chartStreamPollIntervalMs: options.chartStreamPollIntervalMs }),
+      ...(options.chartStreamLookaheadMs === undefined
+        ? {}
+        : { chartStreamLookaheadMs: options.chartStreamLookaheadMs }),
     });
   }
 

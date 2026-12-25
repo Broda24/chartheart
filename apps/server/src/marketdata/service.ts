@@ -1,15 +1,37 @@
 import type { SecretVaultStore } from "@chartheart/db";
 import {
+  DEFAULT_CHART_RANGE_PRESET,
+  MAX_CHART_HISTORY_BARS,
   ProviderDataError,
   SNAPSHOT_TILE_LABELS,
   catalogInstrumentFor,
   chartHistoryResponseSchema,
+  chartSymbolSearchResponseSchema,
   compareDecimalStrings,
   createSnapshotIdentity,
   isChartHistoryTimeframe,
+  isChartRangePreset,
+  normalizeCatalogSymbol,
+  type CanonicalBarSnapshot,
+  type ChartAggregationMetadata,
   type ChartHistoryResponse,
   type ChartHistoryTimeframe,
+  type ChartRangePreset,
+  type ChartSymbolSearchResponse,
+  type DataFreshnessState,
+  type FreshnessAssessment,
   type Logger,
+  type MarketInstrumentDefinition,
+  type MarketSnapshotResponse,
+  type MarketSurfaceError,
+  type SnapshotComponent,
+  type SnapshotTile,
+  type SnapshotTileId,
+  type TopMoverGroup,
+  type TopMoverItem,
+  type TopMoversResponse,
+  type WatchlistItem,
+  type WatchlistResponse,
   cryptoMajorInstruments,
   evaluateFreshness,
   marketSnapshotResponseSchema,
@@ -27,20 +49,6 @@ import {
   usLargeCapInstruments,
   watchlistInstruments,
   watchlistResponseSchema,
-  type CanonicalBarSnapshot,
-  type DataFreshnessState,
-  type FreshnessAssessment,
-  type MarketInstrumentDefinition,
-  type MarketSnapshotResponse,
-  type MarketSurfaceError,
-  type SnapshotComponent,
-  type SnapshotTile,
-  type SnapshotTileId,
-  type TopMoverGroup,
-  type TopMoverItem,
-  type TopMoversResponse,
-  type WatchlistItem,
-  type WatchlistResponse,
 } from "@chartheart/shared";
 import { MarketProviderError, toMarketSurfaceError } from "./errors.js";
 import {
@@ -48,7 +56,14 @@ import {
   fetchAlpacaSnapshots,
   type AlpacaValidatedSnapshot,
 } from "./alpaca.js";
-import { fetchCoinbaseCandles } from "./coinbase.js";
+import {
+  coinbaseProductToInstrument,
+  fetchCoinbaseCandles,
+  fetchCoinbaseChartHistory,
+  fetchCoinbaseProducts,
+  type CoinbaseChartHistoryResult,
+  type CoinbaseProduct,
+} from "./coinbase.js";
 import {
   readAlpacaCredentials,
   type AlpacaCredentials,
@@ -330,6 +345,39 @@ export type ChartHistoryLookup =
       readonly occurredAt: string;
     };
 
+export type ChartInstrumentLookup =
+  | {
+      readonly ok: true;
+      readonly instrument: MarketInstrumentDefinition;
+    }
+  | {
+      readonly ok: false;
+      readonly error: MarketProviderError;
+      readonly occurredAt: string;
+    };
+
+export type ChartSymbolSearchLookup =
+  | {
+      readonly ok: true;
+      readonly result: ChartSymbolSearchResponse;
+    }
+  | {
+      readonly ok: false;
+      readonly error: MarketProviderError;
+      readonly occurredAt: string;
+    };
+
+export interface ChartHistoryRequestOptions {
+  readonly rangePreset?: ChartRangePreset;
+  readonly limit?: number;
+}
+
+export interface ChartLatestSnapshot {
+  readonly snapshot: CanonicalBarSnapshot;
+  readonly aggregation: ChartAggregationMetadata;
+  readonly fetchedAtMs: number;
+}
+
 export class MarketDataService {
   readonly #clock: () => Date;
   readonly #logger: Logger;
@@ -340,6 +388,14 @@ export class MarketDataService {
   readonly #endpoints: MarketDataEndpoints;
 
   readonly #coinbaseCache = new Map<string, CachedResource<CanonicalBarSnapshot>>();
+  readonly #coinbaseChartCache = new Map<
+    string,
+    CachedResource<CoinbaseChartHistoryResult>
+  >();
+  readonly #coinbaseProductsCache = new Map<
+    string,
+    CachedResource<readonly CoinbaseProduct[]>
+  >();
   readonly #alpacaSnapshotsCache = new Map<
     string,
     CachedResource<{
@@ -467,6 +523,49 @@ export class MarketDataService {
           baseUrl: this.#endpoints.coinbaseBaseUrl,
           instrument,
           fetchedAtMs,
+        }),
+    );
+  }
+
+  async #loadCoinbaseChartHistory(
+    instrument: MarketInstrumentDefinition,
+    timeframe: ChartHistoryTimeframe,
+    rangePreset: ChartRangePreset,
+    limit: number | undefined,
+  ): Promise<CachedLookup<CoinbaseChartHistoryResult>> {
+    const key = `${instrument.symbol}:${timeframe}:${rangePreset}:${
+      limit === undefined ? "range" : String(limit)
+    }`;
+    return this.#loadCached(
+      this.#coinbaseChartCache,
+      key,
+      "coinbase",
+      `${instrument.symbol} ${timeframe} chart history`,
+      (fetchedAtMs) =>
+        fetchCoinbaseChartHistory({
+          transport: this.#transport,
+          baseUrl: this.#endpoints.coinbaseBaseUrl,
+          instrument,
+          timeframe,
+          rangePreset,
+          ...(limit === undefined ? {} : { limit }),
+          fetchedAtMs,
+        }),
+    );
+  }
+
+  async #loadCoinbaseProducts(): Promise<
+    CachedLookup<readonly CoinbaseProduct[]>
+  > {
+    return this.#loadCached(
+      this.#coinbaseProductsCache,
+      "usd",
+      "coinbase",
+      "products",
+      () =>
+        fetchCoinbaseProducts({
+          transport: this.#transport,
+          baseUrl: this.#endpoints.coinbaseBaseUrl,
         }),
     );
   }
@@ -1088,9 +1187,176 @@ export class MarketDataService {
     });
   }
 
+  async resolveChartInstrument(
+    rawSymbol: string,
+  ): Promise<ChartInstrumentLookup> {
+    const occurredAt = safeDate(this.#clock).toISOString();
+    const symbol = normalizeCatalogSymbol(rawSymbol);
+    if (symbol === null) {
+      return {
+        ok: false,
+        occurredAt,
+        error: new MarketProviderError({
+          code: "invalid_payload",
+          reason: "unsupported_symbol",
+          message: "The requested symbol is not a valid Coinbase product identifier.",
+          retryable: false,
+        }),
+      };
+    }
+    const catalog = catalogInstrumentFor(symbol);
+    if (catalog !== null) {
+      if (catalog.source === "coinbase") {
+        return { ok: true, instrument: catalog };
+      }
+      return {
+        ok: false,
+        occurredAt,
+        error: new MarketProviderError({
+          code: "invalid_payload",
+          reason: "unsupported_symbol",
+          message:
+            "Chart history is only available for Coinbase crypto products in this release.",
+          retryable: false,
+        }),
+      };
+    }
+    if (!symbol.includes("-")) {
+      return {
+        ok: false,
+        occurredAt,
+        error: new MarketProviderError({
+          code: "invalid_payload",
+          reason: "unsupported_symbol",
+          message:
+            "Chart history is only available for validated Coinbase crypto products in this release.",
+          retryable: false,
+        }),
+      };
+    }
+    const lookup = await this.#loadCoinbaseProducts();
+    if (!lookup.ok) {
+      return { ok: false, error: lookup.error, occurredAt: lookup.occurredAt };
+    }
+    const product = lookup.value.find((entry) => entry.symbol === symbol);
+    const instrument =
+      product === undefined ? null : coinbaseProductToInstrument(product);
+    if (instrument === null) {
+      return {
+        ok: false,
+        occurredAt: lookup.occurredAt,
+        error: new MarketProviderError({
+          code: "invalid_payload",
+          reason: "unsupported_symbol",
+          message: `Coinbase product ${symbol} is not available for USD spot charting.`,
+          retryable: false,
+        }),
+      };
+    }
+    return { ok: true, instrument };
+  }
+
+  async searchChartSymbols(
+    rawQuery: string,
+    limit: number,
+  ): Promise<ChartSymbolSearchLookup> {
+    const lookup = await this.#loadCoinbaseProducts();
+    if (!lookup.ok) {
+      return { ok: false, error: lookup.error, occurredAt: lookup.occurredAt };
+    }
+    const query = rawQuery.trim().slice(0, 64);
+    const normalizedQuery = query.toUpperCase();
+    const lowerQuery = query.toLowerCase();
+    const priority = new Map<string, number>(
+      ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD"].map((symbol, index) => [
+        symbol,
+        index,
+      ]),
+    );
+    const candidates: Array<{
+      readonly product: CoinbaseProduct;
+      readonly instrument: MarketInstrumentDefinition;
+    }> = [];
+    for (const product of lookup.value) {
+      const instrument = coinbaseProductToInstrument(product);
+      if (instrument !== null) {
+        candidates.push({ product, instrument });
+      }
+    }
+    const matches =
+      lowerQuery.length === 0
+        ? candidates
+        : candidates.filter(({ product }) => {
+            return (
+              product.symbol.toLowerCase().includes(lowerQuery) ||
+              product.base.toLowerCase().includes(lowerQuery) ||
+              product.name.toLowerCase().includes(lowerQuery)
+            );
+          });
+    const ranked = [...matches].sort((left, right) => {
+      const score = (product: CoinbaseProduct): number => {
+        if (product.symbol === normalizedQuery) {
+          return 0;
+        }
+        if (
+          product.symbol.startsWith(normalizedQuery) ||
+          product.base === normalizedQuery
+        ) {
+          return 1;
+        }
+        if (product.base.startsWith(normalizedQuery)) {
+          return 2;
+        }
+        return 3;
+      };
+      const byScore = score(left.product) - score(right.product);
+      if (byScore !== 0) {
+        return byScore;
+      }
+      const leftPriority = priority.get(left.product.symbol);
+      const rightPriority = priority.get(right.product.symbol);
+      if (leftPriority !== undefined || rightPriority !== undefined) {
+        if (leftPriority === undefined) {
+          return 1;
+        }
+        if (rightPriority === undefined) {
+          return -1;
+        }
+        return leftPriority - rightPriority;
+      }
+      return left.product.symbol.localeCompare(right.product.symbol);
+    });
+    const selected = ranked.slice(0, limit);
+    const error =
+      lookup.refreshError === null
+        ? null
+        : toMarketSurfaceError(lookup.refreshError, lookup.occurredAt);
+    const result = chartSymbolSearchResponseSchema.parse({
+      query,
+      source: "coinbase",
+      venue: "Coinbase",
+      fetchedAt: iso(lookup.fetchedAtMs),
+      symbols: selected.map(({ product, instrument }) => ({
+        symbol: instrument.symbol,
+        name: product.name,
+        base: product.base,
+        quote: product.quote,
+        assetClass: "crypto",
+        precision: instrument.precision,
+        currency: instrument.currency,
+        tickSize: instrument.tickSize,
+        tradable: true,
+      })),
+      truncated: ranked.length > selected.length,
+      error,
+    });
+    return { ok: true, result };
+  }
+
   async getChartHistory(
     instrument: MarketInstrumentDefinition,
     timeframe: ChartHistoryTimeframe,
+    options: ChartHistoryRequestOptions = {},
   ): Promise<ChartHistoryLookup> {
     if (instrument.source !== "coinbase" || !isChartHistoryTimeframe(timeframe)) {
       return {
@@ -1104,7 +1370,42 @@ export class MarketDataService {
         }),
       };
     }
-    const lookup = await this.#loadCoinbase(instrument);
+    const rangePreset = options.rangePreset ?? DEFAULT_CHART_RANGE_PRESET;
+    if (!isChartRangePreset(rangePreset)) {
+      return {
+        ok: false,
+        occurredAt: safeDate(this.#clock).toISOString(),
+        error: new MarketProviderError({
+          code: "invalid_payload",
+          reason: "unsupported_range",
+          message: "The requested chart range preset is not supported.",
+          retryable: false,
+        }),
+      };
+    }
+    if (
+      options.limit !== undefined &&
+      (!Number.isInteger(options.limit) ||
+        options.limit < 1 ||
+        options.limit > MAX_CHART_HISTORY_BARS)
+    ) {
+      return {
+        ok: false,
+        occurredAt: safeDate(this.#clock).toISOString(),
+        error: new MarketProviderError({
+          code: "invalid_payload",
+          reason: "invalid_limit",
+          message: `Chart history limit must be an integer between 1 and ${String(MAX_CHART_HISTORY_BARS)}.`,
+          retryable: false,
+        }),
+      };
+    }
+    const lookup = await this.#loadCoinbaseChartHistory(
+      instrument,
+      timeframe,
+      rangePreset,
+      options.limit,
+    );
     if (!lookup.ok) {
       return {
         ok: false,
@@ -1112,15 +1413,16 @@ export class MarketDataService {
         occurredAt: lookup.occurredAt,
       };
     }
-    const snapshot = lookup.value;
-    if (snapshot.timeframe !== timeframe) {
+    const result = lookup.value;
+    const snapshot = result.snapshot;
+    if (snapshot.symbol !== instrument.symbol || snapshot.timeframe !== timeframe) {
       return {
         ok: false,
         occurredAt: lookup.occurredAt,
         error: new MarketProviderError({
           code: "invalid_payload",
           reason: "timeframe_mismatch",
-          message: "The provider returned a different chart timeframe than requested.",
+          message: "The provider returned a different chart series than requested.",
           retryable: false,
         }),
       };
@@ -1131,7 +1433,17 @@ export class MarketDataService {
       lookup.refreshError === null
         ? null
         : toMarketSurfaceError(lookup.refreshError, lookup.occurredAt);
-    if (snapshot.bars.length === 0) {
+    const first = snapshot.bars[0];
+    const latest = snapshot.bars[snapshot.bars.length - 1];
+    const coverage = {
+      rangePreset: result.rangePreset,
+      requestedBars: result.requestedBars,
+      returnedBars: snapshot.bars.length,
+      truncated: result.truncated,
+      earliestTimestampMs: first?.timestampMs ?? null,
+      latestTimestampMs: latest?.timestampMs ?? null,
+    };
+    if (snapshot.bars.length === 0 || latest === undefined) {
       const empty: ChartHistoryResponse = chartHistoryResponseSchema.parse({
         status: "empty",
         generatedAt,
@@ -1142,6 +1454,8 @@ export class MarketDataService {
         currency: instrument.currency,
         tickSize: instrument.tickSize,
         timeframe: snapshot.timeframe,
+        aggregation: result.aggregation,
+        coverage: { ...coverage, returnedBars: 0, earliestTimestampMs: null, latestTimestampMs: null },
         source: snapshot.source,
         sourceLabel: instrument.sourceLabel,
         venue: snapshot.venue,
@@ -1167,19 +1481,6 @@ export class MarketDataService {
       close: bar.close,
       volume: bar.volume,
     }));
-    const latest = snapshot.bars[snapshot.bars.length - 1];
-    if (latest === undefined) {
-      return {
-        ok: false,
-        occurredAt: lookup.occurredAt,
-        error: new MarketProviderError({
-          code: "invalid_payload",
-          reason: "empty_series",
-          message: "Coinbase returned no validated chart bars.",
-          retryable: false,
-        }),
-      };
-    }
     const assessment = this.#assessment(
       latest.timestampMs,
       staleAfterMs,
@@ -1196,6 +1497,8 @@ export class MarketDataService {
       currency: instrument.currency,
       tickSize: instrument.tickSize,
       timeframe: snapshot.timeframe,
+      aggregation: result.aggregation,
+      coverage,
       source: snapshot.source,
       sourceLabel: instrument.sourceLabel,
       venue: snapshot.venue,
@@ -1212,6 +1515,48 @@ export class MarketDataService {
       error,
     });
     return { ok: true, history };
+  }
+
+  async getChartLatestSnapshot(
+    instrument: MarketInstrumentDefinition,
+    timeframe: ChartHistoryTimeframe,
+    options: { readonly endMs?: number } = {},
+  ): Promise<ChartLatestSnapshot> {
+    if (instrument.source !== "coinbase" || !isChartHistoryTimeframe(timeframe)) {
+      throw new MarketProviderError({
+        code: "invalid_payload",
+        reason: "unsupported_timeframe",
+        message: "The requested chart stream series is not supported.",
+        retryable: false,
+      });
+    }
+    const fetchedAtMs = safeDate(this.#clock).getTime();
+    try {
+      const result = await fetchCoinbaseChartHistory({
+        transport: this.#transport,
+        baseUrl: this.#endpoints.coinbaseBaseUrl,
+        instrument,
+        timeframe,
+        limit: 3,
+        ...(options.endMs === undefined ? {} : { endMs: options.endMs }),
+        fetchedAtMs,
+      });
+      if (result.snapshot.symbol !== instrument.symbol || result.snapshot.timeframe !== timeframe) {
+        throw new MarketProviderError({
+          code: "invalid_payload",
+          reason: "timeframe_mismatch",
+          message: "The provider returned a different chart series than requested.",
+          retryable: false,
+        });
+      }
+      return {
+        snapshot: result.snapshot,
+        aggregation: result.aggregation,
+        fetchedAtMs,
+      };
+    } catch (error) {
+      throw normalizeProviderError(error);
+    }
   }
 
   async getWatchlist(symbols: readonly string[]): Promise<WatchlistResponse> {

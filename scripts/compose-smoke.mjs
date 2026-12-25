@@ -223,6 +223,73 @@ async function fetchText(url, init = {}) {
   return { status: response.status, headers: response.headers, body };
 }
 
+async function openSseStream(url, headers) {
+  const controller = new AbortController();
+  let response;
+  try {
+    response = await fetch(url, {
+      headers,
+      signal: controller.signal,
+    });
+  } catch (error) {
+    fail(`SSE request to ${url} failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (response.status !== 200 || response.body === null) {
+    fail(`SSE request to ${url} failed with status ${response.status}`);
+  }
+  if (!String(response.headers.get("content-type") ?? "").includes("text/event-stream")) {
+    fail("chart stream did not return text/event-stream");
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  return {
+    async next(predicate, timeoutMs = 15_000) {
+      const deadline = Date.now() + timeoutMs;
+      for (;;) {
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary !== -1) {
+          const block = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          if (predicate(block)) {
+            return block;
+          }
+          boundary = buffer.indexOf("\n\n");
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw new Error("SSE event did not arrive before timeout");
+        }
+        let timer;
+        let read;
+        try {
+          read = await Promise.race([
+            reader.read(),
+            new Promise((_, reject) => {
+              timer = setTimeout(
+                () => reject(new Error("SSE event did not arrive before timeout")),
+                remaining,
+              );
+            }),
+          ]);
+        } finally {
+          if (timer !== undefined) {
+            clearTimeout(timer);
+          }
+        }
+        if (read.done) {
+          throw new Error("SSE stream ended before the expected event");
+        }
+        buffer += decoder.decode(read.value, { stream: true });
+      }
+    },
+    close() {
+      controller.abort();
+      void reader.cancel().catch(() => undefined);
+    },
+  };
+}
+
 function assertHealthyLogs(logText) {
   const lines = logText
     .split(/\r?\n/)
@@ -1357,7 +1424,7 @@ async function main(providerFixture) {
     fail("top movers did not match validated crypto fixture and explicit US gap state");
   }
   const chartHistory = await chartGet(
-    "/api/market/chart/bars?symbol=BTC-USD&timeframe=1h",
+    "/api/market/chart/bars?symbol=BTC-USD&timeframe=1h&range=1M",
   );
   if (
     chartHistory.status !== "ready" ||
@@ -1368,11 +1435,123 @@ async function main(providerFixture) {
     chartHistory.delayTier !== "real-time" ||
     chartHistory.freshness !== "live" ||
     !Array.isArray(chartHistory.bars) ||
-    chartHistory.bars.length !== 25 ||
+    chartHistory.bars.length !== 720 ||
     chartHistory.bars.at(-1)?.close !== "96123.45" ||
-    typeof chartHistory.snapshotId !== "string"
+    chartHistory.snapshotId?.startsWith?.("sha256:") !== true ||
+    chartHistory.aggregation?.aggregated !== false ||
+    chartHistory.aggregation?.sourceTimeframe !== "1h" ||
+    chartHistory.aggregation?.providerGranularitySeconds !== 3600 ||
+    chartHistory.aggregation?.label !== "Coinbase 1h candles" ||
+    chartHistory.coverage?.rangePreset !== "1M" ||
+    chartHistory.coverage?.requestedBars !== 720 ||
+    chartHistory.coverage?.returnedBars !== 720 ||
+    chartHistory.coverage?.truncated !== false
   ) {
-    fail("chart history endpoint did not match the validated Coinbase fixture");
+    fail("chart history endpoint did not match the validated deep Coinbase fixture");
+  }
+  for (let index = 1; index < chartHistory.bars.length; index += 1) {
+    if (
+      chartHistory.bars[index].timestampMs -
+        chartHistory.bars[index - 1].timestampMs !==
+      3_600_000
+    ) {
+      fail("chart history bars were not contiguous hourly bars");
+    }
+  }
+  const aggregatedChart = await chartGet(
+    "/api/market/chart/bars?symbol=BTC-USD&timeframe=4h&range=1M",
+  );
+  if (
+    aggregatedChart.status !== "ready" ||
+    aggregatedChart.timeframe !== "4h" ||
+    aggregatedChart.aggregation?.aggregated !== true ||
+    aggregatedChart.aggregation?.sourceTimeframe !== "1h" ||
+    aggregatedChart.aggregation?.label !== "Aggregated from Coinbase 1h candles" ||
+    aggregatedChart.coverage?.requestedBars !== 180 ||
+    aggregatedChart.coverage?.returnedBars !== 180 ||
+    !Array.isArray(aggregatedChart.bars) ||
+    aggregatedChart.bars.length !== 180 ||
+    aggregatedChart.bars.at(-1)?.close !== "96123.45"
+  ) {
+    fail("aggregated 4h chart history did not match deterministic aggregation");
+  }
+  const chartSearchUnauth = await fetchText(
+    `${baseUrl}/api/market/chart/symbols?query=link`,
+  );
+  if (chartSearchUnauth.status !== 401) {
+    fail("chart symbol search endpoint was accessible without a session");
+  }
+  const chartSearch = await chartGet(
+    "/api/market/chart/symbols?query=link",
+  );
+  if (
+    chartSearch.source !== "coinbase" ||
+    chartSearch.venue !== "Coinbase" ||
+    chartSearch.error !== null ||
+    chartSearch.symbols?.[0]?.symbol !== "LINK-USD" ||
+    chartSearch.symbols?.[0]?.name !== "Chainlink" ||
+    chartSearch.symbols?.[0]?.precision !== 2 ||
+    chartSearch.symbols?.[0]?.quote !== "USD"
+  ) {
+    fail("chart symbol search did not return validated Coinbase products");
+  }
+  const streamUnauth = await fetchText(
+    `${baseUrl}/api/market/chart/stream?symbol=BTC-USD&timeframe=1h`,
+  );
+  if (streamUnauth.status !== 401) {
+    fail("chart stream endpoint was accessible without a session");
+  }
+  const stream = await openSseStream(
+    `${baseUrl}/api/market/chart/stream?symbol=BTC-USD&timeframe=1h`,
+    { cookie: activeCookie },
+  );
+  try {
+    await stream.next(
+      (block) => block.includes("event: status") && block.includes('"state":"live"'),
+    );
+    await stream.next((block) => block.includes("event: bars"));
+    await fixturePost("/__fixture/chart/tick", {
+      symbol: "BTC-USD",
+      granularity: 3600,
+      close: "97000.00",
+    });
+    await stream.next(
+      (block) =>
+        block.includes("event: bars") && block.includes("97000.00"),
+    );
+    const fixtureBeforeAppend = parseJson(
+      (
+        await fetchText(
+          `${fixtureBaseUrl}/__fixture/chart?symbol=BTC-USD&timeframe=1h&range=1D`,
+        )
+      ).body,
+      "fixture chart before append",
+    );
+    const expectedNewTimestamp =
+      fixtureBeforeAppend.bars.at(-1).timestampMs + 3_600_000;
+    await fixturePost("/__fixture/chart/append", {
+      symbol: "BTC-USD",
+      granularity: 3600,
+    });
+    await stream.next(
+      (block) =>
+        block.includes("event: bars") &&
+        block.includes(`"timestampMs":${expectedNewTimestamp}`),
+    );
+    await fixturePost("/__fixture/state", { marketMode: "error" });
+    await stream.next(
+      (block) => block.includes("event: status") && block.includes('"state":"stale"'),
+    );
+    await fixturePost("/__fixture/state", { marketMode: "valid" });
+    await stream.next(
+      (block) =>
+        block.includes("event: status") &&
+        block.includes('"state":"live"') &&
+        block.includes("error\":null"),
+    );
+  } finally {
+    stream.close();
+    await fixturePost("/__fixture/reset", {});
   }
   const noticesResponse = await fetchText(`${baseUrl}/third-party-notices.txt`);
   if (
