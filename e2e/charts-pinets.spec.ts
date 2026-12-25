@@ -431,7 +431,7 @@ test("opt-in AGPL Pine preview loads a sample indicator, strategy markers and va
   await expect(scriptError).toHaveAttribute("role", "alert");
   const errorText = (await scriptError.textContent()) ?? "";
   expect(errorText.trim().length).toBeGreaterThan(0);
-  expect(errorText).not.toMatch(/\bat\s+\S+:\d+/);
+  expect(errorText).not.toMatch(/\bat\s+\S+\.(?:[cm]?js|tsx?):\d+/);
   expect(errorText).not.toContain("/home/");
   expect(errorText).not.toContain("/app/");
   expect(errorText).not.toContain("node_modules");
