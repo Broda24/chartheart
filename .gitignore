@@ -1,0 +1,60 @@
+# Local planning, agent tooling and private notes (never publish)
+.scratch/
+.opencode/
+AGENTS.md
+docs/agents/
+
+# Environment files and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+*.secret
+secrets/
+.npmrc
+.pnpmrc.local
+
+# Node.js / pnpm
+node_modules/
+.pnpm-store/
+.pnpm-cache/
+*.tsbuildinfo
+
+# Build outputs, caches and coverage
+dist/
+build/
+out/
+coverage/
+.vite/
+.turbo/
+*.log
+logs/
+
+# Local databases, backups and dumps
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.sql
+core
+core.*
+*.core
+*.hprof
+backups/
+*.bak
+
+# OS and editor state
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

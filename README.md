@@ -1,0 +1,94 @@
+# Chartheart
+
+Chartheart is a self-hosted, AI-native market workstation for power users: a
+chart-native workspace, a deterministic macro-regime home (Market Pulse) and an
+auditable AI Quant without order execution. This repository holds the pnpm
+TypeScript monorepo that will deliver the Docker Compose stack milestone by
+milestone.
+
+> **Status:** Repository skeleton (ticket 23). There are no application
+> features yet; the workspace packages are buildable, typechecked, linted and
+> tested placeholders. Live GitHub repository settings are applied when the
+> remote repository is created (see the hardening runbook).
+
+## Repository layout
+
+| Path | Purpose |
+| --- | --- |
+| `apps/web` | React 19 + Vite SPA shell placeholder |
+| `apps/server` | Fastify HTTP API placeholder (`GET /health`) |
+| `apps/worker` | Background worker placeholder |
+| `packages/shared` | Shared contracts and service identifiers |
+| `packages/widget-catalog` | Governed widget catalog placeholder (empty registry) |
+| `services/pinets-worker` | Optional PineTS worker placeholder; disabled by default, separate AGPL add-on later |
+| `deploy/` | Deployment and Compose asset placeholder (filled by the stack ticket) |
+| `scripts/` | Local secret scan and GitHub hardening verifier |
+| `docs/operations/` | Operational runbooks |
+| `.github/` | CI workflow and Dependabot configuration |
+
+`GLOSSARY.md` defines the product vocabulary. The full specification and local
+planning notes stay untracked in `.scratch/` and are not published.
+
+## Requirements
+
+- Node.js >= 22 (the repository pins Node 26 in `.nvmrc`)
+- pnpm 12.30.1 (pinned through `packageManager`; if pnpm is not installed use
+  `npx --yes pnpm@12.30.1 <command>` or enable corepack)
+- Git
+- GitHub CLI (`gh`) only for the optional live GitHub hardening verifier
+
+## Commands
+
+Run from the repository root:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm typecheck      # TypeScript strict typecheck across all workspaces
+pnpm lint           # typed ESLint across the repository
+pnpm test           # Vitest unit/integration tests
+pnpm build          # build web app and TypeScript workspaces
+pnpm secret-scan    # deterministic local secret scan of tracked/staged files
+pnpm verify         # all checks in CI order
+```
+
+The secret scan exits non-zero on detected credentials or forbidden tracked
+paths (for example `.env` or private key files) and never prints the detected
+value. Test fixtures that intentionally contain synthetic secrets are generated
+at test time in temporary directories and are not committed.
+
+Without a global pnpm installation, prefix commands with
+`npx --yes pnpm@12.30.1`, for example `npx --yes pnpm@12.30.1 verify`.
+
+## Security and public repository hygiene
+
+The repository is prepared to become public safely:
+
+- `.gitignore` excludes local planning/tooling state (`.scratch/`, `.opencode/`,
+  `AGENTS.md`, `docs/agents/`), environment files, keys, local databases,
+  dumps, `node_modules/`, build outputs and coverage.
+- `.env.example` contains placeholders only. Real credentials never belong in
+  git; BYOK provider keys are stored later in the server-side Secret Vault.
+- CI runs typecheck, lint, tests, build and the local secret scan on every pull
+  request and push to `main`/`integration`, with read-only `contents` token
+  permissions. No workflow uses `pull_request_target` or self-hosted runners.
+- `tests/secret-scan.test.ts` proves a synthetic fake-secret commit is detected
+  and redacted, while clean files and ignored local files pass.
+- Dependabot version-update groups are configured in `.github/dependabot.yml`;
+  Dependabot alerts/security updates and auto-merge require live repository
+  activation.
+
+Runbooks:
+
+- [GitHub hardening runbook and settings checklist](docs/operations/github-hardening.md)
+  — collaborators-only Issues/PRs, protected `main` ruleset, read-only Actions
+  token, fork workflow approval, no self-hosted runners, secret scanning/push
+  protection, Dependabot and the read-only `scripts/verify-github-hardening.mjs`
+  verifier.
+- [Public-release hygiene runbook](docs/operations/public-release-hygiene.md)
+  — history audit, private staging verification and the final switch to public
+  visibility.
+
+**Live GitHub status:** no remote is configured in this checkout yet. The
+verifier script and CI workflow are tested locally; applying and verifying the
+live repository settings is a pending external step to run when the GitHub
+repository is created.

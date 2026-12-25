@@ -1,0 +1,17 @@
+{
+  "name": "@chartheart/widget-catalog",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Governed widget catalog placeholder for Chartheart dashboards",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.build.json"
+  }
+}
