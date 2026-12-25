@@ -40,6 +40,7 @@ function readySettings(): ProviderSettingsResponse {
         name: "Coinbase",
         category: "market_data",
         authMode: "public",
+        testable: true,
         state: "available",
         configured: true,
         description: "Public crypto spot market data from Coinbase; no API key required.",
@@ -173,6 +174,10 @@ describe("Provider settings view", () => {
     expect(html).toContain('aria-label="OpenAI-compatible Base URL"');
     expect(html).toContain("Save credentials");
     expect(html).toContain("Test connection");
+    const coinbaseCard =
+      html.match(/<article[^>]*data-provider="coinbase"[\s\S]*?<\/article>/)?.[0] ??
+      "";
+    expect(coinbaseCard).toContain("Test connection");
     expect(html).toContain("Alpaca credentials saved.");
     expect(html).toContain("Alpaca API key ID and API secret are not configured.");
     expect(html).not.toContain("masked");

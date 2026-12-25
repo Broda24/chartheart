@@ -199,6 +199,24 @@ function ProviderCard({
     onSave(provider);
   };
 
+  const testButton = provider.testable ? (
+    <button
+      type="button"
+      className="btn"
+      onClick={() => onTest(provider)}
+      disabled={!canTest}
+      title={
+        canTest
+          ? `Test connection for ${provider.name}`
+          : vaultLocked || providerLocked
+            ? "Secret Vault is locked"
+            : "Save credentials and configuration before testing"
+      }
+    >
+      {pendingAction === "test" ? "Testing…" : "Test connection"}
+    </button>
+  ) : null;
+
   return (
     <article
       className={`card provider-card provider-state-${provider.state}`}
@@ -343,9 +361,14 @@ function ProviderCard({
         ) : null}
 
         {provider.credentialFields.length === 0 ? (
-          <p className="hint provider-public-note">
-            No API key or secret is required for this provider.
-          </p>
+          <>
+            <p className="hint provider-public-note">
+              No API key or secret is required for this provider.
+            </p>
+            {testButton === null ? null : (
+              <div className="provider-actions">{testButton}</div>
+            )}
+          </>
         ) : (
           <form className="provider-form" onSubmit={handleSubmit} noValidate>
             {provider.credentialFields.map((field) => {
@@ -422,23 +445,7 @@ function ProviderCard({
               >
                 {pendingAction === "save" ? "Saving…" : saveLabel}
               </button>
-              {provider.testable ? (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => onTest(provider)}
-                  disabled={!canTest}
-                  title={
-                    canTest
-                      ? `Test connection for ${provider.name}`
-                      : vaultLocked || providerLocked
-                        ? "Secret Vault is locked"
-                        : "Save credentials and configuration before testing"
-                  }
-                >
-                  {pendingAction === "test" ? "Testing…" : "Test connection"}
-                </button>
-              ) : null}
+              {testButton}
               {hasStoredCredentials ? (
                 <button
                   type="button"
