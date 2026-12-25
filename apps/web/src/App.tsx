@@ -17,6 +17,7 @@ import {
   type AuthenticatedSession,
   type SessionState,
 } from "./api";
+import { SettingsPage } from "./SettingsPage";
 
 type Theme = "dark" | "light";
 
@@ -438,6 +439,8 @@ export function WorkspaceShell({
   onLogout,
   onLogoutAll,
   onRefreshSession,
+  path = "/",
+  onNavigate,
 }: {
   readonly session: AuthenticatedSession;
   readonly theme: Theme;
@@ -445,9 +448,19 @@ export function WorkspaceShell({
   readonly onLogout: () => Promise<void>;
   readonly onLogoutAll: () => Promise<void>;
   readonly onRefreshSession: () => Promise<void>;
+  readonly path?: string;
+  readonly onNavigate?: (to: string) => void;
 }): ReactElement {
   const [error, setError] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<"logout" | "logout-all" | null>(null);
+
+  const handleNav = (to: string) => (event: React.MouseEvent<HTMLAnchorElement>): void => {
+    if (onNavigate === undefined) {
+      return;
+    }
+    event.preventDefault();
+    onNavigate(to);
+  };
 
   const runAction = async (
     action: "logout" | "logout-all",
@@ -477,7 +490,24 @@ export function WorkspaceShell({
         <div className="tb-left">
           <BrandMark />
           <span className="tb-sep" aria-hidden="true" />
-          <span className="tb-context">Workspace</span>
+          <nav className="tb-nav" aria-label="Primary">
+            <a
+              href="/"
+              className={path === "/" ? "tb-nav-link active" : "tb-nav-link"}
+              aria-current={path === "/" ? "page" : undefined}
+              onClick={handleNav("/")}
+            >
+              Workspace
+            </a>
+            <a
+              href="/settings"
+              className={path === "/settings" ? "tb-nav-link active" : "tb-nav-link"}
+              aria-current={path === "/settings" ? "page" : undefined}
+              onClick={handleNav("/settings")}
+            >
+              Settings
+            </a>
+          </nav>
         </div>
         <div className="tb-right">
           <span className="badge badge-up">
@@ -506,8 +536,16 @@ export function WorkspaceShell({
           </button>
         </div>
       </header>
-      <main className="workspace">
-        <section className="card home-card" aria-labelledby="home-title">
+      {path === "/settings" ? (
+        <main className="workspace workspace-settings">
+          <SettingsPage
+            csrfToken={session.csrfToken}
+            onRefreshSession={onRefreshSession}
+          />
+        </main>
+      ) : (
+        <main className="workspace">
+      <section className="card home-card" aria-labelledby="home-title">
           <div className="card-head">
             <h1 id="home-title" className="card-title">
               Chartheart workspace
@@ -544,7 +582,8 @@ export function WorkspaceShell({
             </p>
           </div>
         </section>
-      </main>
+        </main>
+      )}
     </div>
   );
 }
@@ -696,6 +735,8 @@ export function App(): ReactElement {
         onLogout={handleLogout}
         onLogoutAll={handleLogoutAll}
         onRefreshSession={refreshSession}
+        path={path}
+        onNavigate={(to) => navigate(to)}
       />
     );
   }

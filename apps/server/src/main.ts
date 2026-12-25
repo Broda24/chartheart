@@ -1,7 +1,9 @@
 import process from "node:process";
 import {
   createDatabasePool,
+  createPostgresAuditStore,
   createPostgresAuthStore,
+  createPostgresSecretVaultStore,
   runMigrations,
   waitForDatabase,
 } from "@chartheart/db";
@@ -47,6 +49,12 @@ async function main(): Promise<void> {
 
   const logger: Logger = createLogger({ level: config.logLevel });
   logAuthConfigState(logger, config.auth);
+  if (config.vaultKeyFile === undefined) {
+    logger.warn(
+      { service: "app", event: "vault.key_file_unconfigured", reason: "missing_key_file" },
+      "Secret Vault is locked because CHARTHEART_VAULT_KEY_FILE is not configured; provider settings are read-only until a keyring is supplied",
+    );
+  }
   const pool = createDatabasePool(config.databaseUrl);
   pool.on("error", (error) => {
     logger.error(
@@ -61,6 +69,11 @@ async function main(): Promise<void> {
   const app = buildServer({
     authStore: createPostgresAuthStore(pool),
     authConfig: config.auth,
+    vaultStore: createPostgresSecretVaultStore(pool),
+    auditStore: createPostgresAuditStore(pool),
+    ...(config.vaultKeyFile === undefined
+      ? {}
+      : { vaultKeyFile: config.vaultKeyFile }),
     databaseCheck: async () => {
       await pool.query("SELECT 1");
       return true;

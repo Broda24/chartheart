@@ -52,3 +52,22 @@ export {
   recordWorkerHeartbeat,
   type WorkerHealth,
 } from "./heartbeat.js";
+
+export {
+  createPostgresAuditStore,
+  insertAuditEvent,
+} from "./audit.js";
+
+export {
+  createPostgresSecretVaultStore,
+  rotateVaultSecrets,
+  type ProviderConfigRecord,
+  type RecordProviderTestInput,
+  type RotateVaultSecretsOptions,
+  type RotateVaultSecretsResult,
+  type SaveEncryptedSecretInput,
+  type SaveProviderSecretsInput,
+  type SecretVaultStore,
+  type StoredVaultSecret,
+  type VaultSecretMetadata,
+} from "./vault.js";

@@ -44,6 +44,17 @@ describe("db CLI reset-password", () => {
     expect(code).toBe(0);
     expect(stdout.join("")).toContain("reset-password");
     expect(stdout.join("")).toContain("CHARTHEART_NEW_ADMIN_PASSWORD");
+    expect(stdout.join("")).toContain("rotate-secrets");
+    expect(stdout.join("")).toContain("CHARTHEART_VAULT_KEY_FILE");
+  });
+
+  it("refuses rotate-secrets arguments before touching the keyring or database", async () => {
+    const { io, stderr } = makeIo();
+    const forbiddenArgument = ["synthetic", "argument", "value"].join("-");
+    const code = await runCli(["rotate-secrets", "--key", forbiddenArgument], io);
+    expect(code).toBe(1);
+    expect(stderr.join("")).toContain("does not accept arguments");
+    expect(stderr.join("")).not.toContain(forbiddenArgument);
   });
 
   it("refuses passwords passed as arguments", async () => {

@@ -220,6 +220,170 @@ END
 $$;
 `,
   },
+  {
+    id: "0005_expand_vault_and_audit",
+    phase: "expand",
+    sql: `
+CREATE TABLE IF NOT EXISTS vault_secrets (
+  provider text NOT NULL,
+  secret_type text NOT NULL,
+  key_version integer NOT NULL,
+  nonce bytea NOT NULL,
+  ciphertext bytea NOT NULL,
+  auth_tag bytea NOT NULL,
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  PRIMARY KEY (provider, secret_type)
+);
+
+CREATE TABLE IF NOT EXISTS provider_configs (
+  provider text PRIMARY KEY,
+  base_url text,
+  last_test_outcome text,
+  last_test_reason text,
+  last_tested_at timestamptz,
+  updated_at timestamptz NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS audit_events (
+  id uuid PRIMARY KEY,
+  occurred_at timestamptz NOT NULL,
+  actor text NOT NULL,
+  action text NOT NULL,
+  provider text,
+  outcome text NOT NULL,
+  metadata jsonb NOT NULL DEFAULT '{}'::jsonb
+);
+
+CREATE INDEX IF NOT EXISTS audit_events_occurred_at_idx
+  ON audit_events (occurred_at DESC);
+`,
+  },
+  {
+    id: "0006_contract_vault_and_audit",
+    phase: "contract",
+    sql: `
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'vault_secrets_identity_check'
+      AND conrelid = 'vault_secrets'::regclass
+  ) THEN
+    ALTER TABLE vault_secrets
+      ADD CONSTRAINT vault_secrets_identity_check
+      CHECK (length(provider) > 0 AND length(secret_type) > 0);
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'vault_secrets_crypto_check'
+      AND conrelid = 'vault_secrets'::regclass
+  ) THEN
+    ALTER TABLE vault_secrets
+      ADD CONSTRAINT vault_secrets_crypto_check
+      CHECK (
+        key_version > 0
+        AND octet_length(nonce) = 12
+        AND octet_length(ciphertext) > 0
+        AND octet_length(auth_tag) = 16
+      );
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'provider_configs_identity_check'
+      AND conrelid = 'provider_configs'::regclass
+  ) THEN
+    ALTER TABLE provider_configs
+      ADD CONSTRAINT provider_configs_identity_check
+      CHECK (length(provider) > 0);
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'provider_configs_test_outcome_check'
+      AND conrelid = 'provider_configs'::regclass
+  ) THEN
+    ALTER TABLE provider_configs
+      ADD CONSTRAINT provider_configs_test_outcome_check
+      CHECK (
+        last_test_outcome IS NULL
+        OR last_test_outcome IN ('success', 'failed')
+      );
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'provider_configs_base_url_check'
+      AND conrelid = 'provider_configs'::regclass
+  ) THEN
+    ALTER TABLE provider_configs
+      ADD CONSTRAINT provider_configs_base_url_check
+      CHECK (base_url IS NULL OR length(base_url) > 0);
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'audit_events_identity_check'
+      AND conrelid = 'audit_events'::regclass
+  ) THEN
+    ALTER TABLE audit_events
+      ADD CONSTRAINT audit_events_identity_check
+      CHECK (
+        length(actor) > 0
+        AND length(action) > 0
+        AND length(outcome) > 0
+        AND jsonb_typeof(metadata) = 'object'
+      );
+  END IF;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION chartheart_prevent_audit_mutation()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RAISE EXCEPTION 'audit_events is append-only';
+END;
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE tgname = 'audit_events_append_only'
+      AND tgrelid = 'audit_events'::regclass
+  ) THEN
+    CREATE TRIGGER audit_events_append_only
+      BEFORE UPDATE OR DELETE ON audit_events
+      FOR EACH ROW EXECUTE FUNCTION chartheart_prevent_audit_mutation();
+  END IF;
+END
+$$;
+`,
+  },
 ];
 
 export function planMigrations(appliedIds: ReadonlySet<string>): readonly Migration[] {

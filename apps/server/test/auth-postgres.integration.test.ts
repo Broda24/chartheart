@@ -9,6 +9,10 @@ import {
 } from "@chartheart/db";
 import { buildServer } from "@chartheart/server";
 import {
+  createMemoryAuditStore,
+  createMemorySecretVaultStore,
+} from "./support/settings-fixtures.js";
+import {
   createLogger,
   hashSessionToken,
   SESSION_COOKIE_NAME,
@@ -66,6 +70,8 @@ describe.skipIf(databaseUrl === undefined)(
     function makeApp(nowMs: () => number): FastifyInstance {
       const app = buildServer({
         authStore: createPostgresAuthStore(pool),
+        vaultStore: createMemorySecretVaultStore(),
+        auditStore: createMemoryAuditStore(),
         authConfig: {
           setupToken: SETUP_TOKEN,
           publicOrigin: ORIGIN,

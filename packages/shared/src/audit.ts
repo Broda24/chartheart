@@ -1,0 +1,81 @@
+import { z } from "zod";
+import {
+  PROVIDER_IDS,
+  PROVIDER_SECRET_FIELDS,
+  PROVIDER_TEST_REASONS,
+} from "./providers.js";
+import { VAULT_LOCK_REASONS } from "./vault.js";
+
+export const AUDIT_ACTIONS = [
+  "provider.credentials.saved",
+  "provider.credentials.deleted",
+  "provider.connection.tested",
+  "vault.rotated",
+  "vault.locked_denied",
+] as const;
+
+export type AuditAction = (typeof AUDIT_ACTIONS)[number];
+
+export const AUDIT_OUTCOMES = [
+  "created",
+  "replaced",
+  "deleted",
+  "success",
+  "failed",
+  "denied",
+] as const;
+
+export type AuditOutcome = (typeof AUDIT_OUTCOMES)[number];
+
+export const AUDIT_REASONS = [
+  ...VAULT_LOCK_REASONS,
+  ...PROVIDER_TEST_REASONS,
+] as const;
+
+export type AuditReason = (typeof AUDIT_REASONS)[number];
+
+/**
+ * Only fixed-shape metadata is allowed. There is intentionally no field for
+ * secret values, raw provider payloads, request bodies or free-form strings.
+ */
+export const auditMetadataSchema = z
+  .object({
+    fields: z.array(z.enum(PROVIDER_SECRET_FIELDS)).max(8).optional(),
+    reason: z.enum(AUDIT_REASONS).optional(),
+    keyVersion: z.number().int().positive().max(2_147_483_647).optional(),
+    previousKeyVersions: z
+      .array(z.number().int().positive().max(2_147_483_647))
+      .max(64)
+      .optional(),
+    rowsReencrypted: z.number().int().nonnegative().max(1_000_000).optional(),
+  })
+  .strict();
+
+export type AuditMetadata = z.infer<typeof auditMetadataSchema>;
+
+export const auditEventInputSchema = z
+  .object({
+    actor: z.string().min(1).max(320),
+    action: z.enum(AUDIT_ACTIONS),
+    provider: z.enum(PROVIDER_IDS).nullable(),
+    outcome: z.enum(AUDIT_OUTCOMES),
+    occurredAt: z.iso.datetime(),
+    metadata: auditMetadataSchema.optional(),
+  })
+  .strict();
+
+export type AuditEventInput = z.infer<typeof auditEventInputSchema>;
+
+export interface AuditEventRecord {
+  readonly id: string;
+  readonly actor: string;
+  readonly action: AuditAction;
+  readonly provider: string | null;
+  readonly outcome: AuditOutcome;
+  readonly occurredAt: string;
+  readonly metadata: AuditMetadata;
+}
+
+export interface AuditStore {
+  append(input: AuditEventInput): Promise<void>;
+}

@@ -83,5 +83,27 @@ describe("Chartheart web auth screens", () => {
     expect(html).toContain("2027-01-01 10:00:00 UTC");
     expect(html).toContain('aria-label="Switch to light theme"');
     expect(html).toContain("Session active");
+    expect(html).toContain('href="/settings"');
+    expect(html).toContain('aria-label="Primary"');
+  });
+
+  it("renders the protected settings route inside the workspace shell", () => {
+    const html = renderToStaticMarkup(
+      <WorkspaceShell
+        session={session}
+        theme="light"
+        onToggleTheme={() => undefined}
+        onLogout={noop}
+        onLogoutAll={noop}
+        onRefreshSession={noop}
+        path="/settings"
+      />,
+    );
+
+    expect(html).toContain("Provider settings");
+    expect(html).toContain("Loading provider settings");
+    expect(html).toContain('aria-current="page"');
+    expect(html).toContain("Settings");
+    expect(html).toContain('href="/settings"');
   });
 });

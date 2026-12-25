@@ -11,6 +11,10 @@ import {
 } from "@chartheart/shared";
 import { buildServer } from "@chartheart/server";
 import { createMemoryAuthStore, testAuthConfig } from "./support/auth-fixtures.js";
+import {
+  createMemoryAuditStore,
+  createMemorySecretVaultStore,
+} from "./support/settings-fixtures.js";
 
 const tempDirs: string[] = [];
 let app: FastifyInstance | undefined;
@@ -60,6 +64,8 @@ describe("Fastify app health endpoint", () => {
   it("reports API and database status when healthy with a deterministic timestamp", async () => {
     app = buildServer({
       authStore: createMemoryAuthStore(),
+      vaultStore: createMemorySecretVaultStore(),
+      auditStore: createMemoryAuditStore(),
       authConfig: testAuthConfig(),
       databaseCheck: () => Promise.resolve(true),
       clock: () => new Date("2026-12-25T10:00:00.000Z"),
@@ -82,6 +88,8 @@ describe("Fastify app health endpoint", () => {
   it("returns 503 degraded when the database check fails or returns false", async () => {
     app = buildServer({
       authStore: createMemoryAuthStore(),
+      vaultStore: createMemorySecretVaultStore(),
+      auditStore: createMemoryAuditStore(),
       authConfig: testAuthConfig(),
       databaseCheck: () => Promise.resolve(false),
       clock: () => new Date("2026-12-25T10:00:00.000Z"),
@@ -105,6 +113,8 @@ describe("Fastify app health endpoint", () => {
     const databaseSecret = ["postgres", "://", "user", ":", "synthetic-db-secret", "@postgres/app"].join("");
     app = buildServer({
       authStore: createMemoryAuthStore(),
+      vaultStore: createMemorySecretVaultStore(),
+      auditStore: createMemoryAuditStore(),
       authConfig: testAuthConfig(),
       databaseCheck: () => {
         const error = new Error(
@@ -142,6 +152,8 @@ describe("SPA static shell and request boundaries", () => {
     const webDistDir = makeWebDist();
     app = buildServer({
       authStore: createMemoryAuthStore(),
+      vaultStore: createMemorySecretVaultStore(),
+      auditStore: createMemoryAuditStore(),
       authConfig: testAuthConfig(),
       databaseCheck: () => Promise.resolve(true),
       webDistDir,
@@ -174,6 +186,8 @@ describe("SPA static shell and request boundaries", () => {
   it("returns JSON 404s for API routes and keeps health JSON", async () => {
     app = buildServer({
       authStore: createMemoryAuthStore(),
+      vaultStore: createMemorySecretVaultStore(),
+      auditStore: createMemoryAuditStore(),
       authConfig: testAuthConfig(),
       databaseCheck: () => Promise.resolve(true),
       webDistDir: makeWebDist(),
@@ -196,6 +210,8 @@ describe("SPA static shell and request boundaries", () => {
     const authorizationSecret = ["Bearer", "synthetic", "header", "token"].join(" ");
     app = buildServer({
       authStore: createMemoryAuthStore(),
+      vaultStore: createMemorySecretVaultStore(),
+      auditStore: createMemoryAuditStore(),
       authConfig: testAuthConfig(),
       databaseCheck: () => Promise.resolve(true),
       webDistDir: makeWebDist(),
