@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_LOGIN_THROTTLE,
+  DEFAULT_SESSION_ABSOLUTE_TIMEOUT_MS,
+  DEFAULT_SESSION_IDLE_TIMEOUT_MS,
   databaseUrlSchema,
   parseDatabaseUrl,
   parseServerConfig,
@@ -7,6 +10,13 @@ import {
 } from "@chartheart/shared";
 
 const validDatabaseUrl = "postgres://chartheart:placeholder@postgres:5432/chartheart";
+
+const defaultAuth = {
+  trustProxy: false,
+  sessionIdleTimeoutMs: DEFAULT_SESSION_IDLE_TIMEOUT_MS,
+  sessionAbsoluteTimeoutMs: DEFAULT_SESSION_ABSOLUTE_TIMEOUT_MS,
+  loginThrottle: DEFAULT_LOGIN_THROTTLE,
+};
 
 describe("environment config parsing", () => {
   it("parses server defaults and explicit values", () => {
@@ -17,6 +27,7 @@ describe("environment config parsing", () => {
       port: 3000,
       host: "0.0.0.0",
       logLevel: "info",
+      auth: defaultAuth,
     });
 
     const explicit = parseServerConfig({
@@ -33,7 +44,98 @@ describe("environment config parsing", () => {
       host: "127.0.0.1",
       logLevel: "debug",
       webDistDir: "/srv/chartheart/web",
+      auth: defaultAuth,
     });
+  });
+
+  it("loads the one-time setup token from env or a secret file with no default", () => {
+    const absent = parseServerConfig({ DATABASE_URL: validDatabaseUrl });
+    expect(absent.auth.setupToken).toBeUndefined();
+    expect(absent.auth).not.toHaveProperty("setupToken");
+
+    const envToken = "setup-token-from-env-123456";
+    const fromEnv = parseServerConfig({
+      DATABASE_URL: validDatabaseUrl,
+      CHARTHEART_SETUP_TOKEN: ` ${envToken} `,
+    });
+    expect(fromEnv.auth.setupToken).toBe(envToken);
+
+    const fileToken = "setup-token-from-file-123456";
+    const fromFile = parseServerConfig(
+      {
+        DATABASE_URL: validDatabaseUrl,
+        CHARTHEART_SETUP_TOKEN: envToken,
+        CHARTHEART_SETUP_TOKEN_FILE: "/run/secrets/chartheart_setup_token",
+      },
+      {
+        readFile: (path) => {
+          expect(path).toBe("/run/secrets/chartheart_setup_token");
+          return `${fileToken}\n`;
+        },
+      },
+    );
+    expect(fromFile.auth.setupToken).toBe(fileToken);
+
+    expect(() =>
+      parseServerConfig({
+        DATABASE_URL: validDatabaseUrl,
+        CHARTHEART_SETUP_TOKEN: "too-short",
+      }),
+    ).toThrow(/at least 16/);
+    expect(() =>
+      parseServerConfig(
+        {
+          DATABASE_URL: validDatabaseUrl,
+          CHARTHEART_SETUP_TOKEN_FILE: "/missing",
+        },
+        {
+          readFile: () => {
+            throw new Error("synthetic read failure");
+          },
+        },
+      ),
+    ).toThrow(/could not be read/);
+  });
+
+  it("parses origin, proxy, session and login backoff settings with bounds", () => {
+    const parsed = parseServerConfig({
+      DATABASE_URL: validDatabaseUrl,
+      CHARTHEART_PUBLIC_ORIGIN: "https://charts.example.test/",
+      CHARTHEART_TRUST_PROXY: "true",
+      CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS: "60",
+      CHARTHEART_SESSION_ABSOLUTE_TIMEOUT_SECONDS: "120",
+      CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS: "3",
+      CHARTHEART_LOGIN_BACKOFF_MAX_SECONDS: "9",
+    });
+
+    expect(parsed.auth).toEqual({
+      publicOrigin: "https://charts.example.test",
+      trustProxy: true,
+      sessionIdleTimeoutMs: 60_000,
+      sessionAbsoluteTimeoutMs: 120_000,
+      loginThrottle: { baseDelayMs: 3_000, maxDelayMs: 9_000, freeAttempts: 2 },
+    });
+
+    expect(() =>
+      parseServerConfig({
+        DATABASE_URL: validDatabaseUrl,
+        CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS: "120",
+        CHARTHEART_SESSION_ABSOLUTE_TIMEOUT_SECONDS: "60",
+      }),
+    ).toThrow(/idle timeout/i);
+    expect(() =>
+      parseServerConfig({
+        DATABASE_URL: validDatabaseUrl,
+        CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS: "10",
+        CHARTHEART_LOGIN_BACKOFF_MAX_SECONDS: "5",
+      }),
+    ).toThrow(/backoff/i);
+    expect(() =>
+      parseServerConfig({
+        DATABASE_URL: validDatabaseUrl,
+        CHARTHEART_PUBLIC_ORIGIN: "https://*.example.test",
+      }),
+    ).toThrow();
   });
 
   it("parses worker timing defaults and worker id override", () => {

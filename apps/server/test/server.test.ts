@@ -10,6 +10,7 @@ import {
   type DestinationStream,
 } from "@chartheart/shared";
 import { buildServer } from "@chartheart/server";
+import { createMemoryAuthStore, testAuthConfig } from "./support/auth-fixtures.js";
 
 const tempDirs: string[] = [];
 let app: FastifyInstance | undefined;
@@ -58,6 +59,8 @@ afterEach(async () => {
 describe("Fastify app health endpoint", () => {
   it("reports API and database status when healthy with a deterministic timestamp", async () => {
     app = buildServer({
+      authStore: createMemoryAuthStore(),
+      authConfig: testAuthConfig(),
       databaseCheck: () => Promise.resolve(true),
       clock: () => new Date("2026-12-25T10:00:00.000Z"),
       logger: createLogger({ level: "silent" }),
@@ -78,6 +81,8 @@ describe("Fastify app health endpoint", () => {
 
   it("returns 503 degraded when the database check fails or returns false", async () => {
     app = buildServer({
+      authStore: createMemoryAuthStore(),
+      authConfig: testAuthConfig(),
       databaseCheck: () => Promise.resolve(false),
       clock: () => new Date("2026-12-25T10:00:00.000Z"),
       logger: createLogger({ level: "silent" }),
@@ -99,6 +104,8 @@ describe("Fastify app health endpoint", () => {
     const capture = captureLogs();
     const databaseSecret = ["postgres", "://", "user", ":", "synthetic-db-secret", "@postgres/app"].join("");
     app = buildServer({
+      authStore: createMemoryAuthStore(),
+      authConfig: testAuthConfig(),
       databaseCheck: () => {
         const error = new Error(
           `connection failed for ${databaseSecret}`,
@@ -134,6 +141,8 @@ describe("SPA static shell and request boundaries", () => {
   it("serves the built index shell, static assets and SPA fallback routes", async () => {
     const webDistDir = makeWebDist();
     app = buildServer({
+      authStore: createMemoryAuthStore(),
+      authConfig: testAuthConfig(),
       databaseCheck: () => Promise.resolve(true),
       webDistDir,
       logger: createLogger({ level: "silent" }),
@@ -164,6 +173,8 @@ describe("SPA static shell and request boundaries", () => {
 
   it("returns JSON 404s for API routes and keeps health JSON", async () => {
     app = buildServer({
+      authStore: createMemoryAuthStore(),
+      authConfig: testAuthConfig(),
       databaseCheck: () => Promise.resolve(true),
       webDistDir: makeWebDist(),
       logger: createLogger({ level: "silent" }),
@@ -184,6 +195,8 @@ describe("SPA static shell and request boundaries", () => {
     const capture = captureLogs();
     const authorizationSecret = ["Bearer", "synthetic", "header", "token"].join(" ");
     app = buildServer({
+      authStore: createMemoryAuthStore(),
+      authConfig: testAuthConfig(),
       databaseCheck: () => Promise.resolve(true),
       webDistDir: makeWebDist(),
       logger: createLogger({ level: "info", destination: capture.destination }),

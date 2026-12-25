@@ -2,6 +2,7 @@ export {
   createDatabasePool,
   pingDatabase,
   waitForDatabase,
+  type DatabaseClient,
   type DatabasePool,
   type DatabasePoolOptions,
   type WaitForDatabaseOptions,
@@ -30,6 +31,20 @@ export {
   type EnqueueJobOptions,
   type WaitForJobOptions,
 } from "./jobs.js";
+
+export {
+  createPostgresAuthStore,
+  resetAdminPassword,
+  type AdminRecord,
+  type AuthStore,
+  type CreateAdminInput,
+  type CreateAdminResult,
+  type CreateSessionInput,
+  type LoginThrottleRecord,
+  type RecordLoginFailureInput,
+  type ResetAdminPasswordResult,
+  type SessionRecord,
+} from "./auth.js";
 
 export {
   clearWorkerHeartbeat,

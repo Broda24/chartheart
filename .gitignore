@@ -38,6 +38,9 @@ coverage/
 .turbo/
 *.log
 logs/
+playwright-report/
+test-results/
+blob-report/
 
 # Local databases, backups and dumps
 *.sqlite

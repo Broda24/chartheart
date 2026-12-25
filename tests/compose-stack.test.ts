@@ -36,9 +36,15 @@ interface ComposeDocument {
   readonly networks?: Readonly<Record<string, unknown>>;
 }
 
+interface CiJob {
+  readonly steps?: ReadonlyArray<{ readonly run?: string; readonly uses?: string; readonly env?: Readonly<Record<string, string>> }>;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly services?: Readonly<Record<string, { readonly image?: string; readonly env?: Readonly<Record<string, string>> }>>;
+}
+
 interface CiWorkflow {
   readonly permissions?: Readonly<Record<string, string>>;
-  readonly jobs: Readonly<Record<string, { readonly steps?: ReadonlyArray<{ readonly run?: string }> }>>;
+  readonly jobs: Readonly<Record<string, CiJob>>;
 }
 
 const composeText = readFileSync(join(repoRoot, "compose.yaml"), "utf8");
@@ -135,7 +141,7 @@ describe("Compose core stack topology", () => {
     }
   });
 
-  it("uses environment interpolation for database credentials with placeholders only", () => {
+  it("uses environment interpolation for database and auth settings with placeholders only", () => {
     const postgresEnv = compose.services.postgres?.environment ?? {};
     expect(postgresEnv.POSTGRES_PASSWORD).toMatch(/^\$\{POSTGRES_PASSWORD:-[^}]+\}$/);
     for (const serviceName of ["app", "worker"] as const) {
@@ -143,6 +149,24 @@ describe("Compose core stack topology", () => {
       expect(databaseUrl).toContain("${POSTGRES_PASSWORD");
       expect(databaseUrl).toContain("@postgres:5432/");
     }
+
+    const appEnv = compose.services.app?.environment ?? {};
+    expect(appEnv.CHARTHEART_SETUP_TOKEN).toBe("${CHARTHEART_SETUP_TOKEN:-}");
+    expect(appEnv.CHARTHEART_SETUP_TOKEN_FILE).toBe("${CHARTHEART_SETUP_TOKEN_FILE:-}");
+    expect(appEnv.CHARTHEART_PUBLIC_ORIGIN).toBe("${CHARTHEART_PUBLIC_ORIGIN:-}");
+    expect(appEnv.CHARTHEART_TRUST_PROXY).toBe("${CHARTHEART_TRUST_PROXY:-false}");
+    expect(appEnv.CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS).toBe(
+      "${CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS:-43200}",
+    );
+    expect(appEnv.CHARTHEART_SESSION_ABSOLUTE_TIMEOUT_SECONDS).toBe(
+      "${CHARTHEART_SESSION_ABSOLUTE_TIMEOUT_SECONDS:-604800}",
+    );
+    expect(appEnv.CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS).toBe(
+      "${CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS:-2}",
+    );
+    expect(appEnv.CHARTHEART_LOGIN_BACKOFF_MAX_SECONDS).toBe(
+      "${CHARTHEART_LOGIN_BACKOFF_MAX_SECONDS:-300}",
+    );
   });
 });
 
@@ -186,5 +210,33 @@ describe("container build and CI smoke guards", () => {
     expect(smokeScript).toContain("secret-like value leaked");
     expect(ciText).not.toContain("pull_request_target");
     expect(ciText).not.toContain("self-hosted");
+  });
+
+  it("runs real Postgres integration tests and browser Playwright E2E in CI", () => {
+    const testJob = ci.jobs.test;
+    expect(testJob?.services?.postgres?.image).toBe("postgres:17-alpine");
+    expect(testJob?.env?.CHARTHEART_TEST_DATABASE_URL).toContain("@127.0.0.1:5432/");
+    const testRuns = (testJob?.steps ?? [])
+      .map((step) => step.run)
+      .filter((run): run is string => typeof run === "string");
+    expect(testRuns).toContain("pnpm test");
+
+    const e2e = ci.jobs.e2e;
+    expect(e2e).toBeDefined();
+    const e2eRuns = (e2e?.steps ?? [])
+      .map((step) => step.run)
+      .filter((run): run is string => typeof run === "string");
+    expect(e2eRuns.some((run) => run.includes("playwright install --with-deps chromium"))).toBe(
+      true,
+    );
+    expect(e2eRuns.some((run) => run.includes("docker compose -f compose.yaml -p chartheart-e2e up"))).toBe(
+      true,
+    );
+    expect(e2eRuns).toContain("pnpm test:e2e");
+    expect(e2eRuns.some((run) => run.includes("down --volumes --remove-orphans"))).toBe(true);
+    expect(e2e?.env?.CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS).toBe("8");
+    expect(String(e2e?.env?.CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS)).toBe("30");
+    expect(existsSync(join(repoRoot, "e2e", "auth.spec.ts"))).toBe(true);
+    expect(existsSync(join(repoRoot, "playwright.config.ts"))).toBe(true);
   });
 });
