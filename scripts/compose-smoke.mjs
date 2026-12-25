@@ -5,7 +5,8 @@
  * Requires a Docker host (GitHub Actions ubuntu-latest or a developer machine
  * with Docker). It builds the core image, starts app + worker + postgres,
  * verifies health/SPA/DB/queue/logging/resource caps, vault secret isolation,
- * provider settings/rotation/locked vault/append-only audit and clean shutdown,
+ * provider settings/rotation/locked vault/append-only audit, the authenticated
+ * Coinbase quote feed/validation/stale/recovery path and clean shutdown,
  * then verifies the Postgres volume survives a restart.
  */
 import { spawnSync } from "node:child_process";
@@ -19,6 +20,7 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const composeFile = fileURLToPath(new URL("../compose.yaml", import.meta.url));
+const e2eComposeFile = fileURLToPath(new URL("../compose.e2e.yaml", import.meta.url));
 const projectName = process.env.COMPOSE_PROJECT_NAME ?? "chartheart-smoke";
 const smokeUser = "chartheart_smoke";
 const smokeDb = "chartheart_smoke";
@@ -28,6 +30,8 @@ const smokeAdminPassword = ["chartheart", "smoke", "admin", "password", "123"].j
 const smokeNewAdminPassword = ["chartheart", "smoke", "new", "password", "456"].join("-");
 const smokeAdminEmail = "smoke-operator@chartheart.invalid";
 const hostPort = process.env.CHARTHEART_SMOKE_PORT ?? "3000";
+const fixturePort = process.env.CHARTHEART_SMOKE_FIXTURE_PORT ?? "18081";
+const quotePayloadMarker = "synthetic-payload-marker-96123";
 
 const keyringDir = mkdtempSync(join(tmpdir(), "chartheart-smoke-vault-"));
 const keyringPath = join(keyringDir, "vault_keyring.json");
@@ -66,6 +70,7 @@ const composeEnv = {
   LOG_LEVEL: "info",
   CHARTHEART_SETUP_TOKEN: smokeSetupToken,
   CHARTHEART_PUBLIC_ORIGIN: `http://127.0.0.1:${hostPort}`,
+  CHARTHEART_FIXTURE_PORT: fixturePort,
 };
 
 function fail(message) {
@@ -153,7 +158,7 @@ async function startProviderFixture() {
 function compose(args, options = {}) {
   return invoke(
     "docker",
-    ["compose", "-f", composeFile, "-p", projectName, ...args],
+    ["compose", "-f", composeFile, "-f", e2eComposeFile, "-p", projectName, ...args],
     { ...options, env: composeEnv },
   );
 }
@@ -995,6 +1000,143 @@ async function main(providerFixture) {
     fail("worker did not process the enqueued job successfully");
   }
 
+  step("checking authenticated Coinbase quote feed, validation, stale and recovery states");
+  const fixtureBaseUrl = `http://127.0.0.1:${fixturePort}`;
+  const fixturePost = async (path, body) => {
+    const response = await fetchText(`${fixtureBaseUrl}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body ?? {}),
+    });
+    if (response.status !== 200) {
+      fail(`fixture control ${path} failed with status ${response.status}`);
+    }
+    return parseJson(response.body, `fixture ${path}`);
+  };
+  const readQuoteSnapshot = async () => {
+    const response = await fetchText(`${baseUrl}/api/market/quote/BTC-USD`, {
+      headers: { cookie: activeCookie },
+    });
+    if (response.status !== 200) {
+      fail(`market quote snapshot failed with status ${response.status}`);
+    }
+    return parseJson(response.body, "market quote snapshot");
+  };
+  const waitForQuoteSnapshot = async (predicate, label) => {
+    let last = null;
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      last = await readQuoteSnapshot();
+      if (predicate(last)) {
+        return last;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    fail(
+      `market quote did not reach ${label}; last status=${String(last?.status)} price=${String(last?.quote?.price)} error=${String(last?.error?.code)} reason=${String(last?.error?.reason)}`,
+    );
+  };
+  const unauthQuote = await fetchText(`${baseUrl}/api/market/quote/BTC-USD`);
+  if (unauthQuote.status !== 401) {
+    fail("market quote endpoint was accessible without a session");
+  }
+  const unsupportedQuote = await fetchText(`${baseUrl}/api/market/quote/ETH-USD`, {
+    headers: { cookie: activeCookie },
+  });
+  if (
+    unsupportedQuote.status !== 404 ||
+    !unsupportedQuote.body.includes("unsupported_symbol")
+  ) {
+    fail("market quote endpoint did not reject unsupported symbols");
+  }
+  await fixturePost("/__fixture/state", { mode: "valid", amount: "91234.56" });
+  const liveQuote = await waitForQuoteSnapshot(
+    (snapshot) =>
+      snapshot.status === "live" && snapshot.quote?.price === "91234.56",
+    "live quote",
+  );
+  if (
+    liveQuote.symbol !== "BTC-USD" ||
+    liveQuote.error !== null ||
+    liveQuote.quote?.source !== "coinbase" ||
+    liveQuote.quote?.venue !== "Coinbase" ||
+    liveQuote.quote?.sourceLabel !== "Coinbase" ||
+    liveQuote.quote?.currency !== "USD" ||
+    liveQuote.quote?.precision !== 2 ||
+    liveQuote.quote?.freshness !== "live" ||
+    liveQuote.quote?.timestampSource !== "server_fetch" ||
+    liveQuote.quote?.providerTimestamp !== null ||
+    Number.isNaN(Date.parse(liveQuote.quote?.asOf ?? "")) ||
+    liveQuote.quote?.asOf !== liveQuote.quote?.fetchedAt
+  ) {
+    fail("live market quote snapshot is missing required validation metadata");
+  }
+  const aliasQuoteResponse = await fetchText(`${baseUrl}/api/market/quote`, {
+    headers: { cookie: activeCookie },
+  });
+  if (aliasQuoteResponse.status !== 200) {
+    fail("market quote alias endpoint failed");
+  }
+  const aliasQuote = parseJson(aliasQuoteResponse.body, "market quote alias");
+  if (
+    aliasQuote.status !== "live" ||
+    aliasQuote.quote?.price !== "91234.56"
+  ) {
+    fail("market quote alias did not match the validated snapshot");
+  }
+  await fixturePost("/__fixture/state", { mode: "http_error", status: 503 });
+  const staleQuote = await waitForQuoteSnapshot(
+    (snapshot) =>
+      snapshot.status === "stale" &&
+      snapshot.error?.code === "provider_http_error",
+    "stale provider error",
+  );
+  if (
+    staleQuote.quote?.price !== "91234.56" ||
+    staleQuote.quote?.freshness !== "stale" ||
+    staleQuote.error?.reason !== "http_status" ||
+    staleQuote.error?.retryable !== true
+  ) {
+    fail(
+      "provider HTTP failure did not keep the last quote labelled stale with a clear error",
+    );
+  }
+  await fixturePost("/__fixture/state", {
+    mode: "invalid_amount",
+    amount: quotePayloadMarker,
+  });
+  const invalidQuote = await waitForQuoteSnapshot(
+    (snapshot) =>
+      snapshot.status === "stale" &&
+      snapshot.error?.code === "invalid_payload" &&
+      snapshot.error?.reason === "invalid_amount",
+    "invalid payload rejection",
+  );
+  if (
+    invalidQuote.quote?.price !== "91234.56" ||
+    invalidQuote.quote?.freshness !== "stale"
+  ) {
+    fail("invalid quote payload replaced or re-labelled the last valid quote");
+  }
+  if (JSON.stringify(invalidQuote).includes(quotePayloadMarker)) {
+    fail("invalid quote payload marker leaked into the market quote response");
+  }
+  await fixturePost("/__fixture/state", { mode: "valid", amount: "92345.67" });
+  const recoveredQuote = await waitForQuoteSnapshot(
+    (snapshot) =>
+      snapshot.status === "live" && snapshot.quote?.price === "92345.67",
+    "recovered live quote",
+  );
+  if (
+    recoveredQuote.error !== null ||
+    recoveredQuote.quote?.freshness !== "live" ||
+    !(recoveredQuote.quote?.sequence > liveQuote.quote?.sequence)
+  ) {
+    fail(
+      "quote feed did not recover to a new live snapshot after the provider failures",
+    );
+  }
+
   step("checking structured logs contain no secrets");
   const authToken = `Bearer smoke-${randomUUID()}`;
   const cookieValue = `session=smoke-${randomUUID()}`;
@@ -1022,6 +1164,7 @@ async function main(providerFixture) {
     ...vaultKeyBase64Values,
     authToken,
     cookieValue,
+    quotePayloadMarker,
   ]) {
     if (secret.length === 0) {
       continue;
@@ -1108,7 +1251,7 @@ async function main(providerFixture) {
   compose(["down", "--timeout", "15"]);
 
   process.stdout.write(
-    "compose-smoke: PASS (health, SPA, DB, migrations, vault/providers/audit, queue/worker, caps, logs, shutdown, volume)\n",
+    "compose-smoke: PASS (health, SPA, DB, migrations, vault/providers/audit, Coinbase quote feed/validation/stale/recovery, queue/worker, caps, logs, shutdown, volume)\n",
   );
 }
 

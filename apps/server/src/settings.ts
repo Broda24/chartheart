@@ -248,12 +248,20 @@ function buildProviderStatus(
   const capabilities: ProviderStatus["capabilities"] = [];
   switch (definition.id) {
     case "coinbase":
-      capabilities.push({
-        id: "crypto_spot_market_data",
-        label: "Crypto spot market data",
-        state: "gap",
-        note: "Coinbase quote and candle adapters arrive in Ticket 27.",
-      });
+      capabilities.push(
+        {
+          id: "crypto_spot_market_data",
+          label: "Crypto spot market data",
+          state: "available",
+          note: "Public BTC-USD spot quote feeds Market Pulse; additional symbols arrive in M2.",
+        },
+        {
+          id: "crypto_candle_history",
+          label: "Crypto candle history",
+          state: "gap",
+          note: "Coinbase candle history adapter arrives in M2.",
+        },
+      );
       break;
     case "alpaca":
       capabilities.push({

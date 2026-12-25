@@ -114,7 +114,9 @@ jobs:
           printf '{"activeVersion":1,"keys":{"1":"%s"}}\n' "$(openssl rand -base64 32)" > secrets/vault_keyring.json
           chmod 0644 secrets/vault_keyring.json
       - name: Validate Compose configuration
-        run: docker compose -f compose.yaml config --quiet
+        run: |
+          docker compose -f compose.yaml config --quiet
+          docker compose -f compose.yaml -f compose.e2e.yaml config --quiet
       - name: Build core image locally
         run: docker compose -f compose.yaml build
       - name: Run Compose integration smoke check
@@ -136,6 +138,8 @@ jobs:
       E2E_SESSION_IDLE_TIMEOUT_SECONDS: "8"
       E2E_COMPOSE_PROJECT: chartheart-e2e
       E2E_VAULT_KEYRING_PATH: secrets/vault_keyring.json
+      CHARTHEART_FIXTURE_PORT: "18080"
+      E2E_COINBASE_FIXTURE_URL: http://127.0.0.1:18080
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -158,12 +162,12 @@ jobs:
           printf '{"activeVersion":1,"keys":{"1":"%s"}}\n' "$(openssl rand -base64 32)" > secrets/vault_keyring.json
           chmod 0644 secrets/vault_keyring.json
       - name: Start Compose stack
-        run: docker compose -f compose.yaml -p chartheart-e2e up -d --build --wait --wait-timeout 180
+        run: docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e up -d --build --wait --wait-timeout 180
       - name: Run Playwright auth E2E
         run: pnpm test:e2e
       - name: Collect Compose logs on failure
         if: failure()
-        run: docker compose -f compose.yaml -p chartheart-e2e logs --no-color
+        run: docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e logs --no-color
       - name: Tear down Compose stack
         if: always()
-        run: docker compose -f compose.yaml -p chartheart-e2e down --volumes --remove-orphans
+        run: docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e down --volumes --remove-orphans

@@ -64,7 +64,7 @@ describe("Chartheart web auth screens", () => {
     expect(html).toContain("container CLI");
   });
 
-  it("renders the authenticated shell with session context, logout actions and theme toggle", () => {
+  it("renders the authenticated shell with Market Pulse, session context, logout actions and theme toggle", () => {
     const html = renderToStaticMarkup(
       <WorkspaceShell
         session={session}
@@ -76,7 +76,8 @@ describe("Chartheart web auth screens", () => {
       />,
     );
 
-    expect(html).toContain("Chartheart workspace");
+    expect(html).toContain("Market Pulse");
+    expect(html).toContain("Loading Coinbase BTC-USD quote");
     expect(html).toContain("operator@example.test");
     expect(html).toContain("Log out");
     expect(html).toContain("Log out all sessions");

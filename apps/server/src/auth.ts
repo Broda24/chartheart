@@ -32,7 +32,7 @@ export interface AuthServiceOptions {
   readonly clock: () => Date;
 }
 
-interface AuthContext {
+export interface AuthContext {
   readonly sessionId: string;
   readonly adminEmail: string;
   readonly csrfToken: string;
@@ -205,7 +205,14 @@ async function createSessionContext(
   request: FastifyRequest,
   options: AuthServiceOptions,
 ): Promise<AuthContext | null> {
-  const rawToken = readSessionToken(request.headers.cookie);
+  return resolveSessionFromCookie(request.headers.cookie, options);
+}
+
+export async function resolveSessionFromCookie(
+  cookieHeader: string | undefined,
+  options: AuthServiceOptions,
+): Promise<AuthContext | null> {
+  const rawToken = readSessionToken(cookieHeader);
   if (rawToken === null) {
     return null;
   }
@@ -214,6 +221,41 @@ async function createSessionContext(
     return null;
   }
   return validateSession(session, options);
+}
+
+export function expectedUpgradeOrigin(
+  headers: {
+    readonly host?: string | undefined;
+    readonly "x-forwarded-proto"?: string | string[] | undefined;
+  },
+  config: AuthRuntimeConfig,
+  encrypted: boolean,
+): string | null {
+  if (config.publicOrigin !== undefined) {
+    return config.publicOrigin;
+  }
+  const host = headers.host;
+  if (typeof host !== "string" || host.length === 0) {
+    return null;
+  }
+  let protocol = encrypted ? "https" : "http";
+  if (config.trustProxy) {
+    const forwarded = headers["x-forwarded-proto"];
+    const raw = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+    const first = raw?.split(",")[0]?.trim();
+    if (first === "http" || first === "https") {
+      protocol = first;
+    }
+  }
+  try {
+    const url = new URL(`${protocol}://${host}`);
+    if (url.username !== "" || url.password !== "") {
+      return null;
+    }
+    return url.origin;
+  } catch {
+    return null;
+  }
 }
 
 async function validateSession(

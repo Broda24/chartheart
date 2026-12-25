@@ -18,6 +18,13 @@ const defaultAuth = {
   loginThrottle: DEFAULT_LOGIN_THROTTLE,
 };
 
+const defaultCoinbase = {
+  baseUrl: "https://api.coinbase.com",
+  timeoutMs: 5_000,
+  pollIntervalMs: 5_000,
+  staleAfterMs: 30_000,
+};
+
 describe("environment config parsing", () => {
   it("parses server defaults and explicit values", () => {
     const defaults = parseServerConfig({ DATABASE_URL: validDatabaseUrl });
@@ -28,6 +35,7 @@ describe("environment config parsing", () => {
       host: "0.0.0.0",
       logLevel: "info",
       auth: defaultAuth,
+      coinbase: defaultCoinbase,
     });
 
     const explicit = parseServerConfig({
@@ -45,6 +53,7 @@ describe("environment config parsing", () => {
       logLevel: "debug",
       webDistDir: "/srv/chartheart/web",
       auth: defaultAuth,
+      coinbase: defaultCoinbase,
     });
   });
 
@@ -148,6 +157,67 @@ describe("environment config parsing", () => {
       parseServerConfig({
         DATABASE_URL: validDatabaseUrl,
         CHARTHEART_PUBLIC_ORIGIN: "https://*.example.test",
+      }),
+    ).toThrow();
+  });
+
+  it("parses Coinbase quote feed settings with bounds and safe URLs", () => {
+    const parsed = parseServerConfig({
+      DATABASE_URL: validDatabaseUrl,
+      CHARTHEART_COINBASE_BASE_URL: " http://coinbase-fixture:8080/ ",
+      CHARTHEART_COINBASE_TIMEOUT_MS: "1000",
+      CHARTHEART_COINBASE_POLL_INTERVAL_MS: "250",
+      CHARTHEART_COINBASE_STALE_AFTER_MS: "2000",
+    });
+    expect(parsed.coinbase).toEqual({
+      baseUrl: "http://coinbase-fixture:8080",
+      timeoutMs: 1000,
+      pollIntervalMs: 250,
+      staleAfterMs: 2000,
+    });
+
+    const emptyOverrides = parseServerConfig({
+      DATABASE_URL: validDatabaseUrl,
+      CHARTHEART_COINBASE_BASE_URL: " ",
+      CHARTHEART_COINBASE_TIMEOUT_MS: "",
+      CHARTHEART_COINBASE_POLL_INTERVAL_MS: "",
+      CHARTHEART_COINBASE_STALE_AFTER_MS: "",
+    });
+    expect(emptyOverrides.coinbase).toEqual(defaultCoinbase);
+
+    for (const baseUrl of [
+      "ftp://api.coinbase.com",
+      "https://user:pass@api.coinbase.com",
+      "https://api.coinbase.com/?x=1",
+      "https://api.coinbase.com/#frag",
+      "not a url",
+    ]) {
+      expect(() =>
+        parseServerConfig({
+          DATABASE_URL: validDatabaseUrl,
+          CHARTHEART_COINBASE_BASE_URL: baseUrl,
+        }),
+      ).toThrow(/CHARTHEART_COINBASE_BASE_URL/);
+    }
+
+    expect(() =>
+      parseServerConfig({
+        DATABASE_URL: validDatabaseUrl,
+        CHARTHEART_COINBASE_POLL_INTERVAL_MS: "30000",
+        CHARTHEART_COINBASE_STALE_AFTER_MS: "30000",
+      }),
+    ).toThrow(/stale threshold/);
+    expect(() =>
+      parseServerConfig({
+        DATABASE_URL: validDatabaseUrl,
+        CHARTHEART_COINBASE_TIMEOUT_MS: "40000",
+        CHARTHEART_COINBASE_STALE_AFTER_MS: "30000",
+      }),
+    ).toThrow(/stale threshold/);
+    expect(() =>
+      parseServerConfig({
+        DATABASE_URL: validDatabaseUrl,
+        CHARTHEART_COINBASE_POLL_INTERVAL_MS: "10",
       }),
     ).toThrow();
   });

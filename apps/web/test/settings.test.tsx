@@ -47,11 +47,17 @@ function readySettings(): ProviderSettingsResponse {
           {
             id: "crypto_spot_market_data",
             label: "Crypto spot market data",
+            state: "available",
+            note: "Public BTC-USD spot quote feeds Market Pulse; additional symbols arrive in M2.",
+          },
+          {
+            id: "crypto_candle_history",
+            label: "Crypto candle history",
             state: "gap",
-            note: "Coinbase quote and candle adapters arrive in Ticket 27.",
+            note: "Coinbase candle history adapter arrives in M2.",
           },
         ],
-        gaps: ["Coinbase quote and candle adapters arrive in Ticket 27."],
+        gaps: ["Coinbase candle history adapter arrives in M2."],
       }),
       providerStatus({
         id: "alpaca",
@@ -140,7 +146,10 @@ describe("Provider settings view", () => {
     expect(html).toContain("available versions 1, 2");
     expect(html).toContain("Keyless public");
     expect(html).toContain("No API key or secret is required");
-    expect(html).toContain("Coinbase quote and candle adapters arrive in Ticket 27.");
+    expect(html).toContain(
+      "Public BTC-USD spot quote feeds Market Pulse; additional symbols arrive in M2.",
+    );
+    expect(html).toContain("Coinbase candle history adapter arrives in M2.");
     expect(html).toContain("Capability gaps");
     expect(html).toContain('for="alpaca-api_key"');
     expect(html).toContain('for="alpaca-api_secret"');

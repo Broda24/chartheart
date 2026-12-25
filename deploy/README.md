@@ -185,6 +185,39 @@ An old key version can be removed from the keyring only after a successful
 rotation. The CLI reads the keyring from `CHARTHEART_VAULT_KEY_FILE` and never
 prints key material.
 
+### Coinbase live quote feed (keyless public)
+
+The app server polls Coinbase's public spot endpoint
+`GET https://api.coinbase.com/v2/prices/BTC-USD/spot` without any API key or
+secret. The official endpoint is the production Compose default;
+`CHARTHEART_COINBASE_BASE_URL` exists for operator or test overrides. The quote
+is cached in memory, exposed to authenticated clients through
+`GET /api/market/quote` (or `/api/market/quote/BTC-USD`) and the authenticated
+same-origin WebSocket `/api/market/stream`, and displayed on the minimal Market
+Pulse home route `/` with source, as-of/fetch UTC timestamps, freshness/delay
+labels and loading/empty/stale/error states. The public spot endpoint carries no
+provider timestamp, so `asOf`/`fetchedAt` are the server fetch time
+(`timestampSource: "server_fetch"`). Invalid payloads, duplicate/out-of-order
+timestamps, HTTP errors, rate limits and timeouts are rejected and surfaced;
+a provider failure turns the snapshot stale (or error before the first quote)
+and the UI never shows old data as live. A later valid quote recovers to live.
+See `README.md` for the validation and log-redaction contract.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CHARTHEART_COINBASE_BASE_URL` | `https://api.coinbase.com` | Coinbase public API base URL (http/https, no credentials/query/hash); test stacks override this only via the test Compose override |
+| `CHARTHEART_COINBASE_TIMEOUT_MS` | `5000` | Per-request Coinbase timeout in ms (100–3600000, not above stale threshold) |
+| `CHARTHEART_COINBASE_POLL_INTERVAL_MS` | `5000` | Quote poll interval in ms (must be shorter than stale threshold) |
+| `CHARTHEART_COINBASE_STALE_AFTER_MS` | `30000` | Freshness threshold in ms; older quotes or provider errors are marked stale |
+
+The test-only [`compose.e2e.yaml`](../compose.e2e.yaml) override adds a
+`coinbase-fixture` service on the internal `core` network and points `app` at
+it with short timeouts/intervals. Never include that override in production
+deployments; production `compose.yaml` defaults to the official Coinbase API.
+`scripts/coinbase-fixture-server.mjs` is used only by the smoke and Playwright
+tests and exposes a localhost-only control endpoint for deterministic valid,
+failure, invalid-payload and stale test scenarios.
+
 ### Authentication, sessions and reverse proxy / TLS
 
 - Single Admin only: no signup, registration or user-management routes. The
@@ -290,12 +323,15 @@ container `reset-password` CLI revocation, verifies idempotent migrations,
 exercises provider credential save/store/test/replace/delete through the API
 against a local host HTTP provider fixture, verifies encrypted vault rows and
 rotation CLI re-encryption, tests locked-vault HTTP 423 denials and recovery,
-verifies append-only audit rows and trigger rejection of UPDATE/DELETE, inspects
-structured logs for secret leakage, shuts the stack down, and restarts it to
-confirm the Postgres volume preserves job, Admin, session, provider settings and
-audit state. The provider fixture runs only inside the smoke/E2E harness; the
-application always performs real HTTP calls to configured provider endpoints in
-production.
+verifies append-only audit rows and trigger rejection of UPDATE/DELETE, checks
+the authenticated Coinbase quote REST snapshot (401 without a session, live
+fixture match, stale provider error, rejected invalid payload marker, recovery
+to a new live value) using the test-only `compose.e2e.yaml` fixture service,
+inspects structured logs for secret and payload-marker leakage, shuts the stack
+down, and restarts it to confirm the Postgres volume preserves job, Admin,
+session, provider settings and audit state. Test fixtures run only inside the
+smoke/E2E harness; the production application always performs real HTTP calls
+to the official Coinbase endpoint or the operator-configured provider endpoints.
 
 Browser E2E runs Playwright Chromium against a fresh Compose stack with a
 synthetic setup token, an ephemeral generated `secrets/vault_keyring.json`, and
@@ -312,14 +348,16 @@ export CHARTHEART_PUBLIC_ORIGIN=http://127.0.0.1:3000
 export CHARTHEART_SETUP_TOKEN="$(openssl rand -hex 32)"
 export CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS=8
 export CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS=30
-docker compose -f compose.yaml -p chartheart-e2e up -d --build --wait
+export CHARTHEART_FIXTURE_PORT=18080
+docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e up -d --build --wait
 E2E_BASE_URL=http://127.0.0.1:3000 \
 E2E_SETUP_TOKEN="$CHARTHEART_SETUP_TOKEN" \
 E2E_SESSION_IDLE_TIMEOUT_SECONDS=8 \
 E2E_COMPOSE_PROJECT=chartheart-e2e \
 E2E_VAULT_KEYRING_PATH=secrets/vault_keyring.json \
+E2E_COINBASE_FIXTURE_URL=http://127.0.0.1:18080 \
   pnpm test:e2e
-docker compose -f compose.yaml -p chartheart-e2e down --volumes --remove-orphans
+docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e down --volumes --remove-orphans
 ```
 
 The E2E stack must start with a fresh Postgres volume because the first test
@@ -342,6 +380,11 @@ Compose reads these optional values from `.env` or the caller environment:
 | `CHARTHEART_SESSION_ABSOLUTE_TIMEOUT_SECONDS` | `604800` | Absolute session lifetime (7 d) |
 | `CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS` | `2` | Initial login backoff after 2 failed attempts |
 | `CHARTHEART_LOGIN_BACKOFF_MAX_SECONDS` | `300` | Maximum login backoff delay |
+| `CHARTHEART_COINBASE_BASE_URL` | `https://api.coinbase.com` | Coinbase public API base URL for the keyless BTC-USD quote feed |
+| `CHARTHEART_COINBASE_TIMEOUT_MS` | `5000` | Per-request Coinbase quote timeout |
+| `CHARTHEART_COINBASE_POLL_INTERVAL_MS` | `5000` | Coinbase quote poll interval |
+| `CHARTHEART_COINBASE_STALE_AFTER_MS` | `30000` | Freshness threshold before a quote is marked stale |
+| `CHARTHEART_FIXTURE_PORT` | `18080` | Test-only host port used by `compose.e2e.yaml` for the Coinbase fixture control endpoint |
 | `POSTGRES_USER` | `chartheart` | Postgres role (internal only) |
 | `POSTGRES_PASSWORD` | local placeholder | Postgres password (internal only) |
 | `POSTGRES_DB` | `chartheart` | Postgres database (internal only) |

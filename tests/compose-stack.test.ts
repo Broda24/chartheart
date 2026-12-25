@@ -189,6 +189,49 @@ describe("Compose core stack topology", () => {
     expect(appEnv.CHARTHEART_LOGIN_BACKOFF_MAX_SECONDS).toBe(
       "${CHARTHEART_LOGIN_BACKOFF_MAX_SECONDS:-300}",
     );
+    expect(appEnv.CHARTHEART_COINBASE_BASE_URL).toBe(
+      "${CHARTHEART_COINBASE_BASE_URL:-https://api.coinbase.com}",
+    );
+    expect(appEnv.CHARTHEART_COINBASE_TIMEOUT_MS).toBe(
+      "${CHARTHEART_COINBASE_TIMEOUT_MS:-5000}",
+    );
+    expect(appEnv.CHARTHEART_COINBASE_POLL_INTERVAL_MS).toBe(
+      "${CHARTHEART_COINBASE_POLL_INTERVAL_MS:-5000}",
+    );
+    expect(appEnv.CHARTHEART_COINBASE_STALE_AFTER_MS).toBe(
+      "${CHARTHEART_COINBASE_STALE_AFTER_MS:-30000}",
+    );
+    expect(composeText).not.toContain("coinbase-fixture");
+    expect(composeText).not.toContain("compose.e2e.yaml");
+    for (const service of Object.values(compose.services)) {
+      for (const secretName of Object.keys(service.environment ?? {})) {
+        expect(secretName).not.toMatch(/COINBASE.*KEY|API_KEY/);
+      }
+    }
+  });
+
+  it("keeps the Coinbase fixture isolated to the test/E2E Compose override", () => {
+    const e2eCompose = parse(
+      readFileSync(join(repoRoot, "compose.e2e.yaml"), "utf8"),
+    ) as ComposeDocument;
+    expect(Object.keys(e2eCompose.services).sort()).toEqual([
+      "app",
+      "coinbase-fixture",
+    ]);
+    expect(e2eCompose.services["coinbase-fixture"]?.image).toBe("node:26-alpine");
+    expect(e2eCompose.services["coinbase-fixture"]?.ports).toEqual([
+      "127.0.0.1:${CHARTHEART_FIXTURE_PORT:-18080}:8080",
+    ]);
+    expect(e2eCompose.services["coinbase-fixture"]?.networks).toEqual(["core"]);
+    const appEnv = e2eCompose.services.app?.environment ?? {};
+    expect(appEnv.CHARTHEART_COINBASE_BASE_URL).toBe(
+      "http://coinbase-fixture:8080",
+    );
+    expect(appEnv.CHARTHEART_COINBASE_STALE_AFTER_MS).toBe("3000");
+    expect(e2eCompose.services.app?.depends_on?.["coinbase-fixture"]).toEqual({
+      condition: "service_healthy",
+    });
+    expect(existsSync(join(repoRoot, "scripts", "coinbase-fixture-server.mjs"))).toBe(true);
   });
 });
 
@@ -244,6 +287,10 @@ describe("container build and CI smoke guards", () => {
     expect(smokeScript).toContain("provider.connection.tested");
     expect(smokeScript).toContain("settingsBaseHeaders");
     expect(smokeScript).toMatch(/method: "DELETE",\s+headers: settingsBaseHeaders/);
+    expect(smokeScript).toContain("compose.e2e.yaml");
+    expect(smokeScript).toContain("waitForQuoteSnapshot");
+    expect(smokeScript).toContain("quotePayloadMarker");
+    expect(smokeScript).toContain("/api/market/quote/BTC-USD");
     expect(ciText).not.toContain("pull_request_target");
     expect(ciText).not.toContain("self-hosted");
   });
@@ -272,7 +319,7 @@ describe("container build and CI smoke guards", () => {
           run.includes("openssl rand -base64 32"),
       ),
     ).toBe(true);
-    expect(e2eRuns.some((run) => run.includes("docker compose -f compose.yaml -p chartheart-e2e up"))).toBe(
+    expect(e2eRuns.some((run) => run.includes("docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e up"))).toBe(
       true,
     );
     expect(e2eRuns).toContain("pnpm test:e2e");
@@ -281,8 +328,11 @@ describe("container build and CI smoke guards", () => {
     expect(String(e2e?.env?.CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS)).toBe("30");
     expect(e2e?.env?.E2E_VAULT_KEYRING_PATH).toBe("secrets/vault_keyring.json");
     expect(e2e?.env?.E2E_COMPOSE_PROJECT).toBe("chartheart-e2e");
+    expect(e2e?.env?.CHARTHEART_FIXTURE_PORT).toBe("18080");
+    expect(e2e?.env?.E2E_COINBASE_FIXTURE_URL).toBe("http://127.0.0.1:18080");
     expect(existsSync(join(repoRoot, "e2e", "auth.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "settings.spec.ts"))).toBe(true);
+    expect(existsSync(join(repoRoot, "e2e", "market-pulse.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "playwright.config.ts"))).toBe(true);
   });
 });

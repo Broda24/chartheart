@@ -18,6 +18,7 @@ import {
   type SessionState,
 } from "./api";
 import { SettingsPage } from "./SettingsPage";
+import { MarketPulse } from "./MarketPulse";
 
 type Theme = "dark" | "light";
 
@@ -497,7 +498,7 @@ export function WorkspaceShell({
               aria-current={path === "/" ? "page" : undefined}
               onClick={handleNav("/")}
             >
-              Workspace
+              Market Pulse
             </a>
             <a
               href="/settings"
@@ -545,43 +546,42 @@ export function WorkspaceShell({
         </main>
       ) : (
         <main className="workspace">
-      <section className="card home-card" aria-labelledby="home-title">
-          <div className="card-head">
-            <h1 id="home-title" className="card-title">
-              Chartheart workspace
-            </h1>
-            <span className="badge">M0 foundation</span>
-          </div>
-          <div className="home-body">
-            <p className="lead">
-              Signed in as the single Chartheart Operator. First-run setup, Argon2id login, hardened
-              sessions and the Compose stack foundation are active.
-            </p>
-            <dl className="kv-grid">
-              <div>
-                <dt>Admin</dt>
-                <dd>{session.admin.email}</dd>
-              </div>
-              <div>
-                <dt>Session expires</dt>
-                <dd className="mono">{formatTimestamp(session.expiresAt)}</dd>
-              </div>
-              <div>
-                <dt>Idle timeout</dt>
-                <dd className="mono">{formatTimestamp(session.idleExpiresAt)}</dd>
-              </div>
-            </dl>
+          <div className="home-stack">
+            <MarketPulse onRefreshSession={onRefreshSession} />
             {error === null ? null : (
               <p className="alert alert-error" role="alert">
                 {error}
               </p>
             )}
-            <p className="muted small">
-              Market Pulse, charts and the Quant workspace arrive in later milestones. Use “Log out
-              all sessions” to revoke every active browser session immediately.
-            </p>
+            <section className="card session-card" aria-labelledby="session-title">
+              <div className="card-head">
+                <h2 id="session-title" className="card-title">
+                  Session
+                </h2>
+                <span className="badge">Single-operator</span>
+              </div>
+              <div className="home-body">
+                <dl className="kv-grid">
+                  <div>
+                    <dt>Admin</dt>
+                    <dd>{session.admin.email}</dd>
+                  </div>
+                  <div>
+                    <dt>Session expires</dt>
+                    <dd className="mono">{formatTimestamp(session.expiresAt)}</dd>
+                  </div>
+                  <div>
+                    <dt>Idle timeout</dt>
+                    <dd className="mono">{formatTimestamp(session.idleExpiresAt)}</dd>
+                  </div>
+                </dl>
+                <p className="muted small">
+                  Signed in as the single Chartheart Operator. Use “Log out all
+                  sessions” to revoke every active browser session immediately.
+                </p>
+              </div>
+            </section>
           </div>
-        </section>
         </main>
       )}
     </div>

@@ -6,18 +6,19 @@ auditable AI Quant without order execution. This repository holds the pnpm
 TypeScript monorepo that will deliver the Docker Compose stack milestone by
 milestone.
 
-> **Status:** Walking-skeleton core through providers (tickets 23–26): pnpm
-> workspace, React/Vite SPA shell served by Fastify with first-run setup, login
-> and a protected workspace shell, `/health` with Postgres status,
+> **Status:** Walking-skeleton core through the Coinbase live quote (tickets
+> 23–27): pnpm workspace, React/Vite SPA shell served by Fastify with first-run
+> setup, login and protected workspace routes, `/health` with Postgres status,
 > expand/contract Postgres migrations, a Postgres-backed job queue and worker
 > heartbeat, the three-container Compose stack (`app`, `worker`, `postgres`)
 > with resource caps, hardened single-Admin sessions with a container
 > password-reset CLI, an AES-256-GCM Secret Vault with keyring file Docker
 > secret, provider settings for Coinbase/Alpaca/placeholder AI providers,
-> rotation CLI and an append-only Postgres Audit Log. Market Pulse, charts,
-> actual Coinbase quote flow and Quant views arrive in later tickets.
-> Live GitHub repository hardening status is recorded in the GitHub hardening
-> runbook.
+> rotation CLI and an append-only Postgres Audit Log, plus a keyless public
+> Coinbase BTC-USD quote adapter feeding a minimal authenticated Market Pulse
+> home view over a protected REST snapshot and WebSocket stream. Charts and
+> Quant views arrive in later tickets. Live GitHub repository hardening status
+> is recorded in the GitHub hardening runbook.
 
 ## Repository layout
 
@@ -165,6 +166,59 @@ run and to `/login` otherwise; `/health` stays public.
   or raw provider payloads. An Admin audit viewer/export/retention UI is a later
   ticket.
 
+### Coinbase live quote on minimal Market Pulse
+
+The authenticated home route `/` is the minimal **Market Pulse** view. It shows
+the validated BTC-USD spot quote from Coinbase with source, venue, UTC as-of and
+fetch timestamps, freshness/delay labels, per-symbol precision/currency
+(`2 decimals · USD`), and accessible loading, empty, stale and error states.
+The quote updates live through the server stream without a page reload.
+
+- **Keyless public adapter**: the server polls Coinbase's public spot price
+  endpoint `GET https://api.coinbase.com/v2/prices/BTC-USD/spot` (no API key or
+  secret). The official endpoint is the default; `CHARTHEART_COINBASE_BASE_URL`
+  exists for operator/test overrides. `snapshot` payloads are strictly validated
+  with Zod at the adapter boundary: symbol must be BTC-USD (`base=BTC`,
+  `currency=USD`), price must be a positive finite decimal string (no floats,
+  NaN/Infinity, scientific notation or negative/zero values), and malformed
+  JSON/schema/HTTP/network/timeout/rate-limit failures are explicit. Invalid
+  payloads are rejected, never repaired or displayed as valid. Coinbase's public
+  spot endpoint has no provider timestamp, so Chartheart defines `asOf` as the
+  server fetch time (`timestampSource: "server_fetch"`, `providerTimestamp:
+  null`); this is displayed as "Server fetch time (provider supplies no
+  timestamp)". Duplicate and backwards timestamps are rejected.
+- **Feed, freshness and caching**: the app process polls on
+  `CHARTHEART_COINBASE_POLL_INTERVAL_MS` (default 5 s), caches the last
+  validated quote in memory, backs off on failures/HTTP 429 (honouring
+  `Retry-After`) and marks the snapshot stale when the quote is older than
+  `CHARTHEART_COINBASE_STALE_AFTER_MS` (default 30 s) or after any provider
+  error. A provider error never leaves an old quote labelled live: the snapshot
+  status becomes `stale` (or `error` before the first valid quote) with a safe
+  error code/message and timestamp; a later valid response recovers to `live`.
+  `CHARTHEART_COINBASE_TIMEOUT_MS` bounds each request (default 5 s).
+- **REST snapshot**: `GET /api/market/quote` and
+  `GET /api/market/quote/BTC-USD` return the validated snapshot (protected by
+  the Admin session like other `/api` routes; `/health` remains public).
+  Unsupported symbols return `404 unsupported_symbol`.
+- **WebSocket stream**: `ws(s)://<host>/api/market/stream` uses the same
+  session cookie plus an `Origin` same-origin check on upgrade (rejects with
+  HTTP 401/403 before upgrading), accepts only read-only JSON `subscribe` /
+  `unsubscribe` messages for the `quote` channel and `BTC-USD`, validates every
+  message, sends the current snapshot (backfill/reconnect) and broadcasts
+  validated updates. The server sends heartbeat pings and terminates dead
+  sockets; the SPA reconnects with backoff and marks the displayed quote stale
+  while disconnected.
+- **No fixture data in production**: production Compose uses the official
+  Coinbase endpoint. Deterministic adapter fixtures live only in tests, and the
+  test-only `compose.e2e.yaml` override adds a `coinbase-fixture` service used
+  by `scripts/compose-smoke.mjs` and Playwright E2E. Tests cover valid quotes,
+  wrong symbols, non-numeric/NaN/Infinity/zero/negative amounts, malformed JSON,
+  duplicates, out-of-order timestamps, HTTP errors/429/timeouts, stale/error
+  recovery, REST auth and WebSocket auth/messages/broadcast/reconnect.
+- **Logs**: pino logs provider failures with safe metadata (source, symbol,
+  code, reason, HTTP status, retryability, duration) and redact cookies/tokens/
+  credentials; raw provider payloads are never logged or returned in errors.
+
 See [`deploy/README.md`](deploy/README.md) for the service topology, memory
 caps, healthchecks, Postgres migrations, job queue CLI, secret-file setup,
 rotation, reverse-proxy/TLS configuration and `scripts/compose-smoke.mjs`. The
@@ -185,11 +239,15 @@ uses Playwright against the Compose stack:
 E2E_SETUP_TOKEN="$CHARTHEART_SETUP_TOKEN" pnpm test:e2e
 ```
 
-CI runs the Playwright auth suite (setup, login, protected-route redirects,
-logout/logout-all, expired session rejection and login throttling) plus the
-provider settings suite (save/store/test/replace/delete with offline fixture,
-locked-vault UI/API denial, secret-absence checks in API/DOM/logs and
-append-only audit rows) in the `e2e` job.
+CI runs the Playwright suites (setup, login, protected-route redirects,
+logout/logout-all, expired session rejection and login throttling; the minimal
+Market Pulse quote live updates, stale/error states, invalid payload rejection
+and accessible loading/empty/error states against the deterministic Coinbase
+fixture service; and provider settings save/store/test/replace/delete with
+offline fixture, locked-vault UI/API denial, secret-absence checks in
+API/DOM/logs and append-only audit rows) in the `e2e` job. The `compose-smoke`
+job also exercises the authenticated quote REST snapshot, validation, stale
+error and recovery path against the same fixture override.
 
 The secret scan exits non-zero on detected credentials or forbidden tracked
 paths (for example `.env` or private key files) and never prints the detected
@@ -207,8 +265,9 @@ The repository is prepared to become public safely:
   `AGENTS.md`, `docs/agents/`), environment files, keys, local databases,
   dumps, `node_modules/`, build outputs and coverage.
 - `.env.example` contains placeholders only, including only the host path to
-  the mounted vault keyring file. Real credentials never belong in git; BYOK
-  provider keys are stored encrypted in the server-side Secret Vault.
+  the mounted vault keyring file and the public Coinbase feed defaults. Real
+  credentials never belong in git; BYOK provider keys are stored encrypted in
+  the server-side Secret Vault. The Coinbase adapter uses no API key.
 - CI runs typecheck, lint, tests, build and the local secret scan on every pull
   request and push to `main`/`integration`, with read-only `contents` token
   permissions. No workflow uses `pull_request_target` or self-hosted runners.

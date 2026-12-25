@@ -90,7 +90,7 @@ async function loginThroughUi(page: Page): Promise<void> {
     exact: true,
   });
   const workspaceHeading = page.getByRole("heading", {
-    name: "Chartheart workspace",
+    name: "Market Pulse",
     exact: true,
   });
 
@@ -247,7 +247,15 @@ test("Admin saves, stores, tests, replaces and deletes provider credentials with
   ).toBeVisible();
   await expect(
     coinbaseCard
-      .getByText("Coinbase quote and candle adapters arrive in Ticket 27.", {
+      .getByText(
+        "Public BTC-USD spot quote feeds Market Pulse; additional symbols arrive in M2.",
+        { exact: true },
+      )
+      .first(),
+  ).toBeVisible();
+  await expect(
+    coinbaseCard
+      .getByText("Coinbase candle history adapter arrives in M2.", {
         exact: true,
       })
       .first(),
@@ -628,7 +636,7 @@ test("locked vault shows a clear Admin message and blocks provider operations", 
     expect(health.status()).toBe(200);
     await page.goto("/");
     await expect(
-      page.getByRole("heading", { name: "Chartheart workspace", exact: true }),
+      page.getByRole("heading", { name: "Market Pulse", exact: true }),
     ).toBeVisible();
   } finally {
     writeFileSync(keyringPath, originalKeyring, "utf8");

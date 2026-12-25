@@ -91,7 +91,7 @@ test("login, protected route redirect, hardened cookie, logout and logout-all", 
   await page.getByLabel("Password").fill(ADMIN_PASSWORD);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).toHaveURL(/\/$/);
-  await expect(page.getByRole("heading", { name: "Chartheart workspace" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Market Pulse" })).toBeVisible();
   await expect(page.getByTitle("Signed-in Admin")).toHaveText(ADMIN_EMAIL);
 
   const cookies = await context.cookies();
@@ -105,7 +105,7 @@ test("login, protected route redirect, hardened cookie, logout and logout-all", 
   expect(sessionCookie?.expires).toBeGreaterThan(Date.now() / 1_000);
 
   await page.reload();
-  await expect(page.getByRole("heading", { name: "Chartheart workspace" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Market Pulse" })).toBeVisible();
 
   await page.getByRole("button", { name: "Log out", exact: true }).click();
   await expect(page).toHaveURL(/\/login$/);
@@ -128,7 +128,7 @@ test("login, protected route redirect, hardened cookie, logout and logout-all", 
     await otherPage.getByLabel("Password").fill(ADMIN_PASSWORD);
     await otherPage.getByRole("button", { name: "Sign in" }).click();
     await expect(otherPage).toHaveURL(/\/$/);
-    await expect(otherPage.getByRole("heading", { name: "Chartheart workspace" })).toBeVisible();
+    await expect(otherPage.getByRole("heading", { name: "Market Pulse" })).toBeVisible();
 
     await page.getByRole("button", { name: "Log out all sessions" }).click();
     await expect(page).toHaveURL(/\/login$/);
@@ -149,7 +149,7 @@ test("expired sessions are rejected by the API and redirect the SPA to login", a
   await page.getByLabel("Password").fill(ADMIN_PASSWORD);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).toHaveURL(/\/$/);
-  await expect(page.getByRole("heading", { name: "Chartheart workspace" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Market Pulse" })).toBeVisible();
 
   await page.waitForTimeout(idleTimeoutSeconds * 1_000 + 1_000);
 

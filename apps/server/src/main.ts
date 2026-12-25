@@ -11,6 +11,8 @@ import { createLogger, parseServerConfig } from "@chartheart/shared";
 import type { Logger } from "@chartheart/shared";
 import { logAuthConfigState } from "./auth.js";
 import { buildServer } from "./index.js";
+import { createCoinbaseQuoteAdapter } from "./market/coinbase.js";
+import { MarketQuoteFeed } from "./market/feed.js";
 
 function formatConfigError(error: unknown): string {
   if (
@@ -66,6 +68,18 @@ async function main(): Promise<void> {
       "database pool error",
     );
   });
+  const clock = () => new Date();
+  const coinbaseAdapter = createCoinbaseQuoteAdapter({
+    baseUrl: config.coinbase.baseUrl,
+    timeoutMs: config.coinbase.timeoutMs,
+  });
+  const quoteFeed = new MarketQuoteFeed({
+    adapter: coinbaseAdapter,
+    clock,
+    pollIntervalMs: config.coinbase.pollIntervalMs,
+    staleAfterMs: config.coinbase.staleAfterMs,
+    logger,
+  });
   const app = buildServer({
     authStore: createPostgresAuthStore(pool),
     authConfig: config.auth,
@@ -79,6 +93,8 @@ async function main(): Promise<void> {
       return true;
     },
     logger,
+    clock,
+    marketFeed: quoteFeed,
     ...(config.webDistDir === undefined ? {} : { webDistDir: config.webDistDir }),
   });
 
@@ -90,6 +106,7 @@ async function main(): Promise<void> {
     }
     shuttingDown = true;
     logger.info({ service: "app", signal }, "shutting down app service");
+    quoteFeed.stop();
     const forceExit = setTimeout(() => {
       logger.error({ service: "app" }, "graceful shutdown timed out");
       process.exit(1);
@@ -119,11 +136,20 @@ async function main(): Promise<void> {
     await waitForDatabase(pool);
     await runMigrations(pool);
     await app.listen({ host: config.host, port: config.port });
+    quoteFeed.start();
     logger.info(
-      { service: "app", host: config.host, port: config.port },
+      {
+        service: "app",
+        host: config.host,
+        port: config.port,
+        marketSource: "coinbase",
+        marketPollIntervalMs: config.coinbase.pollIntervalMs,
+        marketStaleAfterMs: config.coinbase.staleAfterMs,
+      },
       "app service listening",
     );
   } catch (error) {
+    quoteFeed.stop();
     logger.error(
       {
         service: "app",
