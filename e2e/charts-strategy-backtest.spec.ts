@@ -493,6 +493,8 @@ test("strategy draft -> approval gate -> isolated sandbox backtest -> authoritat
       readonly sharpe: number | null;
       readonly sortino: number | null;
       readonly cagrPercent: number | null;
+      readonly winningTrades: number;
+      readonly losingTrades: number;
     };
     readonly trades: readonly { readonly id: string; readonly entryPrice: string; readonly exitPrice: string; readonly pnl: string; readonly side: string }[];
     readonly equityCurve: readonly unknown[];
@@ -580,7 +582,11 @@ test("strategy draft -> approval gate -> isolated sandbox backtest -> authoritat
     "not investment advice",
   );
   expect(dbBacktest.metrics.winRate).not.toBeNull();
-  expect(dbBacktest.metrics.profitFactor).not.toBeNull();
+  if (dbBacktest.metrics.losingTrades > 0) {
+    expect(dbBacktest.metrics.profitFactor).not.toBeNull();
+  } else {
+    expect(dbBacktest.metrics.profitFactor).toBeNull();
+  }
   expect(dbBacktest.metrics.sharpe).not.toBeNull();
   expect(dbBacktest.metrics.sortino).not.toBeNull();
   expect(dbBacktest.metrics.cagrPercent).not.toBeNull();
@@ -802,7 +808,7 @@ test("denied, expired and failed approvals never execute and surface clear audit
     psql(
       `SELECT count(*) FROM audit_events WHERE action = 'quant.approval.expired' AND metadata->>'approvalId' = '${expiredApprovalId}'`,
     ),
-  ).toBeGreaterThanOrEqual(1);
+  ).toBe("1");
   expect(
     psql(
       `SELECT count(*) FROM audit_events WHERE action = 'quant.approval.rejected' AND metadata->>'approvalId' = '${expiredApprovalId}' AND metadata->>'failureCode' = 'approval_expired'`,

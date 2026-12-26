@@ -1163,9 +1163,11 @@ test("grounded query uses read-only tools with visible receipts, citations and p
     "macro_regime",
     "market_snapshot",
     "news_calendar",
+    "pine_draft",
     "watchlist_get",
   ]);
   for (const forbiddenName of [
+    "backtest_run",
     "secrets_read",
     "settings_update",
     "order_place",
