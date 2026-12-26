@@ -207,8 +207,11 @@ function toolResultTexts(messages) {
   return result;
 }
 
-function firstMatch(texts, pattern, fallback) {
+function firstMatchInTool(texts, toolName, pattern, fallback) {
   for (const text of texts) {
+    if (!text.includes(`"tool":"${toolName}"`)) {
+      continue;
+    }
     const match = pattern.exec(text);
     if (match !== null) {
       return match[1];
@@ -228,21 +231,48 @@ function scenarioTurn(model, messages) {
         ],
       };
     }
-    const symbol = firstMatch(toolResults, /"symbol":"([^"]+)"/, "unknown");
-    const timeframe = firstMatch(toolResults, /"timeframe":"([^"]+)"/, "unknown");
-    const latestClose = firstMatch(
+    const symbol = firstMatchInTool(
       toolResults,
+      "chart_context",
+      /"symbol":"([^"]+)"/,
+      "unknown",
+    );
+    const timeframe = firstMatchInTool(
+      toolResults,
+      "chart_context",
+      /"timeframe":"([^"]+)"/,
+      "unknown",
+    );
+    const latestClose = firstMatchInTool(
+      toolResults,
+      "chart_context",
       /"latestClose":"([^"]+)"/,
       "unavailable",
     );
-    const sourceLabel = firstMatch(
+    const sourceLabel = firstMatchInTool(
       toolResults,
+      "chart_context",
       /"sourceLabel":"([^"]+)"/,
       "an unknown source",
     );
-    const freshness = firstMatch(toolResults, /"freshness":"([^"]+)"/, "unknown");
-    const label = firstMatch(toolResults, /"label":"([^"]+)"/, "unavailable");
-    const score = firstMatch(toolResults, /"score":([0-9]+)/, "n/a");
+    const freshness = firstMatchInTool(
+      toolResults,
+      "chart_context",
+      /"freshness":"([^"]+)"/,
+      "unknown",
+    );
+    const label = firstMatchInTool(
+      toolResults,
+      "macro_regime",
+      /"label":"([^"]+)"/,
+      "unavailable",
+    );
+    const score = firstMatchInTool(
+      toolResults,
+      "macro_regime",
+      /"score":([0-9]+)/,
+      "n/a",
+    );
     return {
       text: `Fixture grounded answer: ${symbol} ${timeframe} latest close ${latestClose} from ${sourceLabel} (${freshness}); macro regime ${label} (score ${score}).`,
     };
