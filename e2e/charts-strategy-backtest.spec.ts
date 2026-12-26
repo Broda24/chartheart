@@ -868,6 +868,15 @@ test("denied, expired and failed approvals never execute and surface clear audit
   expect((await page.content()).includes(CLOUD_SECRET)).toBe(false);
   const logs = containerLogs();
   expect(logs).not.toContain(CLOUD_SECRET);
-  expect(consoleErrors).toEqual([]);
+  // The browser logs the expected 410 response when approving an expired
+  // request; the UI renders the structured expired error without crashing.
+  const unexpectedConsoleErrors = consoleErrors.filter(
+    (line) =>
+      !/Failed to load resource: the server responded with a status of 410 \(Gone\)/.test(
+        line,
+      ),
+  );
+  expect(consoleErrors.length).toBeGreaterThanOrEqual(1);
+  expect(unexpectedConsoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
