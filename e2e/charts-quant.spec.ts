@@ -1595,6 +1595,19 @@ test("mark zones overlays demand/supply, FVG and liquidity sweeps and resets on 
   await loginThroughUi(page);
   await openChartsAndQuant(page);
   await startFreshQuantThread(page);
+  await page.getByTestId("chart-timeframe-select").selectOption("6h");
+  await expect(page).toHaveURL(/timeframe=6h/);
+  await expect(page.getByTestId("chart-workspace")).toHaveAttribute(
+    "data-timeframe",
+    "6h",
+    { timeout: 30_000 },
+  );
+  await expect(page.getByTestId("chart-workspace")).toHaveAttribute(
+    "data-chart-state",
+    "ready",
+    { timeout: 30_000 },
+  );
+  await waitForChartReady(page);
 
   await sendPromptAndWait(
     page,
@@ -1648,7 +1661,7 @@ test("mark zones overlays demand/supply, FVG and liquidity sweeps and resets on 
     /^Liquidity sweep (high|low) \d+\.\d{2}$/,
   );
 
-  const bars = await fetchChartBars(page, "BTC-USD", "1h", "1M");
+  const bars = await fetchChartBars(page, "BTC-USD", "6h", "1M");
   await expectAnnotationsMatchBars(page, bars, [
     "demand_zone",
     "supply_zone",
@@ -1670,7 +1683,7 @@ test("mark zones overlays demand/supply, FVG and liquidity sweeps and resets on 
   await expect(ethResult).toBeVisible({ timeout: 10_000 });
   await ethResult.click();
   await expect(page).toHaveURL(
-    /\/charts\?symbol=ETH-USD&timeframe=1h&range=1M$/,
+    /\/charts\?symbol=ETH-USD&timeframe=6h&range=1M$/,
   );
   await expect(page.getByTestId("chart-workspace")).toHaveAttribute(
     "data-symbol",
