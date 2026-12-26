@@ -44,14 +44,14 @@ describe.skipIf(databaseUrl === undefined)(
       }
       lockPool = createDatabasePool(databaseUrl, { max: 1 });
       lockClient = await lockPool.connect();
-      await lockClient.query("SELECT pg_advisory_lock(20261225, 45)");
+      await lockClient.query("SELECT pg_advisory_lock(20261225, 25)");
       pool = createDatabasePool(databaseUrl, { max: 4 });
     });
 
     afterAll(async () => {
       await pool?.end();
       if (lockClient !== undefined) {
-        await lockClient.query("SELECT pg_advisory_unlock(20261225, 45)");
+        await lockClient.query("SELECT pg_advisory_unlock(20261225, 25)");
         lockClient.release();
       }
       await lockPool?.end();
