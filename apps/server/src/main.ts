@@ -8,8 +8,10 @@ import {
   createPostgresMacroCacheStore,
   createPostgresQuantChatStore,
   createPostgresQuantDailyBriefStore,
+  createPostgresQuantStrategyStore,
   createPostgresSecretVaultStore,
   createPostgresWatchlistStore,
+  enqueueJob,
   runMigrations,
   waitForDatabase,
 } from "@chartheart/db";
@@ -118,6 +120,7 @@ async function main(): Promise<void> {
   const chartLayoutStore = createPostgresChartLayoutStore(pool);
   const quantChatStore = createPostgresQuantChatStore(pool);
   const quantDailyBriefStore = createPostgresQuantDailyBriefStore(pool);
+  const quantStrategyStore = createPostgresQuantStrategyStore(pool);
   const providerTransport = createFetchProviderTransport();
   const macroService = new MacroRegimeService({
     endpoints: macroConfig.endpoints,
@@ -171,6 +174,18 @@ async function main(): Promise<void> {
     chartLayoutStore,
     quantChatStore,
     quantDailyBriefStore,
+    quantStrategyStore,
+    enqueueBacktestJob: async ({ id, payload }) => {
+      await enqueueJob(
+        pool,
+        {
+          type: "backtest_run",
+          payload,
+          maxAttempts: 1,
+        },
+        { id },
+      );
+    },
     quantModelFactory: createAiSdkModelFactory(),
     marketDataService,
     chartStreamPollIntervalMs: config.chartStreamPollIntervalMs,

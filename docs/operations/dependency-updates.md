@@ -32,8 +32,9 @@ The `vela-pine` group updates the Vela/Pine stack as one review unit across
 `@luxalgo/vela-pinets` peers on Vela `^0.11.0`, Vela and Pine versions must
 move together; do not bump core Vela without the add-on peer check or vice
 versa. The optional AGPL PineTS add-on remains a separately packaged
-`pinets-worker` image/profile with its own npm lockfile, AGPL-3.0-only
-LICENSE/NOTICE and separate SPDX SBOM. The core workspace manifests,
+`pinets-preview`/`pinets-worker` image/profile (same add-on image, preview and
+isolated network-none backtest sandbox) with its own npm lockfile,
+AGPL-3.0-only LICENSE/NOTICE and separate SPDX SBOM. The core workspace manifests,
 `pnpm-lock.yaml`, core image and core SBOM must stay free of `pinets`,
 `@luxalgo/vela-pinets` and `@vela-pinets` (enforced by `pnpm license-boundary`,
 which also checks that Vela attribution/NOTICE/LICENSE files are shipped and
@@ -77,7 +78,8 @@ checks core/add-on SBOMs).
    dependency update lands, the next release publishes new SemVer tag/digests
    for the core and optional add-on images; old images are never overwritten.
    The release workflow uses lockfile-frozen installs and separate
-   SBOM/Cosign artifacts for the exact core and `pinets-worker` images.
+   SBOM/Cosign artifacts for the exact core and `pinets-preview`/`pinets-worker`
+add-on images.
 
 ## Review notes
 

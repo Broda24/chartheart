@@ -17,6 +17,13 @@ interface ComposeService {
   readonly environment?: Readonly<Record<string, string>>;
   readonly volumes?: readonly string[];
   readonly networks?: readonly string[];
+  readonly network_mode?: string;
+  readonly read_only?: boolean;
+  readonly tmpfs?: readonly string[];
+  readonly cap_drop?: readonly string[];
+  readonly security_opt?: readonly string[];
+  readonly pids_limit?: number;
+  readonly user?: string;
   readonly healthcheck?: {
     readonly test?: readonly string[];
     readonly interval?: string;
@@ -71,9 +78,10 @@ function memoryMegabytes(limit: string | undefined): number {
 }
 
 describe("Compose core stack topology", () => {
-  it("defines the core services plus the optional profiled AGPL pinets-worker add-on", () => {
+  it("defines the core services plus the optional profiled AGPL pinets preview and sandbox add-ons", () => {
     expect(Object.keys(compose.services).sort()).toEqual([
       "app",
+      "pinets-preview",
       "pinets-worker",
       "postgres",
       "worker",
@@ -96,40 +104,48 @@ describe("Compose core stack topology", () => {
     expect(compose.services.app?.depends_on?.postgres).toEqual({
       condition: "service_healthy",
     });
-    expect(compose.services["pinets-worker"]?.image).toBe("chartheart-pinets:local");
-    expect(compose.services["pinets-worker"]?.profiles).toEqual(["pinets"]);
-    expect(compose.services["pinets-worker"]?.build).toMatchObject({
-      context: "./addons/pinets",
-      dockerfile: "Dockerfile",
-    });
+    for (const serviceName of ["pinets-preview", "pinets-worker"] as const) {
+      expect(compose.services[serviceName]?.image).toBe("chartheart-pinets:local");
+      expect(compose.services[serviceName]?.profiles).toEqual(["pinets"]);
+      expect(compose.services[serviceName]?.build).toMatchObject({
+        context: "./addons/pinets",
+        dockerfile: "Dockerfile",
+      });
+    }
     expect(compose.services.app?.profiles).toBeUndefined();
     expect(compose.services.worker?.profiles).toBeUndefined();
     expect(compose.services.postgres?.profiles).toBeUndefined();
   });
 
-  it("exposes only the app port and keeps postgres/worker/pinets-worker internal on one network", () => {
+  it("exposes only the app port, keeps core/preview internal on one network and disables all sandbox networking", () => {
     expect(compose.services.app?.ports).toEqual(["${CHARTHEART_PORT:-3000}:3000"]);
     expect(compose.services.postgres?.ports).toBeUndefined();
     expect(compose.services.worker?.ports).toBeUndefined();
+    expect(compose.services["pinets-preview"]?.ports).toBeUndefined();
     expect(compose.services["pinets-worker"]?.ports).toBeUndefined();
     expect(compose.networks?.core).toBeDefined();
 
-    for (const service of Object.values(compose.services)) {
-      expect(service.networks).toEqual(["core"]);
+    for (const serviceName of ["app", "postgres", "worker", "pinets-preview"] as const) {
+      expect(compose.services[serviceName]?.networks).toEqual(["core"]);
     }
+    expect(compose.services["pinets-worker"]?.network_mode).toBe("none");
+    expect(compose.services["pinets-worker"]?.networks).toBeUndefined();
   });
 
   it("defines healthchecks for all core and optional add-on containers", () => {
     const postgresHealth = compose.services.postgres?.healthcheck?.test?.join(" ") ?? "";
     const appHealth = compose.services.app?.healthcheck?.test?.join(" ") ?? "";
     const workerHealth = compose.services.worker?.healthcheck?.test?.join(" ") ?? "";
-    const pinetsHealth =
+    const pinetsPreviewHealth =
+      compose.services["pinets-preview"]?.healthcheck?.test?.join(" ") ?? "";
+    const pinetsSandboxHealth =
       compose.services["pinets-worker"]?.healthcheck?.test?.join(" ") ?? "";
 
     expect(postgresHealth).toContain("pg_isready");
     expect(appHealth).toContain("http://127.0.0.1:3000/health");
     expect(workerHealth).toContain("worker-health");
-    expect(pinetsHealth).toContain("http://127.0.0.1:8090/health");
+    expect(pinetsPreviewHealth).toContain("http://127.0.0.1:8090/health");
+    expect(pinetsSandboxHealth).toContain("/spool/inbox");
     for (const service of Object.values(compose.services)) {
       expect(service.healthcheck?.interval).toBeDefined();
       expect(service.healthcheck?.timeout).toBeDefined();
@@ -147,6 +163,9 @@ describe("Compose core stack topology", () => {
     expect(compose.services["pinets-worker"]?.mem_limit).toBe("768m");
     expect(compose.services["pinets-worker"]?.memswap_limit).toBe("768m");
     expect(compose.services["pinets-worker"]?.cpus).toBe(1);
+    expect(compose.services["pinets-preview"]?.mem_limit).toBe("256m");
+    expect(compose.services["pinets-preview"]?.memswap_limit).toBe("256m");
+    expect(compose.services["pinets-preview"]?.cpus).toBe(0.5);
 
     const totalMb =
       memoryMegabytes(compose.services.postgres?.mem_limit) +
@@ -155,19 +174,82 @@ describe("Compose core stack topology", () => {
     expect(totalMb).toBe(2048);
     expect(totalMb).toBeLessThanOrEqual(4096);
     const totalWithPinetsMb =
-      totalMb + memoryMegabytes(compose.services["pinets-worker"]?.mem_limit);
-    expect(totalWithPinetsMb).toBe(2816);
+      totalMb +
+      memoryMegabytes(compose.services["pinets-worker"]?.mem_limit) +
+      memoryMegabytes(compose.services["pinets-preview"]?.mem_limit);
+    expect(totalWithPinetsMb).toBe(3072);
     expect(totalWithPinetsMb).toBeLessThanOrEqual(4096);
   });
 
-  it("persists Postgres data in a named volume and supports clean shutdown", () => {
+  it("persists Postgres data and the backtest spool in named volumes and supports clean shutdown", () => {
     expect(compose.services.postgres?.volumes).toContain(
       "postgres_data:/var/lib/postgresql/data",
     );
+    expect(compose.services.worker?.volumes).toContain(
+      "backtest_spool:/var/lib/chartheart/backtest-spool",
+    );
+    expect(compose.services.worker?.environment?.WORKER_BACKTEST_SPOOL_DIR).toBe(
+      "/var/lib/chartheart/backtest-spool",
+    );
+    expect(compose.services["pinets-worker"]?.volumes).toEqual([
+      "backtest_spool:/spool",
+    ]);
+    for (const serviceName of ["worker", "pinets-worker"] as const) {
+      for (const volume of compose.services[serviceName]?.volumes ?? []) {
+        expect(volume.startsWith("./")).toBe(false);
+        expect(volume.startsWith("/")).toBe(false);
+        expect(volume).not.toContain("docker.sock");
+      }
+    }
     expect(compose.volumes?.postgres_data).toBeDefined();
+    expect(compose.volumes?.backtest_spool).toBeDefined();
     for (const service of Object.values(compose.services)) {
       expect(service.stop_grace_period).toBeDefined();
     }
+  });
+
+  it("hardens the pinets-worker sandbox with read-only rootfs, tmpfs, caps, seccomp, limits and no secrets", () => {
+    const sandbox = compose.services["pinets-worker"];
+    expect(sandbox?.command).toEqual(["node", "sandbox.mjs"]);
+    expect(sandbox?.user).toBe("1000:1000");
+    expect(sandbox?.network_mode).toBe("none");
+    expect(sandbox?.read_only).toBe(true);
+    expect(sandbox?.tmpfs).toBeDefined();
+    expect(sandbox?.tmpfs?.some((entry) => entry.startsWith("/tmp:rw"))).toBe(true);
+    expect(sandbox?.cap_drop).toEqual(["ALL"]);
+    expect(sandbox?.security_opt).toContain("no-new-privileges:true");
+    expect(
+      sandbox?.security_opt?.some((entry) =>
+        entry.startsWith("seccomp=./deploy/pinets-seccomp.json"),
+      ),
+    ).toBe(true);
+    expect(sandbox?.pids_limit).toBeGreaterThan(0);
+    expect(sandbox?.pids_limit).toBeLessThanOrEqual(64);
+    expect(sandbox?.secrets).toBeUndefined();
+    expect(sandbox?.ports).toBeUndefined();
+    expect(sandbox?.volumes).toEqual(["backtest_spool:/spool"]);
+    const sandboxEnv = sandbox?.environment ?? {};
+    expect(Object.keys(sandboxEnv).sort()).toEqual(["NODE_ENV", "SPOOL_DIR"]);
+    expect(JSON.stringify(sandboxEnv)).not.toMatch(
+      /DATABASE_URL|VAULT|SECRET|TOKEN|API_KEY|PASSWORD|CREDENTIAL/,
+    );
+    expect(compose.services.worker?.secrets).toBeUndefined();
+    const seccompPath = join(repoRoot, "deploy", "pinets-seccomp.json");
+    expect(existsSync(seccompPath)).toBe(true);
+    const seccomp = JSON.parse(readFileSync(seccompPath, "utf8")) as {
+      readonly defaultAction?: string;
+      readonly syscalls?: readonly unknown[];
+    };
+    expect(seccomp.defaultAction).toBe("SCMP_ACT_ERRNO");
+    expect(Array.isArray(seccomp.syscalls)).toBe(true);
+    const preview = compose.services["pinets-preview"];
+    expect(preview?.command).toEqual(["node", "server.mjs"]);
+    expect(preview?.environment?.PORT).toBe("8090");
+    expect(preview?.secrets).toBeUndefined();
+    expect(preview?.ports).toBeUndefined();
+    expect(JSON.stringify(preview?.environment ?? {})).not.toMatch(
+      /DATABASE_URL|VAULT|SECRET|TOKEN|API_KEY|PASSWORD|CREDENTIAL/,
+    );
   });
 
   it("mounts the vault keyring as a Docker secret only into the app container", () => {
@@ -176,6 +258,7 @@ describe("Compose core stack topology", () => {
     expect(compose.services.app?.secrets).toContain("chartheart_vault_keyring");
     expect(compose.services.worker?.secrets).toBeUndefined();
     expect(compose.services.postgres?.secrets).toBeUndefined();
+    expect(compose.services["pinets-preview"]?.secrets).toBeUndefined();
     expect(compose.services["pinets-worker"]?.secrets).toBeUndefined();
     const workerEnv = compose.services.worker?.environment ?? {};
     expect(workerEnv.CHARTHEART_VAULT_KEY_FILE).toBeUndefined();
@@ -183,7 +266,6 @@ describe("Compose core stack topology", () => {
     expect(appEnv.CHARTHEART_VAULT_KEYRING_FILE).toBeUndefined();
     const pinetsEnv = compose.services["pinets-worker"]?.environment ?? {};
     expect(JSON.stringify(pinetsEnv)).not.toMatch(/DATABASE_URL|VAULT|SECRET|TOKEN|API_KEY/);
-    expect(pinetsEnv.PORT).toBe("8090");
     expect(compose.secrets?.chartheart_vault_keyring?.file).toBe(
       "${CHARTHEART_VAULT_KEYRING_FILE:-./secrets/vault_keyring.json}",
     );
@@ -497,7 +579,7 @@ describe("container build and CI smoke guards", () => {
     ).toBe(true);
     expect(e2eRuns).toContain("pnpm test:e2e");
     expect(e2e?.env?.CHARTHEART_PINETS_ADDON_URL).toBe(
-      "http://pinets-worker:8090",
+      "http://pinets-preview:8090",
     );
     expect(e2eRuns.some((run) => run.includes("down --volumes --remove-orphans"))).toBe(true);
     expect(e2e?.env?.CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS).toBe("8");
@@ -526,6 +608,9 @@ describe("container build and CI smoke guards", () => {
     expect(existsSync(join(repoRoot, "e2e", "charts.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "charts-alpaca.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "charts-pinets.spec.ts"))).toBe(true);
+    expect(
+      existsSync(join(repoRoot, "e2e", "charts-strategy-backtest.spec.ts")),
+    ).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "performance.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "playwright.config.ts"))).toBe(true);
 

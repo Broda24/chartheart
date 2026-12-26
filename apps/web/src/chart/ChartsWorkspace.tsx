@@ -24,7 +24,10 @@ import {
 } from "./ChartsLayoutBar";
 import { PineAddonPanel } from "./PineAddonPanel";
 import { QuantPanel } from "../quant/QuantPanel";
-import type { QuantChartAnnotations } from "../quant/quant-types";
+import type {
+  BacktestResult,
+  QuantChartAnnotations,
+} from "../quant/quant-types";
 import type { ChartWorkspacePersistenceNotice } from "./ChartWorkspaceSurface";
 import type { ChartWorkspaceSaveState } from "./ChartWorkspaceToolbar";
 import {
@@ -171,8 +174,16 @@ export default function ChartsWorkspace({
     readonly cellId: ChartWorkspaceCellId;
     readonly document: QuantChartAnnotations;
   } | null>(null);
+  const [serverBacktest, setServerBacktest] = useState<{
+    readonly cellId: ChartWorkspaceCellId;
+    readonly result: BacktestResult;
+  } | null>(null);
+  const clearServerBacktestMarkers = useCallback((): void => {
+    setServerBacktest(null);
+  }, []);
   const clearChartAnnotations = useCallback((): void => {
     setChartAnnotations(null);
+    setServerBacktest(null);
   }, []);
 
   const updateWorkspace = useCallback(
@@ -553,6 +564,14 @@ export default function ChartsWorkspace({
     chartAnnotations.document.rangePreset === activeCell.selection.rangePreset
       ? chartAnnotations.document
       : null;
+  const activeBacktestResult: BacktestResult | null =
+    serverBacktest !== null &&
+    serverBacktest.cellId === activeCell.id &&
+    serverBacktest.result.symbol === activeCell.selection.symbol &&
+    serverBacktest.result.timeframe === activeCell.selection.timeframe &&
+    serverBacktest.result.rangePreset === activeCell.selection.rangePreset
+      ? serverBacktest.result
+      : null;
 
   const renderCell = (
     cell: ChartWorkspaceCell,
@@ -569,6 +588,8 @@ export default function ChartsWorkspace({
       workspaceReady={workspaceReady}
       workspace={workspace}
       chartAnnotations={active ? activeChartAnnotations : null}
+      backtestResult={active ? activeBacktestResult : null}
+      onClearBacktestMarkers={clearServerBacktestMarkers}
       theme={theme}
       feedHub={feedHub}
       quantOpen={quantOpen}
@@ -645,6 +666,25 @@ export default function ChartsWorkspace({
                   cellId: current.id,
                   document,
                 });
+              }
+            }}
+            onServerBacktestResult={(result) => {
+              if (result === null) {
+                setServerBacktest(null);
+                return;
+              }
+              const current = activeCellForState(workspaceRef.current);
+              if (
+                result.symbol === current.selection.symbol &&
+                result.timeframe === current.selection.timeframe &&
+                result.rangePreset === current.selection.rangePreset
+              ) {
+                setServerBacktest({
+                  cellId: current.id,
+                  result,
+                });
+              } else {
+                setServerBacktest(null);
               }
             }}
             onClose={() => setQuantOpen(false)}

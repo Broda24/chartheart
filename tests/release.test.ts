@@ -26,6 +26,10 @@ interface ComposeService {
   readonly volumes?: readonly string[];
   readonly secrets?: readonly unknown[];
   readonly networks?: readonly string[];
+  readonly network_mode?: string;
+  readonly read_only?: boolean;
+  readonly cap_drop?: readonly string[];
+  readonly security_opt?: readonly string[];
   readonly healthcheck?: unknown;
   readonly mem_limit?: string;
   readonly memswap_limit?: string;
@@ -315,6 +319,7 @@ describe("release workflow", () => {
       "/api/market/chart/pinets/status",
       "/pinets-addon/index.html",
       "pinets-worker",
+      "pinets-preview",
       "core image",
       "chartEquityResponse",
       "Alpaca symbol search metadata",
@@ -420,6 +425,7 @@ describe("release Compose stack", () => {
     expect(release.name).toBe("chartheart");
     expect(Object.keys(release.services).sort()).toEqual([
       "app",
+      "pinets-preview",
       "pinets-worker",
       "postgres",
       "worker",
@@ -431,13 +437,17 @@ describe("release Compose stack", () => {
     expect(release.services.app?.image).toBe(expectedImage);
     expect(release.services.worker?.image).toBe(expectedImage);
     expect(release.services["pinets-worker"]?.image).toBe(expectedPinetsImage);
+    expect(release.services["pinets-preview"]?.image).toBe(expectedPinetsImage);
     expect(release.services.postgres?.image).toBe("postgres:17-alpine");
     expect(release.services.app?.build).toBeUndefined();
     expect(release.services.worker?.build).toBeUndefined();
     expect(release.services["pinets-worker"]?.build).toBeUndefined();
-    expect(release.services["pinets-worker"]?.profiles).toEqual(["pinets"]);
-    expect(base.services["pinets-worker"]?.image).toBe("chartheart-pinets:local");
-    expect(base.services["pinets-worker"]?.profiles).toEqual(["pinets"]);
+    expect(release.services["pinets-preview"]?.build).toBeUndefined();
+    for (const serviceName of ["pinets-worker", "pinets-preview"] as const) {
+      expect(release.services[serviceName]?.profiles).toEqual(["pinets"]);
+      expect(base.services[serviceName]?.image).toBe("chartheart-pinets:local");
+      expect(base.services[serviceName]?.profiles).toEqual(["pinets"]);
+    }
     expect(releaseText).not.toContain("compose.e2e");
     expect(releaseText).not.toContain("coinbase-fixture");
     expect(releaseText).not.toContain("ai-fixture");
@@ -454,11 +464,14 @@ describe("release Compose stack", () => {
     expect(release.services.worker?.memswap_limit).toBe("512m");
     expect(release.services["pinets-worker"]?.memswap_limit).toBe("768m");
     expect(release.services["pinets-worker"]?.cpus).toBe(1);
+    expect(release.services["pinets-preview"]?.mem_limit).toBe("256m");
+    expect(release.services["pinets-preview"]?.cpus).toBe(0.5);
     for (const serviceName of [
       "postgres",
       "app",
       "worker",
       "pinets-worker",
+      "pinets-preview",
     ] as const) {
       const baseService = base.services[serviceName];
       const releaseService = release.services[serviceName];
@@ -477,6 +490,11 @@ describe("release Compose stack", () => {
     }
     expect(release.services["pinets-worker"]?.ports).toBeUndefined();
     expect(release.services["pinets-worker"]?.secrets).toBeUndefined();
+    expect(release.services["pinets-preview"]?.ports).toBeUndefined();
+    expect(release.services["pinets-preview"]?.secrets).toBeUndefined();
+    expect(release.services["pinets-worker"]?.network_mode).toBe("none");
+    expect(release.services["pinets-worker"]?.read_only).toBe(true);
+    expect(release.services["pinets-worker"]?.cap_drop).toEqual(["ALL"]);
     expect(release.volumes).toEqual(base.volumes);
     expect(release.networks).toEqual(base.networks);
     expect(release.secrets).toEqual(base.secrets);
@@ -788,6 +806,7 @@ describe("M0 gate scripts and documentation", () => {
       "package-lock.json",
       "addons/pinets",
       "pinets-worker",
+      "pinets-preview",
       "digest",
     ]) {
       expect(policy.toLowerCase()).toContain(expected.toLowerCase());

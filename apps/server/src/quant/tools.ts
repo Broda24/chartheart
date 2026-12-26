@@ -12,6 +12,7 @@ import {
   MACRO_INPUT_IDS,
   MACRO_UNITS,
   QUANT_CHART_ANNOTATION_PRESETS,
+  QUANT_STRATEGY_DRAFT_TOOL_NAME,
   QUOTE_DELAY_TIERS,
   SNAPSHOT_TILE_IDS,
   WATCHLIST_ASSET_CLASSES,
@@ -28,6 +29,8 @@ import {
   percentChangeDecimalString,
   quantChartAnnotationsSchema,
   quantChartContextSchema,
+  quantStrategyDraftInputSchema,
+  quantStrategyPlanSchema,
   quantToolCitationSchema,
   quantToolErrorSchema,
   quantToolGapSchema,
@@ -42,6 +45,8 @@ import {
   type NewsCalendarSnapshot,
   type QuantChartAnnotations,
   type QuantChartContext,
+  type QuantStrategyDraftInput,
+  type QuantStrategyPlan,
   type QuantToolCitation,
   type QuantToolClass,
   type QuantToolError,
@@ -52,6 +57,7 @@ import {
 } from "@chartheart/shared";
 import type { MacroRegimeService } from "../macro/service.js";
 import type { MarketDataService } from "../marketdata/service.js";
+import type { QuantStrategyService } from "./strategy.js";
 import {
   MAX_CHART_ANNOTATION_BARS,
   buildChartAnnotationDocument,
@@ -86,6 +92,9 @@ export const QUANT_FORBIDDEN_TOOL_NAMES = [
   "order_place",
 ] as const;
 
+export const QUANT_APPROVAL_DRAFT_TOOL_NAMES = [
+  QUANT_STRATEGY_DRAFT_TOOL_NAME,
+] as const;
 export const QUANT_POLICY_GUARD_TOOL_NAME = "quant_policy_guard";
 export const QUANT_TOOL_MAX_STEPS = 6;
 
@@ -175,18 +184,19 @@ function summarizeValidatedArgs(input: unknown): string {
   }
   const parts: string[] = [];
   for (const [key, value] of Object.entries(parsed)) {
-    if (
+    if (key === "code" && typeof value === "string") {
+      parts.push(`codeChars=${String(value.length)}`);
+    } else if (
       typeof value === "string" ||
       typeof value === "number" ||
       typeof value === "boolean"
     ) {
       parts.push(`${key}=${cleanText(String(value), 40)}`);
-    } else if (Array.isArray(value)) {
+    } else if (value !== null && typeof value === "object") {
       parts.push(
-        `${key}=[${value
-          .slice(0, 6)
-          .map((entry) => cleanText(String(entry), 20))
-          .join(",")}]`,
+        Array.isArray(value)
+          ? `${key}=[${String(value.length)} items]`
+          : `${key}={${String(Object.keys(value).length)} keys}`,
       );
     }
     if (parts.join(", ").length > 160) {
@@ -358,6 +368,7 @@ export interface QuantToolDependencies {
   readonly marketDataService?: MarketDataService;
   readonly macroRegimeService?: MacroRegimeService;
   readonly watchlistStore?: WatchlistStore;
+  readonly strategyService?: QuantStrategyService;
 }
 
 export interface QuantToolRuntimeContext {
@@ -366,6 +377,15 @@ export interface QuantToolRuntimeContext {
   readonly marketDataService?: MarketDataService;
   readonly macroRegimeService?: MacroRegimeService;
   readonly watchlistStore?: WatchlistStore;
+  readonly strategyService?: QuantStrategyService;
+  readonly actor?: string;
+  readonly operatorEmail?: string;
+  readonly sessionId?: string;
+  readonly threadId?: string | null;
+  readonly runId?: string;
+  readonly toolCallId?: string;
+  readonly argsHash?: string;
+  readonly provider?: AiProviderId;
 }
 
 export interface QuantChartAnnotationsEvent {
@@ -374,7 +394,7 @@ export interface QuantChartAnnotationsEvent {
 }
 
 function okEnvelope<T>(input: {
-  readonly tool: QuantToolAutoName;
+  readonly tool: string;
   readonly clock: () => Date;
   readonly data: T;
   readonly citations: readonly QuantToolCitation[];
@@ -394,7 +414,7 @@ function okEnvelope<T>(input: {
 }
 
 function errorEnvelope(
-  toolName: QuantToolAutoName,
+  toolName: string,
   clock: () => Date,
   code: QuantToolErrorCode,
   message: string,
@@ -1734,6 +1754,78 @@ async function executeChartAnnotate(
   });
 }
 
+// ---- pine_draft (approval-class draft + approval request) -----------------
+
+export const pineDraftToolInputSchema = quantStrategyDraftInputSchema;
+export const pineDraftToolOutputSchema = createToolOutputSchema(
+  quantStrategyPlanSchema,
+);
+
+async function executePineDraft(
+  input: QuantStrategyDraftInput,
+  context: QuantToolRuntimeContext,
+): Promise<QuantToolEnvelope<QuantStrategyPlan>> {
+  if (
+    context.strategyService === undefined ||
+    context.operatorEmail === undefined ||
+    context.sessionId === undefined ||
+    context.runId === undefined ||
+    context.toolCallId === undefined ||
+    context.argsHash === undefined
+  ) {
+    return errorEnvelope(
+      "pine_draft",
+      context.clock,
+      "dependency_unavailable",
+      "Strategy drafting and the Approval Gate are unavailable because the strategy service is not configured for this run.",
+      [
+        gapFrom(
+          "dependency_unavailable",
+          "approval",
+          "Strategy approval service or session binding is not configured.",
+        ),
+      ],
+    );
+  }
+  const result = await context.strategyService.draftStrategy({
+    actor: context.actor ?? `admin:${context.operatorEmail}`,
+    operatorEmail: context.operatorEmail,
+    sessionId: context.sessionId,
+    threadId: context.threadId ?? null,
+    runId: context.runId,
+    toolCallId: context.toolCallId,
+    argsHash: context.argsHash,
+    provider: context.provider ?? null,
+    rawInput: input,
+    chartContext: context.chartContext,
+  });
+  if (!result.ok || result.plan === undefined) {
+    const code = result.code ?? "tool_failed";
+    const message =
+      result.message ?? "The strategy draft could not be created.";
+    return errorEnvelope("pine_draft", context.clock, code, message, [
+      gapFrom(code, "approval", message),
+    ]);
+  }
+  const plan = result.plan;
+  const citation = makeCitation({
+    sourceId: plan.snapshot.source,
+    sourceLabel: plan.snapshot.sourceLabel,
+    url: null,
+    asOf: plan.snapshot.asOf,
+    freshness: null,
+    gap: null,
+  });
+  return okEnvelope({
+    tool: "pine_draft",
+    clock: context.clock,
+    data: plan,
+    citations: citation === null ? [] : [citation],
+    gaps: [],
+    truncated: false,
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Registry definitions and AI SDK session
 // ---------------------------------------------------------------------------
@@ -1858,9 +1950,11 @@ const APPROVAL_TOOL_DEFINITIONS: readonly QuantToolDefinition[] =
   QUANT_APPROVAL_TOOL_NAMES.map((name) => ({
     name,
     class: "approval" as const,
-    title: name,
+    title: name === QUANT_STRATEGY_DRAFT_TOOL_NAME ? "Strategy draft and approval request" : name,
     description:
-      "Reserved approval-class tool. It has no handler in the read-only tool registry and cannot execute without the approval gate.",
+      name === QUANT_STRATEGY_DRAFT_TOOL_NAME
+        ? "Draft a single-symbol Pine v6 strategy plan with the active chart snapshot and request an explicit, one-time Admin Approval Gate. This only creates the plan card and pending approval request; no code is executed and no backtest runs until the Admin approves."
+        : "Reserved approval-class tool. It has no handler in the read-only tool registry and cannot execute without the approval gate.",
   }));
 
 const FORBIDDEN_TOOL_DEFINITIONS: readonly QuantToolDefinition[] =
@@ -1894,6 +1988,11 @@ export interface QuantToolSessionRuntime {
   readonly onChartAnnotations?: (
     event: QuantChartAnnotationsEvent,
   ) => void | Promise<void>;
+  readonly onStrategyPlan?: (plan: QuantStrategyPlan) => void | Promise<void>;
+  readonly operatorEmail?: string;
+  readonly sessionId?: string;
+  readonly threadId?: string | null;
+  readonly includeApprovalTools?: boolean;
   /** Set false for internal snapshot reads that should not emit tool audit rows. */
   readonly auditToolCalls?: boolean;
 }
@@ -2282,6 +2381,167 @@ export class QuantToolRegistry {
       return envelope;
     };
 
+    const runApprovalDraftTool = async (
+      rawInput: unknown,
+      toolCallId: string,
+      options: { readonly abortSignal?: AbortSignal },
+    ): Promise<QuantToolEnvelope> => {
+      const startedMs = clock().getTime();
+      const safeName = sanitizeQuantToolName(QUANT_STRATEGY_DRAFT_TOOL_NAME);
+      if (
+        runtime.includeApprovalTools !== true ||
+        this.classify(QUANT_STRATEGY_DRAFT_TOOL_NAME) !== "approval"
+      ) {
+        return finishRejected({
+          rawCallId: toolCallId,
+          safeName,
+          toolClass: "approval",
+          status: "blocked",
+          error: {
+            code: "approval_required",
+            message: "Approval-class tools are not available in this run.",
+          },
+          argsHash: hashArguments(rawInput),
+          argsSummary: "blocked approval draft call (arguments redacted)",
+          durationMs: 0,
+        });
+      }
+      const parsedInput = quantStrategyDraftInputSchema.safeParse(rawInput);
+      if (!parsedInput.success) {
+        return finishRejected({
+          rawCallId: toolCallId,
+          safeName,
+          toolClass: "approval",
+          status: "error",
+          error: {
+            code: "invalid_arguments",
+            message: "Strategy draft arguments failed validation.",
+          },
+          argsHash: hashArguments(rawInput),
+          argsSummary: "invalid strategy draft arguments (redacted)",
+          durationMs: 0,
+        });
+      }
+      const argsHash = hashArguments(parsedInput.data);
+      const argsSummary = summarizeValidatedArgs(parsedInput.data);
+      if (options.abortSignal?.aborted === true) {
+        return finishRejected({
+          rawCallId: toolCallId,
+          safeName,
+          toolClass: "approval",
+          status: "error",
+          error: { code: "aborted", message: "The tool call was aborted." },
+          argsHash,
+          argsSummary,
+          durationMs: 0,
+        });
+      }
+      const resolvedThreadId = runtime.threadId ?? null;
+      const context: QuantToolRuntimeContext = {
+        clock,
+        chartContext: runtime.chartContext,
+        actor: runtime.actor,
+        runId: runtime.runId,
+        toolCallId: sanitizeQuantToolCallId(toolCallId),
+        argsHash,
+        provider: runtime.provider,
+        threadId: resolvedThreadId,
+        ...(runtime.operatorEmail === undefined
+          ? {}
+          : { operatorEmail: runtime.operatorEmail }),
+        ...(runtime.sessionId === undefined
+          ? {}
+          : { sessionId: runtime.sessionId }),
+        ...(runtime.dependencies.strategyService === undefined
+          ? {}
+          : { strategyService: runtime.dependencies.strategyService }),
+      };
+      let result: unknown;
+      try {
+        result = await executePineDraft(parsedInput.data, context);
+      } catch (error) {
+        runtime.logger.warn(
+          {
+            service: "app",
+            event: "quant.tool.failed",
+            toolName: safeName,
+            errorName: error instanceof Error ? error.name : "Error",
+          },
+          "Quant approval draft tool failed",
+        );
+        result = errorEnvelope(
+          QUANT_STRATEGY_DRAFT_TOOL_NAME,
+          clock,
+          "tool_failed",
+          "The strategy draft could not be completed.",
+          [
+            gapFrom(
+              "tool_failed",
+              safeName,
+              "The strategy draft failed with an unexpected server error.",
+            ),
+          ],
+        );
+      }
+      const parsedOutput = pineDraftToolOutputSchema.safeParse(result);
+      const durationMs = Math.max(0, clock().getTime() - startedMs);
+      if (!parsedOutput.success) {
+        return finishRejected({
+          rawCallId: toolCallId,
+          safeName,
+          toolClass: "approval",
+          status: "error",
+          error: {
+            code: "invalid_output",
+            message: "Strategy draft output failed validation.",
+          },
+          argsHash,
+          argsSummary,
+          durationMs,
+        });
+      }
+      const envelope = parsedOutput.data;
+      const status =
+        envelope.error === null ? ("success" as const) : ("error" as const);
+      const receipt = await recordReceipt({
+        toolCallId: sanitizeQuantToolCallId(toolCallId),
+        toolName: safeName,
+        toolClass: "approval",
+        status,
+        argsHash,
+        argsSummary,
+        durationMs,
+        sources: envelope.citations.slice(0, 8).map((citation) =>
+          quantToolCitationSchema.parse(citation),
+        ),
+        gaps: envelope.gaps.slice(0, 8).map((gap) => normalizeGap(gap)),
+        error: envelope.error,
+      });
+      await appendToolAudit({
+        action:
+          status === "success" ? "quant.tool.completed" : "quant.tool.failed",
+        outcome: status === "success" ? "success" : "failed",
+        receipt,
+        auditStatus: status === "success" ? "completed" : "failed",
+      });
+      if (status === "success" && envelope.error === null) {
+        try {
+          const plan = quantStrategyPlanSchema.parse(envelope.data);
+          await runtime.onStrategyPlan?.(plan);
+        } catch (error) {
+          runtime.logger.warn(
+            {
+              service: "app",
+              event: "quant.strategy_plan.emit_failed",
+              errorName: error instanceof Error ? error.name : "Error",
+            },
+            "could not emit Quant strategy plan",
+          );
+        }
+      }
+      return envelope;
+    };
+
     const guardTool = tool({
       description:
         "Internal policy guard for rejected tool calls. Do not call directly.",
@@ -2325,6 +2585,22 @@ export class QuantToolRegistry {
         inputSchema: definition.inputSchema,
         execute: async (input: unknown, options: { readonly toolCallId: string; readonly abortSignal?: AbortSignal }) =>
           runAutoTool(name, input, options.toolCallId, {
+            ...(options.abortSignal === undefined
+              ? {}
+              : { abortSignal: options.abortSignal }),
+          }),
+      });
+    }
+    if (runtime.includeApprovalTools === true) {
+      aiSdkTools[QUANT_STRATEGY_DRAFT_TOOL_NAME] = tool({
+        description:
+          "Draft a Pine v6 strategy plan and request an explicit one-time Admin Approval Gate bound to the plan hash. It never executes code or starts a backtest; the Admin must approve in the plan card before any server backtest job is queued.",
+        inputSchema: quantStrategyDraftInputSchema,
+        execute: async (
+          input: unknown,
+          options: { readonly toolCallId: string; readonly abortSignal?: AbortSignal },
+        ) =>
+          runApprovalDraftTool(input, options.toolCallId, {
             ...(options.abortSignal === undefined
               ? {}
               : { abortSignal: options.abortSignal }),
@@ -2377,12 +2653,24 @@ export class QuantToolRegistry {
           };
           argsSummary = "invalid arguments (redacted)";
         } else if (toolClass === "approval") {
-          status = "blocked";
-          failure = {
-            code: "approval_required",
-            message: "Tool requires approval and was not executed.",
-          };
-          argsSummary = summarizeBlockedArgs(rawInput);
+          if (
+            runtime.includeApprovalTools === true &&
+            toolCall.toolName === QUANT_STRATEGY_DRAFT_TOOL_NAME
+          ) {
+            status = "error";
+            failure = {
+              code: "invalid_arguments",
+              message: "Tool arguments failed validation and were not executed.",
+            };
+            argsSummary = "invalid arguments (redacted)";
+          } else {
+            status = "blocked";
+            failure = {
+              code: "approval_required",
+              message: "Tool requires approval and was not executed.",
+            };
+            argsSummary = summarizeBlockedArgs(rawInput);
+          }
         } else if (toolClass === "forbidden") {
           status = "blocked";
           failure = {

@@ -37,6 +37,8 @@ import {
   formatUtcTimestamp,
 } from "@chartheart/shared/display";
 import { ChartAnnotationsBar } from "./ChartAnnotationsBar";
+import { ChartBacktestBar } from "./ChartBacktestBar";
+import { buildBacktestChartMarkers } from "./chart-backtest-markers";
 import {
   EMPTY_CHART_ANNOTATION_UI_STATE,
   clearChartAnnotations,
@@ -47,7 +49,10 @@ import {
   visibleChartAnnotations,
   type ChartAnnotationUiState,
 } from "./chart-annotations";
-import type { QuantChartAnnotations } from "../quant/quant-types";
+import type {
+  BacktestResult,
+  QuantChartAnnotations,
+} from "../quant/quant-types";
 import { ChartIndicatorPanel, type IndicatorDiagnostic } from "./ChartIndicatorPanel";
 import { ChartDataWindowPanel } from "./ChartDataWindowPanel";
 import { ChartNewsPanel } from "./ChartNewsPanel";
@@ -343,6 +348,8 @@ export interface ChartWorkspaceSurfaceProps {
   readonly controls: ReactNode;
   readonly workspace: ChartWorkspaceState;
   readonly chartAnnotations?: QuantChartAnnotations | null;
+  readonly backtestResult?: BacktestResult | null;
+  readonly onClearBacktestMarkers?: () => void;
   readonly quantOpen?: boolean;
   readonly onToggleQuant?: () => void;
   readonly saveState: ChartWorkspaceSaveState;
@@ -373,6 +380,8 @@ export function ChartWorkspaceSurface({
   controls,
   workspace,
   chartAnnotations = null,
+  backtestResult = null,
+  onClearBacktestMarkers,
   quantOpen = false,
   onToggleQuant,
   saveState,
@@ -398,6 +407,9 @@ export function ChartWorkspaceSurface({
   const applyingAnnotationsRef = useRef(false);
   const annotationDrawingIdsRef = useRef(new Map<string, string>());
   const knownAnnotationDrawingIdsRef = useRef(new Set<string>());
+  const applyingBacktestRef = useRef(false);
+  const backtestDrawingIdsRef = useRef(new Map<string, string>());
+  const knownBacktestDrawingIdsRef = useRef(new Set<string>());
   const lastDrawingsJsonRef = useRef<string | null>(null);
   const selectedIdsRef = useRef<readonly string[]>([]);
   const refreshAllRef = useRef<() => void>(() => undefined);
@@ -551,7 +563,8 @@ export function ChartWorkspaceSurface({
         if (
           currentChart === undefined ||
           restoringRef.current ||
-          applyingAnnotationsRef.current
+          applyingAnnotationsRef.current ||
+          applyingBacktestRef.current
         ) {
           return;
         }
@@ -559,7 +572,9 @@ export function ChartWorkspaceSurface({
         const document = toWorkspaceDrawingsDocument({
           version: 1,
           drawings: raw.drawings.filter(
-            (drawing) => !knownAnnotationDrawingIdsRef.current.has(drawing.id),
+            (drawing) =>
+              !knownAnnotationDrawingIdsRef.current.has(drawing.id) &&
+              !knownBacktestDrawingIdsRef.current.has(drawing.id),
           ),
           ...(raw.groups === undefined ? {} : { groups: raw.groups }),
         });
@@ -825,6 +840,9 @@ export function ChartWorkspaceSurface({
       applyingAnnotationsRef.current = false;
       annotationDrawingIdsRef.current.clear();
       knownAnnotationDrawingIdsRef.current.clear();
+      applyingBacktestRef.current = false;
+      backtestDrawingIdsRef.current.clear();
+      knownBacktestDrawingIdsRef.current.clear();
       try {
         workspace?.destroy();
       } catch {
@@ -939,6 +957,93 @@ export function ChartWorkspaceSurface({
     }
     scheduleRefresh(0);
   }, [annotationUi, surfaceState, scheduleRefresh]);
+
+  useEffect(() => {
+    const workspaceInstance = workspaceRef.current;
+    if (workspaceInstance === null || surfaceState !== "ready") {
+      return;
+    }
+    const chart = workspaceInstance.chart;
+    const markerDocument =
+      backtestResult === null ? null : buildBacktestChartMarkers(backtestResult);
+    const markers = markerDocument?.markers ?? [];
+    applyingBacktestRef.current = true;
+    try {
+      let existingDrawingIds = new Set<string>();
+      try {
+        existingDrawingIds = new Set(
+          chart.drawings.all().map((drawing) => drawing.id),
+        );
+      } catch {
+        existingDrawingIds = new Set<string>();
+      }
+      for (const [markerKey, drawingId] of [
+        ...backtestDrawingIdsRef.current.entries(),
+      ]) {
+        if (!existingDrawingIds.has(drawingId)) {
+          backtestDrawingIdsRef.current.delete(markerKey);
+          continue;
+        }
+        if (!markers.some((marker) => marker.key === markerKey)) {
+          try {
+            chart.drawings.remove(drawingId);
+          } catch {
+            // Backtest marker overlay was already removed.
+          }
+          backtestDrawingIdsRef.current.delete(markerKey);
+        }
+      }
+      const activeDrawingIds = new Set(
+        backtestDrawingIdsRef.current.values(),
+      );
+      for (const drawingId of knownBacktestDrawingIdsRef.current) {
+        if (!activeDrawingIds.has(drawingId) && existingDrawingIds.has(drawingId)) {
+          try {
+            chart.drawings.remove(drawingId);
+          } catch {
+            // Stale restored backtest marker was already removed.
+          }
+        }
+      }
+      for (const marker of markers) {
+        if (backtestDrawingIdsRef.current.has(marker.key)) {
+          continue;
+        }
+        if (!Number.isFinite(marker.anchor.price)) {
+          continue;
+        }
+        try {
+          const drawing = chart.drawings.add(marker.type, {
+            anchors: [
+              { time: marker.anchor.time, price: marker.anchor.price },
+            ],
+            style: {
+              lineColor: marker.color,
+              lineWidth: 1,
+              lineStyle: "solid",
+            },
+            text: {
+              value: marker.label,
+              color: marker.color,
+              size: "small",
+              hAlign: "left",
+              vAlign: "top",
+            },
+          });
+          if (drawing !== null) {
+            backtestDrawingIdsRef.current.set(marker.key, drawing.id);
+            knownBacktestDrawingIdsRef.current.add(drawing.id);
+          }
+        } catch {
+          // The renderer drawing surface is unavailable; the accessible bar
+          // still lists the authoritative server trades.
+        }
+      }
+    } finally {
+      applyingBacktestRef.current = false;
+    }
+    scheduleRefresh(0);
+  }, [backtestResult, surfaceState, scheduleRefresh]);
 
   const getReadyChart = (): VelaWorkspace["chart"] | null => {
     const workspaceInstance = workspaceRef.current;
@@ -1591,6 +1696,12 @@ export function ChartWorkspaceSurface({
       data-quant-annotation-total={String(
         annotationUi.document?.annotations.length ?? 0,
       )}
+      data-server-backtest-id={backtestResult?.backtestId ?? ""}
+      data-server-backtest-marker-count={String(
+        backtestResult === null
+          ? 0
+          : buildBacktestChartMarkers(backtestResult).markers.length,
+      )}
       onPointerDownCapture={onActivate}
       onFocusCapture={onActivate}
     >
@@ -1758,6 +1869,12 @@ export function ChartWorkspaceSurface({
             onClear={handleClearAnnotations}
             onUndo={handleUndoAnnotation}
           />
+          {backtestResult === null ? null : (
+            <ChartBacktestBar
+              result={backtestResult}
+              onClear={onClearBacktestMarkers ?? (() => undefined)}
+            />
+          )}
           <div
             ref={containerRef}
             className="charts-vela-host"

@@ -33,7 +33,10 @@ import {
   type ChartWorkspacePersistenceNotice,
 } from "./ChartWorkspaceSurface";
 import type { ChartWorkspaceSaveState } from "./ChartWorkspaceToolbar";
-import type { QuantChartAnnotations } from "../quant/quant-types";
+import type {
+  BacktestResult,
+  QuantChartAnnotations,
+} from "../quant/quant-types";
 import {
   applyCellWorkspaceViewToState,
   buildCellWorkspaceView,
@@ -166,6 +169,8 @@ export interface ChartCellProps {
   readonly workspaceReady: boolean;
   readonly workspace: ChartWorkspaceState;
   readonly chartAnnotations?: QuantChartAnnotations | null;
+  readonly backtestResult?: BacktestResult | null;
+  readonly onClearBacktestMarkers?: () => void;
   readonly theme: ChartTheme;
   readonly feedHub: ChartFeedHub;
   readonly quantOpen?: boolean;
@@ -195,6 +200,8 @@ export function ChartCell({
   workspaceReady,
   workspace,
   chartAnnotations = null,
+  backtestResult = null,
+  onClearBacktestMarkers,
   theme,
   feedHub,
   quantOpen = false,
@@ -543,6 +550,10 @@ export function ChartCell({
       controls={controlsFor(display)}
       workspace={workspaceForCell}
       chartAnnotations={chartAnnotations}
+      backtestResult={backtestResult}
+      {...(onClearBacktestMarkers === undefined
+        ? {}
+        : { onClearBacktestMarkers })}
       quantOpen={quantOpen}
       {...(onToggleQuant === undefined ? {} : { onToggleQuant })}
       saveState={saveState}

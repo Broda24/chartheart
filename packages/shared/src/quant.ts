@@ -1,5 +1,10 @@
 import { z } from "zod";
 import {
+  quantApprovalSchema,
+  quantBacktestSchema,
+  quantStrategyPlanSchema,
+} from "./backtest.js";
+import {
   CHART_HISTORY_SUPPORTED_TIMEFRAMES,
   CHART_RANGE_PRESETS,
   CHART_SYMBOL_PATTERN,
@@ -566,12 +571,21 @@ export const quantChartAnnotationsDataPartSchema = z
   })
   .strict();
 
+export const quantStrategyPlanDataPartSchema = z
+  .object({
+    type: z.literal("data-quant-strategy-plan"),
+    id: z.string().min(1).max(160),
+    data: quantStrategyPlanSchema,
+  })
+  .strict();
+
 export const quantMessagePartSchema = z.union([
   quantTextPartSchema,
   quantProviderDataPartSchema,
   quantToolReceiptDataPartSchema,
   quantPlanCardDataPartSchema,
   quantChartAnnotationsDataPartSchema,
+  quantStrategyPlanDataPartSchema,
 ]);
 
 export const QUANT_MESSAGE_STATUSES = [
@@ -714,6 +728,8 @@ export const quantChatBootstrapSchema = z
     messages: z.array(quantMessageSchema).max(MAX_QUANT_MESSAGES_PER_THREAD),
     invalidMessageCount: z.number().int().nonnegative(),
     catalog: quantModelCatalogSchema,
+    approvals: z.array(quantApprovalSchema).max(50).optional(),
+    backtests: z.array(quantBacktestSchema).max(50).optional(),
   })
   .strict();
 export type QuantChatBootstrap = z.infer<typeof quantChatBootstrapSchema>;
@@ -733,6 +749,7 @@ export const QUANT_STREAM_CHUNK_TYPES = [
   "data-quant-tool-receipt",
   "data-quant-plan-card",
   "data-quant-chart-annotations",
+  "data-quant-strategy-plan",
   "message-metadata",
 ] as const;
 
@@ -822,6 +839,14 @@ export const quantStreamChunkSchema = z.discriminatedUnion("type", [
     .strict(),
   z
     .object({
+      type: z.literal("data-quant-strategy-plan"),
+      id: z.string().min(1).max(160),
+      data: quantStrategyPlanSchema,
+      transient: z.boolean().optional(),
+    })
+    .strict(),
+  z
+    .object({
       type: z.literal("message-metadata"),
       messageMetadata: quantMessageMetadataSchema,
     })
@@ -853,6 +878,7 @@ export const QUANT_MESSAGE_DATA_SCHEMAS = {
   "quant-tool-receipt": quantToolReceiptSchema,
   "quant-plan-card": quantPlanCardSchema,
   "quant-chart-annotations": quantChartAnnotationsSchema,
+  "quant-strategy-plan": quantStrategyPlanSchema,
 } as const;
 
 export { providerIdSchema };

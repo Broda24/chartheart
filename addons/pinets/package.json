@@ -8,8 +8,10 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "vite build && node scripts/build-worker.mjs",
-    "test": "npm run build && node scripts/check-addon.mjs",
-    "start": "node server.mjs"
+    "test": "npm run build && node scripts/check-addon.mjs && npm run test:backtest",
+    "test:backtest": "node --test test/backtest.test.mjs",
+    "start": "node server.mjs",
+    "start:sandbox": "node sandbox.mjs"
   },
   "dependencies": {
     "@luxalgo/vela": "0.11.7",

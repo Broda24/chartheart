@@ -79,14 +79,36 @@ requireMarkers("server.mjs", [
 ]);
 const dockerfile = requireMarkers("Dockerfile", [
   "npm ci",
+  "npm ci --omit=dev",
   "npm run build",
   "COPY --from=builder /app/package-lock.json ./package-lock.json",
   "COPY --from=builder /app/LICENSE ./LICENSE",
   "COPY --from=builder /app/NOTICE ./NOTICE",
   "COPY --from=builder /app/VELA-LICENSE ./VELA-LICENSE",
   "COPY --from=builder /app/VELA-NOTICE ./VELA-NOTICE",
+  "COPY --from=prod-deps /app/node_modules ./node_modules",
+  "COPY sandbox.mjs ./sandbox.mjs",
+  "COPY backtest-child.mjs ./backtest-child.mjs",
+  "COPY engine.mjs ./engine.mjs",
+  "chown -R node:node /spool",
   "USER node",
   'org.opencontainers.image.licenses="AGPL-3.0-only"',
+]);
+requireMarkers("sandbox.mjs", [
+  "chartheart.backtest.request",
+  "SIGKILL",
+  "spool",
+  "concurrency: 1",
+]);
+requireMarkers("backtest-child.mjs", [
+  "chartheart.backtest.result",
+  "runBacktest",
+]);
+requireMarkers("engine.mjs", [
+  "pinets",
+  "MAX_TRADES",
+  "not a TradingView parity guarantee",
+  "not investment advice",
 ]);
 if (/COPY\s+\.\s+\./.test(dockerfile)) {
   fail("Dockerfile must copy explicit files, not the whole repository context");
@@ -174,6 +196,7 @@ for (const forbidden of [
   "/api/macro",
   "/api/news",
   "/api/audit",
+  "/api/quant",
   "/api/market/chart/pinets",
   "vault_secrets",
 ]) {

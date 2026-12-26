@@ -246,6 +246,196 @@ export interface QuantPlanCard {
   readonly createdAt: string;
 }
 
+
+export const QUANT_APPROVAL_STATUSES = [
+  "pending",
+  "approved",
+  "denied",
+  "expired",
+  "consumed",
+  "failed",
+] as const;
+export type QuantApprovalStatus = (typeof QUANT_APPROVAL_STATUSES)[number];
+
+export const QUANT_BACKTEST_STATUSES = [
+  "queued",
+  "running",
+  "succeeded",
+  "failed",
+] as const;
+export type QuantBacktestStatus = (typeof QUANT_BACKTEST_STATUSES)[number];
+
+export interface QuantCostModel {
+  readonly commissionType: "percent";
+  readonly commissionPercent: number;
+  readonly slippageTicks: number;
+}
+
+export type QuantStrategyParameters = Readonly<
+  Record<string, string | number | boolean>
+>;
+
+export interface QuantApproval {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly planId: string;
+  readonly runId: string;
+  readonly threadId: string | null;
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly planHash: string;
+  readonly argsHash: string;
+  readonly status: QuantApprovalStatus;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+  readonly decidedAt: string | null;
+  readonly decidedBy: string | null;
+  readonly consumedAt: string | null;
+  readonly failureCode: string | null;
+  readonly backtestId: string | null;
+}
+
+export interface QuantBacktestSnapshotSummary {
+  readonly snapshotId: string;
+  readonly snapshotHash: string;
+  readonly symbol: string;
+  readonly timeframe: QuantChartTimeframe;
+  readonly rangePreset: QuantChartRangePreset;
+  readonly source: string;
+  readonly sourceLabel: string;
+  readonly venue: string;
+  readonly precision: number;
+  readonly currency: string;
+  readonly tickSize: string;
+  readonly delayTier: string;
+  readonly asOf: string | null;
+  readonly fetchedAt: string | null;
+  readonly dataOrigin: string;
+  readonly demoLabel: string | null;
+  readonly barCount: number;
+  readonly earliestTimestampMs: number;
+  readonly latestTimestampMs: number;
+}
+
+export interface QuantStrategyPlan {
+  readonly schemaVersion: 1;
+  readonly planId: string;
+  readonly runId: string;
+  readonly threadId: string | null;
+  readonly toolCallId: string;
+  readonly toolName: "pine_draft";
+  readonly title: string;
+  readonly summary: string;
+  readonly code: string;
+  readonly symbol: string;
+  readonly timeframe: QuantChartTimeframe;
+  readonly rangePreset: QuantChartRangePreset;
+  readonly parameters: QuantStrategyParameters;
+  readonly costModel: QuantCostModel;
+  readonly initialCapital: string;
+  readonly snapshot: QuantBacktestSnapshotSummary;
+  readonly planHash: string;
+  readonly argsHash: string;
+  readonly createdAt: string;
+  readonly approval: QuantApproval;
+}
+
+export interface QuantBacktestMetrics {
+  readonly netProfit: string;
+  readonly grossProfit: string;
+  readonly maxDrawdown: {
+    readonly amount: string;
+    readonly percent: number;
+  };
+  readonly winRate: number | null;
+  readonly profitFactor: number | null;
+  readonly sharpe: number | null;
+  readonly sortino: number | null;
+  readonly cagrPercent: number | null;
+  readonly finalEquity: string;
+  readonly totalTrades: number;
+  readonly winningTrades: number;
+  readonly losingTrades: number;
+}
+
+export interface QuantBacktestEquityPoint {
+  readonly timestampMs: number;
+  readonly equity: string;
+}
+
+export interface QuantBacktestTrade {
+  readonly id: string;
+  readonly side: "long" | "short";
+  readonly entryTimestampMs: number;
+  readonly exitTimestampMs: number;
+  readonly entryPrice: string;
+  readonly exitPrice: string;
+  readonly quantity: string;
+  readonly pnl: string;
+  readonly pnlPercent: number;
+  readonly commission: string;
+  readonly entryBarIndex: number;
+  readonly exitBarIndex: number;
+  readonly reason: string | null;
+}
+
+export interface BacktestEngine {
+  readonly name: "pinets";
+  readonly version: "0.13.2";
+  readonly runtime: "pinets-broker-emulator";
+  readonly contractVersion: 1;
+}
+
+export interface BacktestResult {
+  readonly schemaVersion: 1;
+  readonly kind: "server_backtest";
+  readonly backtestId: string;
+  readonly approvalId: string;
+  readonly planId: string;
+  readonly runId: string;
+  readonly threadId: string | null;
+  readonly planHash: string;
+  readonly requestHash: string;
+  readonly symbol: string;
+  readonly timeframe: QuantChartTimeframe;
+  readonly rangePreset: QuantChartRangePreset;
+  readonly engine: BacktestEngine;
+  readonly metrics: QuantBacktestMetrics;
+  readonly equityCurve: readonly QuantBacktestEquityPoint[];
+  readonly trades: readonly QuantBacktestTrade[];
+  readonly tradesTruncated: boolean;
+  readonly totalClosedTrades: number;
+  readonly assumptions: readonly string[];
+  readonly warnings: readonly string[];
+  readonly parityNote: string;
+  readonly disclaimer: string;
+  readonly data: QuantBacktestSnapshotSummary;
+}
+
+export interface QuantBacktest {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly approvalId: string;
+  readonly planId: string;
+  readonly runId: string;
+  readonly threadId: string | null;
+  readonly status: QuantBacktestStatus;
+  readonly planHash: string;
+  readonly requestHash: string;
+  readonly symbol: string;
+  readonly timeframe: QuantChartTimeframe;
+  readonly rangePreset: QuantChartRangePreset;
+  readonly parameters: QuantStrategyParameters;
+  readonly costModel: QuantCostModel;
+  readonly initialCapital: string;
+  readonly snapshot: QuantBacktestSnapshotSummary;
+  readonly createdAt: string;
+  readonly startedAt: string | null;
+  readonly completedAt: string | null;
+  readonly result: BacktestResult | null;
+  readonly error: { readonly code: string; readonly message: string } | null;
+}
+
 export type QuantMessagePart =
   | { readonly type: "text"; readonly text: string }
   | {
@@ -267,6 +457,11 @@ export type QuantMessagePart =
       readonly type: "data-quant-chart-annotations";
       readonly id: string;
       readonly data: QuantChartAnnotations;
+    }
+  | {
+      readonly type: "data-quant-strategy-plan";
+      readonly id: string;
+      readonly data: QuantStrategyPlan;
     };
 
 export interface QuantMessage {
@@ -318,6 +513,8 @@ export interface QuantChatBootstrap {
   readonly messages: readonly QuantMessage[];
   readonly invalidMessageCount: number;
   readonly catalog: QuantModelCatalog;
+  readonly approvals?: readonly QuantApproval[];
+  readonly backtests?: readonly QuantBacktest[];
 }
 
 export type QuantStreamChunk =
@@ -351,6 +548,11 @@ export type QuantStreamChunk =
       readonly type: "data-quant-chart-annotations";
       readonly id: string;
       readonly data: QuantChartAnnotations;
+    }
+  | {
+      readonly type: "data-quant-strategy-plan";
+      readonly id: string;
+      readonly data: QuantStrategyPlan;
     }
   | {
       readonly type: "message-metadata";
@@ -392,6 +594,7 @@ const SAFE_TOOL_CALL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/;
 const SAFE_GAP_CODE_PATTERN = /^[a-z0-9_]{1,64}$/;
 const POSITIVE_DECIMAL_PATTERN =
   /^(?:0|[1-9]\d{0,17})(?:\.\d{1,18})?$/;
+const SIGNED_DECIMAL_PATTERN = /^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,18})?$/;
 const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
 const ANNOTATION_ID_PATTERN = /^qann-[a-z0-9_]+-[0-9a-f]{12}$/;
 const ANNOTATION_KINDS = [
@@ -1083,6 +1286,759 @@ export function parseQuantChartAnnotations(
   };
 }
 
+
+function isSignedDecimalString(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 40 &&
+    SIGNED_DECIMAL_PATTERN.test(value)
+  );
+}
+
+function isNonNegativeDecimalString(value: unknown): value is string {
+  return isSignedDecimalString(value) && !value.startsWith("-");
+}
+
+function hasControlCharacters(value: string): boolean {
+  for (const character of value) {
+    const code = character.codePointAt(0) ?? 0;
+    if ((code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function parseStringList(value: unknown, maxItems: number, maxLength: number): string[] | null {
+  if (!Array.isArray(value) || value.length > maxItems) {
+    return null;
+  }
+  const result: string[] = [];
+  for (const entry of value) {
+    if (
+      typeof entry !== "string" ||
+      entry.length === 0 ||
+      entry.length > maxLength ||
+      hasControlCharacters(entry)
+    ) {
+      return null;
+    }
+    result.push(entry);
+  }
+  return result;
+}
+
+function parseParameters(value: unknown): QuantStrategyParameters | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const entries = Object.entries(value);
+  if (entries.length > 16) {
+    return null;
+  }
+  const result: Record<string, string | number | boolean> = {};
+  for (const [key, entry] of entries) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(key)) {
+      return null;
+    }
+    if (
+      typeof entry !== "boolean" &&
+      !(typeof entry === "number" && Number.isFinite(entry)) &&
+      !(
+        typeof entry === "string" &&
+        entry.length <= 120 &&
+        !hasControlCharacters(entry)
+      )
+    ) {
+      return null;
+    }
+    result[key] = entry;
+  }
+  return result;
+}
+
+function parseCostModel(value: unknown): QuantCostModel | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ["commissionType", "commissionPercent", "slippageTicks"]) ||
+    value.commissionType !== "percent" ||
+    typeof value.commissionPercent !== "number" ||
+    !Number.isFinite(value.commissionPercent) ||
+    value.commissionPercent < 0 ||
+    value.commissionPercent > 5 ||
+    typeof value.slippageTicks !== "number" ||
+    !Number.isInteger(value.slippageTicks) ||
+    value.slippageTicks < 0 ||
+    value.slippageTicks > 100
+  ) {
+    return null;
+  }
+  return {
+    commissionType: "percent",
+    commissionPercent: value.commissionPercent,
+    slippageTicks: value.slippageTicks,
+  };
+}
+
+function parseSnapshotSummary(value: unknown): QuantBacktestSnapshotSummary | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, [
+      "snapshotId",
+      "snapshotHash",
+      "symbol",
+      "timeframe",
+      "rangePreset",
+      "source",
+      "sourceLabel",
+      "venue",
+      "precision",
+      "currency",
+      "tickSize",
+      "delayTier",
+      "asOf",
+      "fetchedAt",
+      "dataOrigin",
+      "demoLabel",
+      "barCount",
+      "earliestTimestampMs",
+      "latestTimestampMs",
+    ]) ||
+    typeof value.snapshotId !== "string" ||
+    value.snapshotId !== `sha256:${String(value.snapshotHash)}` ||
+    typeof value.snapshotHash !== "string" ||
+    !SHA256_PATTERN.test(value.snapshotHash) ||
+    typeof value.symbol !== "string" ||
+    !SYMBOL_PATTERN.test(value.symbol) ||
+    typeof value.timeframe !== "string" ||
+    !(QUANT_CHART_TIMEFRAMES as readonly string[]).includes(value.timeframe) ||
+    typeof value.rangePreset !== "string" ||
+    !(QUANT_CHART_RANGES as readonly string[]).includes(value.rangePreset) ||
+    typeof value.source !== "string" ||
+    value.source.length === 0 ||
+    value.source.length > 32 ||
+    typeof value.sourceLabel !== "string" ||
+    value.sourceLabel.length === 0 ||
+    value.sourceLabel.length > 80 ||
+    typeof value.venue !== "string" ||
+    value.venue.length === 0 ||
+    value.venue.length > 80 ||
+    typeof value.precision !== "number" ||
+    !Number.isInteger(value.precision) ||
+    value.precision < 0 ||
+    value.precision > 18 ||
+    typeof value.currency !== "string" ||
+    value.currency.length === 0 ||
+    value.currency.length > 16 ||
+    !isPositiveDecimalString(value.tickSize) ||
+    typeof value.delayTier !== "string" ||
+    value.delayTier.length === 0 ||
+    value.delayTier.length > 32 ||
+    !(value.asOf === null || isTimestamp(value.asOf)) ||
+    !(value.fetchedAt === null || isTimestamp(value.fetchedAt)) ||
+    typeof value.dataOrigin !== "string" ||
+    !["provider", "fixture", "demo"].includes(value.dataOrigin) ||
+    !(
+      value.demoLabel === null ||
+      (typeof value.demoLabel === "string" &&
+        value.demoLabel.length > 0 &&
+        value.demoLabel.length <= 160)
+    ) ||
+    typeof value.barCount !== "number" ||
+    !Number.isInteger(value.barCount) ||
+    value.barCount < 1 ||
+    value.barCount > 5_000 ||
+    typeof value.earliestTimestampMs !== "number" ||
+    !Number.isInteger(value.earliestTimestampMs) ||
+    value.earliestTimestampMs < 0 ||
+    typeof value.latestTimestampMs !== "number" ||
+    !Number.isInteger(value.latestTimestampMs) ||
+    value.latestTimestampMs < value.earliestTimestampMs
+  ) {
+    return null;
+  }
+  return {
+    snapshotId: value.snapshotId,
+    snapshotHash: value.snapshotHash,
+    symbol: value.symbol,
+    timeframe: value.timeframe as QuantChartTimeframe,
+    rangePreset: value.rangePreset as QuantChartRangePreset,
+    source: value.source,
+    sourceLabel: value.sourceLabel,
+    venue: value.venue,
+    precision: value.precision,
+    currency: value.currency,
+    tickSize: value.tickSize,
+    delayTier: value.delayTier,
+    asOf: value.asOf,
+    fetchedAt: value.fetchedAt,
+    dataOrigin: value.dataOrigin,
+    demoLabel: value.demoLabel,
+    barCount: value.barCount,
+    earliestTimestampMs: value.earliestTimestampMs,
+    latestTimestampMs: value.latestTimestampMs,
+  };
+}
+
+export function parseQuantApproval(value: unknown): QuantApproval | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, [
+      "schemaVersion",
+      "id",
+      "planId",
+      "runId",
+      "threadId",
+      "toolCallId",
+      "toolName",
+      "planHash",
+      "argsHash",
+      "status",
+      "createdAt",
+      "expiresAt",
+      "decidedAt",
+      "decidedBy",
+      "consumedAt",
+      "failureCode",
+      "backtestId",
+    ]) ||
+    value.schemaVersion !== 1 ||
+    !isUuid(value.id) ||
+    !isUuid(value.planId) ||
+    !isUuid(value.runId) ||
+    !(value.threadId === null || isUuid(value.threadId)) ||
+    typeof value.toolCallId !== "string" ||
+    !SAFE_TOOL_CALL_ID_PATTERN.test(value.toolCallId) ||
+    typeof value.toolName !== "string" ||
+    !SAFE_TOOL_NAME_PATTERN.test(value.toolName) ||
+    typeof value.planHash !== "string" ||
+    !SHA256_PATTERN.test(value.planHash) ||
+    typeof value.argsHash !== "string" ||
+    !SHA256_PATTERN.test(value.argsHash) ||
+    typeof value.status !== "string" ||
+    !(QUANT_APPROVAL_STATUSES as readonly string[]).includes(value.status) ||
+    !isTimestamp(value.createdAt) ||
+    !isTimestamp(value.expiresAt) ||
+    !(value.decidedAt === null || isTimestamp(value.decidedAt)) ||
+    !(value.decidedBy === null || (typeof value.decidedBy === "string" && value.decidedBy.length > 0 && value.decidedBy.length <= 320)) ||
+    !(value.consumedAt === null || isTimestamp(value.consumedAt)) ||
+    !(value.failureCode === null || (typeof value.failureCode === "string" && SAFE_GAP_CODE_PATTERN.test(value.failureCode))) ||
+    !(value.backtestId === null || isUuid(value.backtestId))
+  ) {
+    return null;
+  }
+  return {
+    schemaVersion: 1,
+    id: value.id,
+    planId: value.planId,
+    runId: value.runId,
+    threadId: value.threadId,
+    toolCallId: value.toolCallId,
+    toolName: value.toolName,
+    planHash: value.planHash,
+    argsHash: value.argsHash,
+    status: value.status as QuantApprovalStatus,
+    createdAt: value.createdAt,
+    expiresAt: value.expiresAt,
+    decidedAt: value.decidedAt,
+    decidedBy: value.decidedBy,
+    consumedAt: value.consumedAt,
+    failureCode: value.failureCode,
+    backtestId: value.backtestId,
+  };
+}
+
+export function parseQuantStrategyPlan(value: unknown): QuantStrategyPlan | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, [
+      "schemaVersion",
+      "planId",
+      "runId",
+      "threadId",
+      "toolCallId",
+      "toolName",
+      "title",
+      "summary",
+      "code",
+      "symbol",
+      "timeframe",
+      "rangePreset",
+      "parameters",
+      "costModel",
+      "initialCapital",
+      "snapshot",
+      "planHash",
+      "argsHash",
+      "createdAt",
+      "approval",
+    ]) ||
+    value.schemaVersion !== 1 ||
+    !isUuid(value.planId) ||
+    !isUuid(value.runId) ||
+    !(value.threadId === null || isUuid(value.threadId)) ||
+    typeof value.toolCallId !== "string" ||
+    !SAFE_TOOL_CALL_ID_PATTERN.test(value.toolCallId) ||
+    value.toolName !== "pine_draft" ||
+    typeof value.title !== "string" ||
+    value.title.length === 0 ||
+    value.title.length > 120 ||
+    typeof value.summary !== "string" ||
+    value.summary.length === 0 ||
+    value.summary.length > 600 ||
+    typeof value.code !== "string" ||
+    value.code.length < 20 ||
+    value.code.length > 12_000 ||
+    !value.code.trimStart().startsWith("//@version=6") ||
+    typeof value.symbol !== "string" ||
+    !SYMBOL_PATTERN.test(value.symbol) ||
+    typeof value.timeframe !== "string" ||
+    !(QUANT_CHART_TIMEFRAMES as readonly string[]).includes(value.timeframe) ||
+    typeof value.rangePreset !== "string" ||
+    !(QUANT_CHART_RANGES as readonly string[]).includes(value.rangePreset) ||
+    typeof value.planHash !== "string" ||
+    !SHA256_PATTERN.test(value.planHash) ||
+    typeof value.argsHash !== "string" ||
+    !SHA256_PATTERN.test(value.argsHash) ||
+    !isTimestamp(value.createdAt)
+  ) {
+    return null;
+  }
+  const parameters = parseParameters(value.parameters);
+  const costModel = parseCostModel(value.costModel);
+  const snapshot = parseSnapshotSummary(value.snapshot);
+  const approval = parseQuantApproval(value.approval);
+  if (
+    parameters === null ||
+    costModel === null ||
+    snapshot === null ||
+    approval === null ||
+    !isPositiveDecimalString(value.initialCapital) ||
+    snapshot.symbol !== value.symbol ||
+    snapshot.timeframe !== value.timeframe ||
+    snapshot.rangePreset !== value.rangePreset ||
+    approval.planHash !== value.planHash ||
+    approval.argsHash !== value.argsHash ||
+    approval.planId !== value.planId
+  ) {
+    return null;
+  }
+  return {
+    schemaVersion: 1,
+    planId: value.planId,
+    runId: value.runId,
+    threadId: value.threadId,
+    toolCallId: value.toolCallId,
+    toolName: "pine_draft",
+    title: value.title,
+    summary: value.summary,
+    code: value.code,
+    symbol: value.symbol,
+    timeframe: value.timeframe,
+    rangePreset: value.rangePreset,
+    parameters,
+    costModel,
+    initialCapital: value.initialCapital,
+    snapshot,
+    planHash: value.planHash,
+    argsHash: value.argsHash,
+    createdAt: value.createdAt,
+    approval,
+  };
+}
+
+function parseBacktestMetrics(value: unknown): QuantBacktestMetrics | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, [
+      "netProfit",
+      "grossProfit",
+      "maxDrawdown",
+      "winRate",
+      "profitFactor",
+      "sharpe",
+      "sortino",
+      "cagrPercent",
+      "finalEquity",
+      "totalTrades",
+      "winningTrades",
+      "losingTrades",
+    ]) ||
+    !isSignedDecimalString(value.netProfit) ||
+    !isNonNegativeDecimalString(value.grossProfit) ||
+    !isRecord(value.maxDrawdown) ||
+    !hasOnlyKeys(value.maxDrawdown, ["amount", "percent"]) ||
+    !isNonNegativeDecimalString(value.maxDrawdown.amount) ||
+    typeof value.maxDrawdown.percent !== "number" ||
+    !Number.isFinite(value.maxDrawdown.percent) ||
+    value.maxDrawdown.percent < 0 ||
+    !(value.winRate === null || (typeof value.winRate === "number" && Number.isFinite(value.winRate) && value.winRate >= 0 && value.winRate <= 100)) ||
+    !(value.profitFactor === null || (typeof value.profitFactor === "number" && Number.isFinite(value.profitFactor) && value.profitFactor >= 0)) ||
+    !(value.sharpe === null || (typeof value.sharpe === "number" && Number.isFinite(value.sharpe))) ||
+    !(value.sortino === null || (typeof value.sortino === "number" && Number.isFinite(value.sortino))) ||
+    !(value.cagrPercent === null || (typeof value.cagrPercent === "number" && Number.isFinite(value.cagrPercent))) ||
+    !isSignedDecimalString(value.finalEquity) ||
+    typeof value.totalTrades !== "number" ||
+    !Number.isInteger(value.totalTrades) ||
+    value.totalTrades < 0 ||
+    typeof value.winningTrades !== "number" ||
+    !Number.isInteger(value.winningTrades) ||
+    value.winningTrades < 0 ||
+    typeof value.losingTrades !== "number" ||
+    !Number.isInteger(value.losingTrades) ||
+    value.losingTrades < 0
+  ) {
+    return null;
+  }
+  return {
+    netProfit: value.netProfit,
+    grossProfit: value.grossProfit,
+    maxDrawdown: {
+      amount: value.maxDrawdown.amount,
+      percent: value.maxDrawdown.percent,
+    },
+    winRate: value.winRate,
+    profitFactor: value.profitFactor,
+    sharpe: value.sharpe,
+    sortino: value.sortino,
+    cagrPercent: value.cagrPercent,
+    finalEquity: value.finalEquity,
+    totalTrades: value.totalTrades,
+    winningTrades: value.winningTrades,
+    losingTrades: value.losingTrades,
+  };
+}
+
+function parseBacktestTrade(value: unknown): QuantBacktestTrade | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, [
+      "id",
+      "side",
+      "entryTimestampMs",
+      "exitTimestampMs",
+      "entryPrice",
+      "exitPrice",
+      "quantity",
+      "pnl",
+      "pnlPercent",
+      "commission",
+      "entryBarIndex",
+      "exitBarIndex",
+      "reason",
+    ]) ||
+    typeof value.id !== "string" ||
+    value.id.length === 0 ||
+    value.id.length > 64 ||
+    (value.side !== "long" && value.side !== "short") ||
+    typeof value.entryTimestampMs !== "number" ||
+    !Number.isInteger(value.entryTimestampMs) ||
+    value.entryTimestampMs < 0 ||
+    typeof value.exitTimestampMs !== "number" ||
+    !Number.isInteger(value.exitTimestampMs) ||
+    value.exitTimestampMs < value.entryTimestampMs ||
+    !isPositiveDecimalString(value.entryPrice) ||
+    !isPositiveDecimalString(value.exitPrice) ||
+    !isPositiveDecimalString(value.quantity) ||
+    !isSignedDecimalString(value.pnl) ||
+    typeof value.pnlPercent !== "number" ||
+    !Number.isFinite(value.pnlPercent) ||
+    !isNonNegativeDecimalString(value.commission) ||
+    typeof value.entryBarIndex !== "number" ||
+    !Number.isInteger(value.entryBarIndex) ||
+    value.entryBarIndex < 0 ||
+    typeof value.exitBarIndex !== "number" ||
+    !Number.isInteger(value.exitBarIndex) ||
+    value.exitBarIndex < value.entryBarIndex ||
+    !(value.reason === null || (typeof value.reason === "string" && value.reason.length > 0 && value.reason.length <= 80))
+  ) {
+    return null;
+  }
+  return {
+    id: value.id,
+    side: value.side,
+    entryTimestampMs: value.entryTimestampMs,
+    exitTimestampMs: value.exitTimestampMs,
+    entryPrice: value.entryPrice,
+    exitPrice: value.exitPrice,
+    quantity: value.quantity,
+    pnl: value.pnl,
+    pnlPercent: value.pnlPercent,
+    commission: value.commission,
+    entryBarIndex: value.entryBarIndex,
+    exitBarIndex: value.exitBarIndex,
+    reason: value.reason,
+  };
+}
+
+export function parseBacktestResult(value: unknown): BacktestResult | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, [
+      "schemaVersion",
+      "kind",
+      "backtestId",
+      "approvalId",
+      "planId",
+      "runId",
+      "threadId",
+      "planHash",
+      "requestHash",
+      "symbol",
+      "timeframe",
+      "rangePreset",
+      "engine",
+      "metrics",
+      "equityCurve",
+      "trades",
+      "tradesTruncated",
+      "totalClosedTrades",
+      "assumptions",
+      "warnings",
+      "parityNote",
+      "disclaimer",
+      "data",
+    ]) ||
+    value.schemaVersion !== 1 ||
+    value.kind !== "server_backtest" ||
+    !isUuid(value.backtestId) ||
+    !isUuid(value.approvalId) ||
+    !isUuid(value.planId) ||
+    !isUuid(value.runId) ||
+    !(value.threadId === null || isUuid(value.threadId)) ||
+    typeof value.planHash !== "string" ||
+    !SHA256_PATTERN.test(value.planHash) ||
+    typeof value.requestHash !== "string" ||
+    !SHA256_PATTERN.test(value.requestHash) ||
+    typeof value.symbol !== "string" ||
+    !SYMBOL_PATTERN.test(value.symbol) ||
+    typeof value.timeframe !== "string" ||
+    !(QUANT_CHART_TIMEFRAMES as readonly string[]).includes(value.timeframe) ||
+    typeof value.rangePreset !== "string" ||
+    !(QUANT_CHART_RANGES as readonly string[]).includes(value.rangePreset) ||
+    !isRecord(value.engine) ||
+    value.engine.name !== "pinets" ||
+    value.engine.version !== "0.13.2" ||
+    value.engine.runtime !== "pinets-broker-emulator" ||
+    value.engine.contractVersion !== 1 ||
+    !Array.isArray(value.equityCurve) ||
+    value.equityCurve.length === 0 ||
+    value.equityCurve.length > 5_000 ||
+    !Array.isArray(value.trades) ||
+    value.trades.length > 9_000 ||
+    typeof value.tradesTruncated !== "boolean" ||
+    typeof value.totalClosedTrades !== "number" ||
+    !Number.isInteger(value.totalClosedTrades) ||
+    value.totalClosedTrades < 0
+  ) {
+    return null;
+  }
+  const metrics = parseBacktestMetrics(value.metrics);
+  const data = parseSnapshotSummary(value.data);
+  const assumptions = parseStringList(value.assumptions, 16, 400);
+  const warnings = parseStringList(value.warnings, 32, 400);
+  if (
+    metrics === null ||
+    data === null ||
+    assumptions === null ||
+    assumptions.length === 0 ||
+    warnings === null ||
+    typeof value.parityNote !== "string" ||
+    value.parityNote.length === 0 ||
+    value.parityNote.length > 1_200 ||
+    typeof value.disclaimer !== "string" ||
+    value.disclaimer.length === 0 ||
+    value.disclaimer.length > 400 ||
+    data.symbol !== value.symbol ||
+    data.timeframe !== value.timeframe ||
+    data.rangePreset !== value.rangePreset ||
+    value.equityCurve.length !== data.barCount
+  ) {
+    return null;
+  }
+  const equityCurve: QuantBacktestEquityPoint[] = [];
+  let previousTimestamp = -1;
+  for (const entry of value.equityCurve) {
+    if (
+      !isRecord(entry) ||
+      !hasOnlyKeys(entry, ["timestampMs", "equity"]) ||
+      typeof entry.timestampMs !== "number" ||
+      !Number.isInteger(entry.timestampMs) ||
+      entry.timestampMs <= previousTimestamp ||
+      !isSignedDecimalString(entry.equity)
+    ) {
+      return null;
+    }
+    previousTimestamp = entry.timestampMs;
+    equityCurve.push({ timestampMs: entry.timestampMs, equity: entry.equity });
+  }
+  const lastPoint = equityCurve[equityCurve.length - 1];
+  if (lastPoint === undefined || Number(lastPoint.equity) !== Number(metrics.finalEquity)) {
+    return null;
+  }
+  const trades: QuantBacktestTrade[] = [];
+  for (const entry of value.trades) {
+    const parsed = parseBacktestTrade(entry);
+    if (parsed === null) {
+      return null;
+    }
+    trades.push(parsed);
+  }
+  if (
+    (value.tradesTruncated &&
+      (trades.length !== 9_000 || value.totalClosedTrades <= trades.length)) ||
+    (!value.tradesTruncated && value.totalClosedTrades !== trades.length)
+  ) {
+    return null;
+  }
+  return {
+    schemaVersion: 1,
+    kind: "server_backtest",
+    backtestId: value.backtestId,
+    approvalId: value.approvalId,
+    planId: value.planId,
+    runId: value.runId,
+    threadId: value.threadId,
+    planHash: value.planHash,
+    requestHash: value.requestHash,
+    symbol: value.symbol,
+    timeframe: value.timeframe,
+    rangePreset: value.rangePreset,
+    engine: {
+      name: "pinets",
+      version: "0.13.2",
+      runtime: "pinets-broker-emulator",
+      contractVersion: 1,
+    },
+    metrics,
+    equityCurve,
+    trades,
+    tradesTruncated: value.tradesTruncated,
+    totalClosedTrades: value.totalClosedTrades,
+    assumptions,
+    warnings,
+    parityNote: value.parityNote,
+    disclaimer: value.disclaimer,
+    data,
+  };
+}
+
+export function parseQuantBacktest(value: unknown): QuantBacktest | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, [
+      "schemaVersion",
+      "id",
+      "approvalId",
+      "planId",
+      "runId",
+      "threadId",
+      "status",
+      "planHash",
+      "requestHash",
+      "symbol",
+      "timeframe",
+      "rangePreset",
+      "parameters",
+      "costModel",
+      "initialCapital",
+      "snapshot",
+      "createdAt",
+      "startedAt",
+      "completedAt",
+      "result",
+      "error",
+    ]) ||
+    value.schemaVersion !== 1 ||
+    !isUuid(value.id) ||
+    !isUuid(value.approvalId) ||
+    !isUuid(value.planId) ||
+    !isUuid(value.runId) ||
+    !(value.threadId === null || isUuid(value.threadId)) ||
+    typeof value.status !== "string" ||
+    !(QUANT_BACKTEST_STATUSES as readonly string[]).includes(value.status) ||
+    typeof value.planHash !== "string" ||
+    !SHA256_PATTERN.test(value.planHash) ||
+    typeof value.requestHash !== "string" ||
+    !SHA256_PATTERN.test(value.requestHash) ||
+    typeof value.symbol !== "string" ||
+    !SYMBOL_PATTERN.test(value.symbol) ||
+    typeof value.timeframe !== "string" ||
+    !(QUANT_CHART_TIMEFRAMES as readonly string[]).includes(value.timeframe) ||
+    typeof value.rangePreset !== "string" ||
+    !(QUANT_CHART_RANGES as readonly string[]).includes(value.rangePreset) ||
+    !isPositiveDecimalString(value.initialCapital) ||
+    !isTimestamp(value.createdAt) ||
+    !(value.startedAt === null || isTimestamp(value.startedAt)) ||
+    !(value.completedAt === null || isTimestamp(value.completedAt))
+  ) {
+    return null;
+  }
+  const parameters = parseParameters(value.parameters);
+  const costModel = parseCostModel(value.costModel);
+  const snapshot = parseSnapshotSummary(value.snapshot);
+  if (
+    parameters === null ||
+    costModel === null ||
+    snapshot === null ||
+    snapshot.symbol !== value.symbol ||
+    snapshot.timeframe !== value.timeframe ||
+    snapshot.rangePreset !== value.rangePreset
+  ) {
+    return null;
+  }
+  const result =
+    value.result === null ? null : parseBacktestResult(value.result);
+  if (value.result !== null && result === null) {
+    return null;
+  }
+  let error: { readonly code: string; readonly message: string } | null = null;
+  if (value.error !== null) {
+    if (
+      !isRecord(value.error) ||
+      !hasOnlyKeys(value.error, ["code", "message"]) ||
+      typeof value.error.code !== "string" ||
+      !SAFE_GAP_CODE_PATTERN.test(value.error.code) ||
+      typeof value.error.message !== "string" ||
+      value.error.message.length === 0 ||
+      value.error.message.length > 400
+    ) {
+      return null;
+    }
+    error = { code: value.error.code, message: value.error.message };
+  }
+  if (
+    (value.status === "succeeded") !== (result !== null) ||
+    (value.status === "failed") !== (error !== null)
+  ) {
+    return null;
+  }
+  return {
+    schemaVersion: 1,
+    id: value.id,
+    approvalId: value.approvalId,
+    planId: value.planId,
+    runId: value.runId,
+    threadId: value.threadId,
+    status: value.status as QuantBacktestStatus,
+    planHash: value.planHash,
+    requestHash: value.requestHash,
+    symbol: value.symbol,
+    timeframe: value.timeframe,
+    rangePreset: value.rangePreset,
+    parameters,
+    costModel,
+    initialCapital: value.initialCapital,
+    snapshot,
+    createdAt: value.createdAt,
+    startedAt: value.startedAt,
+    completedAt: value.completedAt,
+    result,
+    error,
+  };
+}
+
 export function isModelId(value: unknown): value is string {
   return typeof value === "string" && MODEL_ID_PATTERN.test(value);
 }
@@ -1294,6 +2250,18 @@ function parseMessagePart(value: unknown): QuantMessagePart | null {
     }
     return { type: "data-quant-chart-annotations", id: value.id, data };
   }
+  if (
+    value.type === "data-quant-strategy-plan" &&
+    isString(value.id) &&
+    value.id.length > 0 &&
+    value.id.length <= 160
+  ) {
+    const data = parseQuantStrategyPlan(value.data);
+    if (data === null) {
+      return null;
+    }
+    return { type: "data-quant-strategy-plan", id: value.id, data };
+  }
   return null;
 }
 
@@ -1477,12 +2445,42 @@ export function parseQuantChatBootstrap(
   if (catalog === null) {
     return null;
   }
+  let approvals: QuantApproval[] | undefined;
+  if (value.approvals !== undefined) {
+    if (!Array.isArray(value.approvals) || value.approvals.length > 50) {
+      return null;
+    }
+    approvals = [];
+    for (const entry of value.approvals) {
+      const parsed = parseQuantApproval(entry);
+      if (parsed === null) {
+        return null;
+      }
+      approvals.push(parsed);
+    }
+  }
+  let backtests: QuantBacktest[] | undefined;
+  if (value.backtests !== undefined) {
+    if (!Array.isArray(value.backtests) || value.backtests.length > 50) {
+      return null;
+    }
+    backtests = [];
+    for (const entry of value.backtests) {
+      const parsed = parseQuantBacktest(entry);
+      if (parsed === null) {
+        return null;
+      }
+      backtests.push(parsed);
+    }
+  }
   return {
     schemaVersion: QUANT_CHAT_SCHEMA_VERSION,
     thread,
     messages,
     invalidMessageCount: value.invalidMessageCount,
     catalog,
+    ...(approvals === undefined ? {} : { approvals }),
+    ...(backtests === undefined ? {} : { backtests }),
   };
 }
 
@@ -1580,6 +2578,19 @@ export function parseQuantStreamChunk(value: unknown): QuantStreamChunk | null {
       return data === null
         ? null
         : { type: "data-quant-chart-annotations", id: value.id, data };
+    }
+    case "data-quant-strategy-plan": {
+      if (
+        !isString(value.id) ||
+        value.id.length === 0 ||
+        value.id.length > 160
+      ) {
+        return null;
+      }
+      const data = parseQuantStrategyPlan(value.data);
+      return data === null
+        ? null
+        : { type: "data-quant-strategy-plan", id: value.id, data };
     }
     case "message-metadata": {
       const metadata = parseQuantMessageMetadata(value.messageMetadata);
@@ -1735,6 +2746,18 @@ export function quantMessageChartAnnotations(
     }
   }
   return documents;
+}
+
+export function quantMessageStrategyPlans(
+  message: QuantMessage,
+): readonly QuantStrategyPlan[] {
+  const plans: QuantStrategyPlan[] = [];
+  for (const part of message.parts) {
+    if (part.type === "data-quant-strategy-plan") {
+      plans.push(part.data);
+    }
+  }
+  return plans;
 }
 
 export function quantMessageProviderMeta(

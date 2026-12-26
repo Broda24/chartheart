@@ -676,8 +676,11 @@ async function main() {
   const runningServices = composeOut(["ps", "--services", "--status", "running"])
     .split(/\r?\n/)
     .filter(Boolean);
-  if (runningServices.includes("pinets-worker")) {
-    fail("release stack started the optional pinets-worker without opting in");
+  if (
+    runningServices.includes("pinets-worker") ||
+    runningServices.includes("pinets-preview")
+  ) {
+    fail("release stack started the optional pinets services without opting in");
   }
   const coreImageProbe = runOut("docker", [
     "run",

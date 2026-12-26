@@ -960,6 +960,208 @@ END
 $$;
 `,
   },
+  {
+    id: "0018_expand_quant_strategy",
+    phase: "expand",
+    sql: `
+CREATE TABLE IF NOT EXISTS quant_strategy_plans (
+  id uuid PRIMARY KEY,
+  run_id uuid NOT NULL,
+  thread_id uuid REFERENCES quant_threads(id) ON DELETE CASCADE,
+  operator_email text NOT NULL,
+  session_hash text NOT NULL,
+  tool_call_id text NOT NULL,
+  tool_name text NOT NULL,
+  title text NOT NULL,
+  summary text NOT NULL,
+  code text NOT NULL,
+  symbol text NOT NULL,
+  timeframe text NOT NULL,
+  range_preset text NOT NULL,
+  plan_hash text NOT NULL,
+  args_hash text NOT NULL,
+  parameters jsonb NOT NULL,
+  cost_model jsonb NOT NULL,
+  initial_capital text NOT NULL,
+  snapshot jsonb NOT NULL,
+  created_at timestamptz NOT NULL,
+  created_by text NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS quant_strategy_plans_operator_created_idx
+  ON quant_strategy_plans (operator_email, created_at DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS quant_strategy_plans_run_tool_uidx
+  ON quant_strategy_plans (run_id, tool_call_id);
+
+CREATE TABLE IF NOT EXISTS quant_approvals (
+  id uuid PRIMARY KEY,
+  plan_id uuid NOT NULL UNIQUE REFERENCES quant_strategy_plans(id) ON DELETE CASCADE,
+  operator_email text NOT NULL,
+  session_hash text NOT NULL,
+  thread_id uuid REFERENCES quant_threads(id) ON DELETE CASCADE,
+  run_id uuid NOT NULL,
+  tool_call_id text NOT NULL,
+  tool_name text NOT NULL,
+  plan_hash text NOT NULL,
+  args_hash text NOT NULL,
+  status text NOT NULL DEFAULT 'pending',
+  created_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL,
+  decided_at timestamptz,
+  decided_by text,
+  consumed_at timestamptz,
+  failure_code text,
+  updated_at timestamptz NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS quant_approvals_thread_created_idx
+  ON quant_approvals (thread_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS quant_approvals_pending_expiry_idx
+  ON quant_approvals (expires_at)
+  WHERE status = 'pending';
+
+CREATE TABLE IF NOT EXISTS quant_backtests (
+  id uuid PRIMARY KEY,
+  plan_id uuid NOT NULL REFERENCES quant_strategy_plans(id) ON DELETE CASCADE,
+  approval_id uuid NOT NULL UNIQUE REFERENCES quant_approvals(id) ON DELETE CASCADE,
+  run_id uuid NOT NULL,
+  thread_id uuid REFERENCES quant_threads(id) ON DELETE CASCADE,
+  operator_email text NOT NULL,
+  status text NOT NULL DEFAULT 'queued',
+  request_hash text NOT NULL,
+  request jsonb NOT NULL,
+  result jsonb,
+  error_code text,
+  error_message text,
+  created_at timestamptz NOT NULL,
+  started_at timestamptz,
+  completed_at timestamptz,
+  updated_at timestamptz NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS quant_backtests_thread_created_idx
+  ON quant_backtests (thread_id, created_at DESC);
+`,
+  },
+  {
+    id: "0019_contract_quant_strategy",
+    phase: "contract",
+    sql: `
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'quant_strategy_plans_hashes_check'
+      AND conrelid = 'quant_strategy_plans'::regclass
+  ) THEN
+    ALTER TABLE quant_strategy_plans
+      ADD CONSTRAINT quant_strategy_plans_hashes_check
+      CHECK (
+        plan_hash ~ '^[0-9a-f]{64}$'
+        AND args_hash ~ '^[0-9a-f]{64}$'
+        AND length(session_hash) > 0
+      );
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'quant_strategy_plans_content_check'
+      AND conrelid = 'quant_strategy_plans'::regclass
+  ) THEN
+    ALTER TABLE quant_strategy_plans
+      ADD CONSTRAINT quant_strategy_plans_content_check
+      CHECK (
+        length(title) > 0
+        AND length(title) <= 120
+        AND length(summary) > 0
+        AND length(summary) <= 600
+        AND length(code) > 0
+        AND length(code) <= 12000
+        AND length(symbol) > 0
+        AND length(symbol) <= 32
+        AND timeframe IN ('5m', '15m', '1h', '2h', '4h', '6h', '12h', '1d')
+        AND range_preset IN ('1D', '1W', '1M', '3M')
+        AND jsonb_typeof(parameters) = 'object'
+        AND jsonb_typeof(cost_model) = 'object'
+        AND length(initial_capital) > 0
+        AND length(initial_capital) <= 40
+        AND jsonb_typeof(snapshot) = 'object'
+        AND jsonb_typeof(snapshot->'bars') = 'array'
+        AND jsonb_array_length(snapshot->'bars') BETWEEN 1 AND 5000
+        AND length(created_by) > 0
+      );
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'quant_approvals_status_check'
+      AND conrelid = 'quant_approvals'::regclass
+  ) THEN
+    ALTER TABLE quant_approvals
+      ADD CONSTRAINT quant_approvals_status_check
+      CHECK (
+        status IN ('pending', 'approved', 'denied', 'expired', 'consumed', 'failed')
+        AND plan_hash ~ '^[0-9a-f]{64}$'
+        AND args_hash ~ '^[0-9a-f]{64}$'
+        AND expires_at > created_at
+        AND updated_at >= created_at
+        AND (
+          status IN ('pending', 'expired')
+          OR decided_at IS NOT NULL
+        )
+        AND (
+          status <> 'denied'
+          OR consumed_at IS NULL
+        )
+        AND (
+          consumed_at IS NULL
+          OR consumed_at >= created_at
+        )
+        AND (
+          failure_code IS NULL
+          OR failure_code ~ '^[a-z][a-z0-9_]*$'
+        )
+      );
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'quant_backtests_state_check'
+      AND conrelid = 'quant_backtests'::regclass
+  ) THEN
+    ALTER TABLE quant_backtests
+      ADD CONSTRAINT quant_backtests_state_check
+      CHECK (
+        status IN ('queued', 'running', 'succeeded', 'failed')
+        AND request_hash ~ '^[0-9a-f]{64}$'
+        AND jsonb_typeof(request) = 'object'
+        AND (result IS NULL OR jsonb_typeof(result) = 'object')
+        AND ((status = 'succeeded') = (result IS NOT NULL))
+        AND (status = 'failed' OR (error_code IS NULL AND error_message IS NULL))
+        AND (error_code IS NULL OR error_code ~ '^[a-z][a-z0-9_]*$')
+        AND updated_at >= created_at
+        AND (started_at IS NULL OR started_at >= created_at)
+        AND (completed_at IS NULL OR completed_at >= created_at)
+      );
+  END IF;
+END
+$$;
+`,
+  },
 ];
 
 export function planMigrations(appliedIds: ReadonlySet<string>): readonly Migration[] {

@@ -34,6 +34,10 @@
  *                         validated snapshot payload in the prompt
  *   daily_brief_invalid-> structured JSON brief with a fabricated number and
  *                         forecast language (must be rejected by the server)
+ *   strategy-draft     -> pine_draft EMA 9/21 strategy plan on BTC-USD 1h 1M,
+ *                         then an answer referencing the pending approval hash
+ *   strategy-draft-invalid -> pine_draft with syntactically invalid Pine body
+ *                         (passes plan validation, fails later in the sandbox)
  *
  * Tokens starting with "invalid-" receive HTTP 401. Request bodies and raw
  * Authorization header values are never stored or logged.
@@ -61,6 +65,8 @@ const CHAT_SCENARIOS = [
   "annotations-invalid",
   "daily_brief",
   "daily_brief_invalid",
+  "strategy-draft",
+  "strategy-draft-invalid",
 ];
 const DEFAULT_CONFIG = {
   chunkDelayMs: Number.isInteger(DEFAULT_CHUNK_DELAY_MS) && DEFAULT_CHUNK_DELAY_MS >= 0
@@ -539,11 +545,79 @@ function dailyBriefScenarioTurn(messages) {
   return { text: JSON.stringify(buildDailyBriefOutput(payload)) };
 }
 
+const FIXTURE_STRATEGY_CODE = `//@version=6
+strategy("Chartheart EMA Cross", overlay=true, initial_capital=10000, default_qty_type=strategy.percent_of_equity, default_qty_value=10)
+fast = ta.ema(close, input.int(9, "fast"))
+slow = ta.ema(close, input.int(21, "slow"))
+if ta.crossover(fast, slow)
+    strategy.entry("Long", strategy.long)
+if ta.crossunder(fast, slow)
+    strategy.close("Long")
+if barstate.islast
+    strategy.close_all()`;
+
+const FIXTURE_INVALID_STRATEGY_CODE = `//@version=6
+strategy("Broken fixture strategy", overlay=true)
+fast = ta.ema(close, input.int(9, "fast"))
+this is not valid pine ((((`;
+
+function strategyDraftInput(invalid) {
+  return {
+    title: invalid ? "Broken fixture strategy" : "EMA 9/21 cross strategy",
+    summary: invalid
+      ? "Fixture strategy draft with invalid Pine body for sandbox failure coverage."
+      : "Long when EMA 9 crosses above EMA 21, close on cross below; 10% equity sizing on BTC-USD 1h 1M.",
+    code: invalid ? FIXTURE_INVALID_STRATEGY_CODE : FIXTURE_STRATEGY_CODE,
+    symbol: "BTC-USD",
+    timeframe: "1h",
+    rangePreset: "1M",
+    parameters: { fast: 9, slow: 21 },
+    costModel: { commissionType: "percent", commissionPercent: 0.1, slippageTicks: 1 },
+    initialCapital: "10000",
+  };
+}
+
 function scenarioTurn(model, messages) {
   if (config.scenario === "daily_brief" || config.scenario === "daily_brief_invalid") {
     return dailyBriefScenarioTurn(messages);
   }
   const toolResults = toolResultTexts(messages);
+  if (
+    config.scenario === "strategy-draft" ||
+    config.scenario === "strategy-draft-invalid"
+  ) {
+    if (toolResults.length === 0) {
+      return {
+        toolCalls: [
+          {
+            id: "call_fixture_strategy_draft",
+            name: "pine_draft",
+            arguments: strategyDraftInput(config.scenario === "strategy-draft-invalid"),
+          },
+        ],
+      };
+    }
+    const planHash = firstMatchInTool(
+      toolResults,
+      "pine_draft",
+      /"planHash":"([0-9a-f]{64})"/,
+      "",
+    );
+    const errorCode = firstMatchInTool(
+      toolResults,
+      "pine_draft",
+      /"error":\{[^}]*"code":"([^"]+)"/,
+      "",
+    );
+    if (errorCode.length > 0) {
+      return {
+        text: `Fixture strategy draft failed (${errorCode}); no approval was created and no backtest ran.`,
+      };
+    }
+    return {
+      text: `Fixture strategy draft ready for Admin approval: EMA 9/21 cross on BTC-USD 1h 1M; plan hash ${planHash.slice(0, 16)}…; no backtest has run.`,
+    };
+  }
   if (config.scenario === "grounded") {
     if (toolResults.length === 0) {
       return {

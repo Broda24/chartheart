@@ -319,6 +319,8 @@ describe("environment config parsing", () => {
       heartbeatIntervalMs: 5_000,
       heartbeatTtlMs: 15_000,
       logLevel: "info",
+      backtestSpoolDir: "/var/lib/chartheart/backtest-spool",
+      backtestTimeoutMs: 60_000,
     });
 
     expect(
@@ -340,6 +342,8 @@ describe("environment config parsing", () => {
       heartbeatIntervalMs: 1000,
       heartbeatTtlMs: 4000,
       logLevel: "warn",
+      backtestSpoolDir: "/var/lib/chartheart/backtest-spool",
+      backtestTimeoutMs: 60_000,
     });
 
     expect(

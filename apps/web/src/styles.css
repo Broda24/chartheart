@@ -1308,3 +1308,182 @@ a {
     margin-left: 0;
   }
 }
+
+/* Quant strategy draft, Approval Gate and authoritative server backtest */
+.quant-strategy-card,
+.quant-backtest-card {
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-sm);
+  background: var(--bg-2);
+  padding: 10px;
+  margin-top: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.quant-strategy-meta,
+.quant-strategy-hashes,
+.quant-backtest-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+}
+
+.quant-strategy-parameters,
+.quant-backtest-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.quant-strategy-parameters > div,
+.quant-backtest-metrics > div {
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-sm);
+  background: var(--bg-1, var(--bg));
+  padding: 5px 7px;
+  min-width: 0;
+}
+
+.quant-strategy-parameters dt,
+.quant-backtest-metrics dt {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.quant-strategy-parameters dd,
+.quant-backtest-metrics dd {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.quant-strategy-code {
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  padding: 8px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.45;
+  white-space: pre;
+  margin: 6px 0;
+}
+
+.quant-strategy-expiry {
+  margin: 6px 0;
+  color: var(--text);
+}
+
+.quant-strategy-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.quant-backtest-running {
+  margin: 6px 0;
+}
+
+.quant-backtest-equity {
+  margin: 8px 0;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  padding: 6px;
+}
+
+.quant-backtest-equity svg {
+  display: block;
+  width: 100%;
+  height: 64px;
+}
+
+.quant-backtest-equity-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 8px;
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.quant-backtest-warnings {
+  margin: 8px 0;
+  border: 1px solid rgba(245, 166, 35, 0.32);
+  border-radius: var(--r-sm);
+  background: var(--warn-soft);
+  padding: 6px 8px;
+}
+
+.quant-backtest-warnings ul,
+.quant-backtest-assumptions ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 10.5px;
+  overflow-wrap: anywhere;
+}
+
+.quant-backtest-assumptions {
+  margin: 6px 0;
+  font-size: 10.5px;
+}
+
+.quant-backtest-trades-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 8px 0;
+}
+
+.quant-backtest-trades {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.quant-backtest-trades caption {
+  text-align: left;
+  padding-bottom: 4px;
+}
+
+.quant-backtest-trades th,
+.quant-backtest-trades td {
+  border-top: 1px solid var(--line-soft);
+  padding: 4px 5px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.quant-backtest-trades th {
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.quant-backtest-trade-time {
+  display: block;
+  white-space: nowrap;
+}
+
+.charts-backtest-markers {
+  border-color: rgba(41, 98, 255, 0.4);
+}
+
+.charts-backtest-badge {
+  border-color: rgba(41, 98, 255, 0.55);
+  color: var(--accent, #2962ff);
+}
+
+.quant-orphan-backtests {
+  margin-top: 10px;
+  min-width: 0;
+}

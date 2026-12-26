@@ -19,6 +19,7 @@ import {
   DEFAULT_COINBASE_STALE_AFTER_MS,
   DEFAULT_COINBASE_TIMEOUT_MS,
 } from "./market.js";
+import { BACKTEST_TIMEOUT_MS } from "./backtest.js";
 
 export const databaseUrlSchema = z
   .string()
@@ -159,7 +160,12 @@ export interface WorkerConfig {
   readonly heartbeatIntervalMs: number;
   readonly heartbeatTtlMs: number;
   readonly logLevel: LogLevel;
+  readonly backtestSpoolDir: string;
+  readonly backtestTimeoutMs: number;
 }
+
+export const DEFAULT_WORKER_BACKTEST_SPOOL_DIR =
+  "/var/lib/chartheart/backtest-spool";
 
 const workerEnvSchema = z.object({
   DATABASE_URL: databaseUrlSchema,
@@ -167,6 +173,16 @@ const workerEnvSchema = z.object({
   WORKER_POLL_INTERVAL_MS: intervalSchema.default(500),
   WORKER_HEARTBEAT_INTERVAL_MS: intervalSchema.default(5_000),
   WORKER_HEARTBEAT_TTL_MS: intervalSchema.default(15_000),
+  WORKER_BACKTEST_SPOOL_DIR: z
+    .string()
+    .trim()
+    .min(1)
+    .max(512)
+    .default(DEFAULT_WORKER_BACKTEST_SPOOL_DIR),
+  WORKER_BACKTEST_TIMEOUT_MS: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().min(100).max(120_000).default(BACKTEST_TIMEOUT_MS),
+  ),
   LOG_LEVEL: logLevelSchema.default("info"),
 });
 
@@ -403,5 +419,7 @@ export function parseWorkerConfig(
     heartbeatIntervalMs: parsed.WORKER_HEARTBEAT_INTERVAL_MS,
     heartbeatTtlMs: parsed.WORKER_HEARTBEAT_TTL_MS,
     logLevel: parsed.LOG_LEVEL,
+    backtestSpoolDir: parsed.WORKER_BACKTEST_SPOOL_DIR,
+    backtestTimeoutMs: parsed.WORKER_BACKTEST_TIMEOUT_MS,
   };
 }

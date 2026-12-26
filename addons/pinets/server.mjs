@@ -150,7 +150,7 @@ const server = createServer((request, response) => {
     if (pathname === "/health" || pathname === "/health/") {
       sendJson(response, 200, {
         status: "ok",
-        service: "pinets-worker",
+        service: "pinets-preview",
         addon: "pinets",
         version,
         license: LICENSE,
@@ -262,7 +262,7 @@ const server = createServer((request, response) => {
 server.listen(PORT, HOST, () => {
   process.stdout.write(
     `${JSON.stringify({
-      service: "pinets-worker",
+      service: "pinets-preview",
       event: "listening",
       port: PORT,
       host: HOST,
@@ -274,7 +274,7 @@ server.listen(PORT, HOST, () => {
 
 function shutdown(signal) {
   process.stdout.write(
-    `${JSON.stringify({ service: "pinets-worker", event: "shutdown", signal })}\n`,
+    `${JSON.stringify({ service: "pinets-preview", event: "shutdown", signal })}\n`,
   );
   server.close(() => {
     process.exit(0);

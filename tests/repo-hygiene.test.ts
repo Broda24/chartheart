@@ -1,5 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import {
+  readdirSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -33,6 +37,44 @@ describe("repository hygiene", () => {
     ".vscode/settings.json",
   ])("ignores local/private or generated path %s", (path) => {
     expect(isIgnored(path)).toBe(true);
+  });
+
+  it("keeps core source free of PineTS imports and dynamic script evaluation", () => {
+    const sourceRoots = ["apps/server/src", "apps/worker/src", "packages/shared/src"];
+    const files: string[] = [];
+    const visit = (relativePath: string): void => {
+      const absolute = join(repoRoot, relativePath);
+      for (const entry of readdirSync(absolute)) {
+        const next = `${relativePath}/${entry}`;
+        const stats = statSync(join(repoRoot, next));
+        if (stats.isDirectory()) {
+          visit(next);
+          continue;
+        }
+        if (/\.(?:ts|tsx|mjs|cjs|js)$/.test(entry)) {
+          files.push(next);
+        }
+      }
+    };
+    for (const root of sourceRoots) {
+      visit(root);
+    }
+    expect(files.length).toBeGreaterThan(0);
+    const violations: string[] = [];
+    for (const relativePath of files) {
+      const text = readFileSync(join(repoRoot, relativePath), "utf8");
+      if (
+        /(?:from\s+|require\(\s*|import\(\s*)["'](?:pinets|@luxalgo\/vela-pinets)["']/.test(
+          text,
+        )
+      ) {
+        violations.push(`${relativePath}: PineTS package import`);
+      }
+      if (/\b(?:new Function\s*\(|eval\s*\()/.test(text)) {
+        violations.push(`${relativePath}: dynamic code evaluation`);
+      }
+    }
+    expect(violations).toEqual([]);
   });
 
   it("keeps the environment template tracked", () => {

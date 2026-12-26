@@ -11,7 +11,12 @@
  */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { resolve } from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
+
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const seccompProfilePath = resolve(repoRoot, "deploy", "pinets-seccomp.json");
 
 function parseArgs(argv) {
   const options = {
@@ -214,7 +219,7 @@ async function main() {
     }
     if (
       health.status !== "ok" ||
-      health.service !== "pinets-worker" ||
+      health.service !== "pinets-preview" ||
       health.addon !== "pinets" ||
       health.version !== options.expectedVersion ||
       health.license !== "AGPL-3.0-only" ||
@@ -302,8 +307,161 @@ async function main() {
     if (post.status !== 405) {
       fail(`add-on image accepted POST (HTTP ${String(post.status)})`);
     }
+
+    const sandboxSuffix = randomBytes(4).toString("hex");
+    const sandboxName = `chartheart-pinets-sandbox-verify-${sandboxSuffix}`;
+    const sandboxVolume = `chartheart-pinets-sandbox-spool-${sandboxSuffix}`;
+    try {
+      runOut("docker", [
+        "run",
+        "-d",
+        "--name",
+        sandboxName,
+        "--network",
+        "none",
+        "--read-only",
+        "--mount",
+        `type=volume,source=${sandboxVolume},target=/spool`,
+        "--tmpfs",
+        "/tmp:rw,noexec,nosuid,nodev,size=16m",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges:true",
+        "--security-opt",
+        `seccomp=${seccompProfilePath}`,
+        "--pids-limit",
+        "64",
+        "--memory",
+        "768m",
+        "--memory-swap",
+        "768m",
+        "--cpus",
+        "1",
+        "--user",
+        "1000:1000",
+        options.image,
+        "node",
+        "sandbox.mjs",
+      ]);
+      const networkMode = runOut("docker", [
+        "inspect",
+        "--format",
+        "{{.HostConfig.NetworkMode}}",
+        sandboxName,
+      ]);
+      if (networkMode !== "none") {
+        fail(`sandbox container network mode mismatch: got ${networkMode}`);
+      }
+      const readonlyRootfs = runOut("docker", [
+        "inspect",
+        "--format",
+        "{{.HostConfig.ReadonlyRootfs}}",
+        sandboxName,
+      ]);
+      if (readonlyRootfs !== "true") {
+        fail("sandbox container root filesystem is not read-only");
+      }
+      const capDrop = parseJson(
+        runOut("docker", [
+          "inspect",
+          "--format",
+          "{{json .HostConfig.CapDrop}}",
+          sandboxName,
+        ]),
+        "sandbox cap drop",
+      );
+      if (!Array.isArray(capDrop) || !capDrop.includes("ALL")) {
+        fail("sandbox container does not drop ALL capabilities");
+      }
+      const pidsLimit = Number(
+        runOut("docker", [
+          "inspect",
+          "--format",
+          "{{.HostConfig.PidsLimit}}",
+          sandboxName,
+        ]),
+      );
+      if (pidsLimit <= 0 || pidsLimit > 64) {
+        fail(`sandbox pids limit mismatch: got ${String(pidsLimit)}`);
+      }
+      const sandboxMemory = Number(
+        runOut("docker", [
+          "inspect",
+          "--format",
+          "{{.HostConfig.Memory}}",
+          sandboxName,
+        ]),
+      );
+      const sandboxNanoCpus = Number(
+        runOut("docker", [
+          "inspect",
+          "--format",
+          "{{.HostConfig.NanoCpus}}",
+          sandboxName,
+        ]),
+      );
+      if (sandboxMemory !== 768 * 1024 * 1024 || sandboxNanoCpus !== 1_000_000_000) {
+        fail(
+          `sandbox resource limits mismatch: memory=${String(sandboxMemory)} nanoCpus=${String(sandboxNanoCpus)}`,
+        );
+      }
+      const securityOpt = parseJson(
+        runOut("docker", [
+          "inspect",
+          "--format",
+          "{{json .HostConfig.SecurityOpt}}",
+          sandboxName,
+        ]),
+        "sandbox security options",
+      );
+      if (
+        !Array.isArray(securityOpt) ||
+        !securityOpt.some((entry) => typeof entry === "string" && entry.includes("no-new-privileges")) ||
+        !securityOpt.some((entry) => typeof entry === "string" && entry.includes("seccomp"))
+      ) {
+        fail("sandbox container is missing no-new-privileges or seccomp security options");
+      }
+      const sandboxEnv = parseJson(
+        runOut("docker", ["inspect", "--format", "{{json .Config.Env}}", sandboxName]),
+        "sandbox environment",
+      );
+      if (
+        !Array.isArray(sandboxEnv) ||
+        sandboxEnv.some(
+          (entry) =>
+            typeof entry === "string" &&
+            /^(DATABASE_URL|CHARTHEART_VAULT_KEY_FILE|CHARTHEART_VAULT_KEYRING_FILE|CHARTHEART_SETUP_TOKEN|OPENAI_API_KEY|ALPACA_API_KEY|CHARTHEART_PINETS_ADDON_URL)=/.test(
+              entry,
+            ),
+        )
+      ) {
+        fail("sandbox container must not receive core secret environment");
+      }
+      const sandboxDeadline = Date.now() + 10_000;
+      let sandboxLogs = "";
+      while (Date.now() < sandboxDeadline) {
+        sandboxLogs = runOut("docker", ["logs", sandboxName]);
+        if (sandboxLogs.includes("sandbox.ready")) {
+          break;
+        }
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 250));
+      }
+      if (!sandboxLogs.includes("sandbox.ready")) {
+        fail(`sandbox container did not report ready: ${sandboxLogs.slice(0, 300)}`);
+      }
+    } finally {
+      spawnSync("docker", ["rm", "-fv", sandboxName], {
+        encoding: "utf8",
+        timeout: 30_000,
+      });
+      spawnSync("docker", ["volume", "rm", "-f", sandboxVolume], {
+        encoding: "utf8",
+        timeout: 30_000,
+      });
+    }
     process.stdout.write(
-      `pinets-image: PASS (${options.image}; user=${user}; container=${containerId.slice(0, 12)}; version=${options.expectedVersion}; license=AGPL-3.0-only; memory=768m cpus=1; /health, LICENSE, NOTICE, SOURCE, self-hosted worker, CSP and guards verified)\n`,
+      `pinets-image: PASS (${options.image}; user=${user}; container=${containerId.slice(0, 12)}; version=${options.expectedVersion}; license=AGPL-3.0-only; preview memory=768m cpus=1; sandbox network=none read-only cap-drop=ALL seccomp/no-new-privileges pids=64 memory=768m cpus=1; /health preview, LICENSE, NOTICE, SOURCE, self-hosted worker, CSP and guards verified)\n`,
     );
   } finally {
     spawnSync("docker", ["rm", "-f", containerName], {

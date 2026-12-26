@@ -348,18 +348,21 @@ async function main(providerFixture) {
     .sort();
   if (
     defaultServices.includes("pinets-worker") ||
+    defaultServices.includes("pinets-preview") ||
     !["app", "postgres", "worker"].every((service) => defaultServices.includes(service))
   ) {
     fail(
-      `core Compose stack must keep pinets-worker disabled by default and include app/postgres/worker (got ${defaultServices.join(", ")})`,
+      `core Compose stack must keep the optional pinets services disabled by default and include app/postgres/worker (got ${defaultServices.join(", ")})`,
     );
   }
   const profiledServices = composeOut(["--profile", "pinets", "config", "--services"])
     .split(/\r?\n/)
     .filter(Boolean)
     .sort();
-  if (!profiledServices.includes("pinets-worker")) {
-    fail("pinets Compose profile does not include the pinets-worker add-on service");
+  for (const service of ["pinets-worker", "pinets-preview"]) {
+    if (!profiledServices.includes(service)) {
+      fail(`pinets Compose profile does not include the ${service} add-on service`);
+    }
   }
 
   step("building core image");
