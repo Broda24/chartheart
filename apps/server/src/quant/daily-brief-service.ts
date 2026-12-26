@@ -233,12 +233,23 @@ function canonicalizeMarketTile(
     fetchedAt: tileFetchedAt,
     asOf: tileAsOf,
     components,
+    error,
     ...tileRest
   } = tile;
   void tileFetchedAt;
   void tileAsOf;
+  const canonicalError =
+    error === null
+      ? null
+      : {
+          code: error.code,
+          reason: error.reason,
+          message: error.message,
+          retryable: error.retryable,
+        };
   return {
     ...tileRest,
+    error: canonicalError,
     components: components.map((component) => {
       const {
         fetchedAt: componentFetchedAt,

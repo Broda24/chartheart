@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "snapshot": {
-    "snapshotHash": "fa4525af4225cff42a47d828e15576de181328268fb60c7bc86fae1f69edc761",
-    "snapshotId": "sha256:fa4525af4225cff42a47d828e15576de181328268fb60c7bc86fae1f69edc761",
+    "snapshotHash": "a5631b8de49d753c6478bc6e17617442f8ef620fc3d9ec3532ba98a276b6b7b8",
+    "snapshotId": "sha256:a5631b8de49d753c6478bc6e17617442f8ef620fc3d9ec3532ba98a276b6b7b8",
     "macroSnapshotId": "sha256:ec89914a78a6a78232041245be275823e35eb0f5ff1a4c6d75905f6d57367618",
     "macroSnapshotHash": "ec89914a78a6a78232041245be275823e35eb0f5ff1a4c6d75905f6d57367618",
     "macroComputedAt": "2026-12-25T10:00:00.000Z",
@@ -10,7 +10,7 @@
     "macroStatus": "partial",
     "macroScore": 60,
     "macroLabel": "Risk-on",
-    "marketSnapshotHash": "b38e59c90cb7c81782c34003348327585cb99ed47dadccee40ade9ea7efc4e61",
+    "marketSnapshotHash": "1e3827e26401021f8a516c7b1eb66fc4577d0cae27c9043df0c2f5c70fde0cd2",
     "marketTileCount": 6,
     "marketReadyTileCount": 3,
     "marketGapTileCount": 3

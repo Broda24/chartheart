@@ -92,6 +92,7 @@ interface ServiceHarnessOptions {
   readonly withServices?: boolean;
   readonly lockedVault?: boolean;
   readonly marketTransport?: ProviderTransport;
+  readonly clock?: () => Date;
 }
 
 interface ServiceHarness {
@@ -117,7 +118,7 @@ async function createServiceHarness(
   const store = createMemoryQuantDailyBriefStore();
   const vaultStore = createMemorySecretVaultStore();
   const keyringJson = createTestKeyringMaterial(1, [1]).json;
-  const clock = () => new Date(NOW);
+  const clock = options.clock ?? (() => new Date(NOW));
   const settingsService = new ProviderSettingsService({
     vaultStore,
     auditStore,
@@ -544,9 +545,10 @@ describe("AI Daily Brief deterministic validation and service", () => {
     }
   });
 
-  it("keeps the snapshot hash and persisted brief stable when only provider quote timestamps advance", async () => {
+  it("keeps the snapshot hash and persisted brief stable when only provider quote timestamps and request times advance", async () => {
     const baseTransport = createMarketFixtureTransport().transport;
     let quoteTick = 0;
+    let clockTick = 0;
     const advancingQuoteTransport: ProviderTransport = {
       async request(input) {
         const response = await baseTransport.request(input);
@@ -571,6 +573,10 @@ describe("AI Daily Brief deterministic validation and service", () => {
     const harness = await createServiceHarness({
       configureProvider: true,
       marketTransport: advancingQuoteTransport,
+      clock: () => {
+        clockTick += 1;
+        return new Date(Date.parse(NOW) + clockTick * 10);
+      },
     });
     const initial = dailyBriefCurrentResponseSchema.parse(
       await harness.service.getCurrent(),
