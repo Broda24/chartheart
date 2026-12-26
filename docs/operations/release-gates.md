@@ -292,7 +292,7 @@ with both SBOM assets. Details in
   requests; no settings/vault/auth/audit/external calls), themes/viewports,
   keyboard opt-in and accessibility/no horizontal overflow. `compose.e2e.yaml`
   keeps the URL empty by default; CI E2E exports
-  `CHARTHEART_PINETS_ADDON_URL=http://pinets-worker:8090` and starts
+  `CHARTHEART_PINETS_ADDON_URL=http://pinets-preview:8090` and starts
   `--profile pinets`.
 - [x] **Core-only acceptance stays independent + release gate (ticket 39)**:
   `compose-smoke` verifies the default Compose profile contains only
@@ -600,7 +600,7 @@ green on the main PRs.
   rate-limiting and linear trailing-slash fixes; Cosign/SBOM verified in
   release run `51783063318`.
 
-## M3 Quant foundation (tickets 40–43, pre-v0.4.0)
+## M3 Quant foundation (tickets 40–44, pre-v0.4.0)
 
 Ticket 40 lands the BYOK AI provider registry (DeepSeek direct, optional
 OpenCode Go, OpenAI-compatible, local-only Ollama/vLLM) on AI SDK 7, explicit
@@ -615,9 +615,12 @@ no-provider unavailable state, safe Markdown, per-snapshot Postgres persistence
 and deterministic regenerate/replace semantics. Ticket 43 adds read-only Quant
 chart annotations: validated ephemeral overlay specs derived from real
 active-chart bars, labelled Vela overlays with clear/undo and safe chart-change
-reset, and additive stub-model E2E coverage. These tickets do not bump the
-package version or publish v0.4.0 release notes; those belong to the M3 release
-ticket 45.
+reset, and additive stub-model E2E coverage. Ticket 44 adds the Pine strategy
+draft/plan card, server-side one-time Approval Gate, isolated network-none
+`pinets-worker` backtest sandbox, authoritative `BacktestRequest`/
+`BacktestResult` contract with golden backtest and chart trade markers. These
+tickets do not bump the package version or publish v0.4.0 release notes; those
+belong to the M3 release ticket 45.
 
 - [x] Local gates: `pnpm verify` (typecheck, lint, full Vitest suite, build,
   bundle budget, license boundary, secret scan). Merged ticket 40–43
@@ -747,6 +750,74 @@ ticket 45.
   - [x] Local `pnpm verify` PASS (74 test files / 537 tests passed, 27 skipped
     locally; Postgres/E2E jobs in CI): shell + Market Pulse **98,156 B** gzip;
     lazy Chart route **550,619 B** gzip (budgets 300,000 B / 650,000 B).
+- [x] **Ticket 44 — Strategy draft, Approval Gate & server Backtest**:
+  - [x] `pine_draft` approval-class draft tool (advertised to Quant as
+    draft-only; reserved `backtest_run`/`watchlist_add` remain blocked) creates
+    a persisted plan card and pending one-time Approval Gate bound to plan hash
+    (code + symbol + timeframe + snapshot + parameters + cost model + initial
+    capital) via `quant_strategy_plans`/`quant_approvals`
+    (`0018_expand_quant_strategy` / `0019_contract_quant_strategy`). Single
+    symbol only, Pine v6 `strategy()` validation, bounded parameters/capital,
+    max 5,000 bars from validated market history, content snapshot identity,
+    no execution before explicit Admin approval.
+  - [x] Approval endpoints `GET/POST /api/quant/approvals/:id(/approve|deny)`
+    and `GET /api/quant/backtests/:id` are Admin/Origin/`Sec-Fetch-Site`/CSRF
+    protected, `no-store`, 10-minute expiry via injected clock, single-use and
+    reject mismatched user/session/run/toolCallId/args/plan hash, denied,
+    expired, replayed or failed states with structured errors and audit
+    records (`approval.requested/approved/denied/expired/rejected`,
+    `backtest.queued/started/completed/failed`) without raw code/chat/secrets.
+  - [x] Approved execution only enqueues a `backtest_run` Postgres job
+    (`maxAttempts: 1`) and runs in the isolated AGPL `pinets-worker` sandbox:
+    separate AGPL image/SBOM, `pinets` profile, `network_mode: none`, no
+    secrets/DB env, non-root UID 1000, read-only rootfs + `/tmp` tmpfs,
+    `cap_drop: ALL`, `no-new-privileges:true`, explicit
+    `deploy/pinets-seccomp.json`, `pids_limit: 64`, 768 MB/1.0 CPU, spool-only
+    write access, concurrency 1, 60 s timeout kill and cancel markers. The
+    HTTP preview is split into `pinets-preview` on the internal core network
+    (`CHARTHEART_PINETS_ADDON_URL=http://pinets-preview:8090`, 256 MB/0.5 CPU).
+    Core worker/API code never imports or evaluates PineTS/scripts.
+  - [x] Strict `BacktestRequest`/`BacktestResult` contracts persist code,
+    parameters, symbol, timeframe, range, snapshot ID/hash+bars, cost model,
+    initial capital, engine `pinets 0.13.2` metadata, metrics (net/gross
+    profit, max drawdown amount/percent, win rate, profit factor, Sharpe,
+    Sortino, CAGR, final equity, trade counts), per-bar equity curve, trade
+    ledger (9,000 cap with explicit truncation warning), assumptions,
+    warnings, parity note and disclaimer. Worker validates request/approval/
+    result integrity and stores structured failures.
+  - [x] Quant UI renders safe Pine code, parameters/hashes, 10-minute expiry
+    countdown and explicit Approve/Deny controls (no actions when expired/
+    denied/used), authoritative running/result/error cards with metrics/equity/
+    trade table/warnings/engine metadata, reload persistence via server
+    bootstrap approvals/backtests, and distinct labelled server trade markers
+    on the active chart that reset on context/cell/layout changes and never mix
+    with the preview-only Pine iframe or persisted workspace drawings.
+  - [x] Tests/security/E2E: addon golden EMA cross backtest (exact metrics/
+    trades/equity/snapshot hash), request/bar/trade-cap validation and spool
+    timeout/cancel/invalid-request tests (`cd addons/pinets && npm test`);
+    shared contract/hash tests; server approval mismatch/expiry/single-use/
+    denial/enqueue tests; worker spool protocol/timeout/invalid-result/replay
+    tests; web parser/card/marker tests; compose/release hardening tests
+    asserting sandbox isolation, seccomp profile, limits and absence of
+    secrets/network/DB env; deterministic fixture scenarios `strategy-draft`/
+    `strategy-draft-invalid`; `e2e/charts-strategy-backtest.spec.ts` (CI starts
+    `--profile pinets`) covers tampered approval rejection, plan → approve →
+    isolated result → chat + chart markers → reload persistence → timeframe
+    reset, plus deny/expired/failed error paths and audit checks. Ticket 45
+    still owns Audit viewer/retention, Kill Switch and v0.4.0 release.
+  - [x] Local verification PASS: `pnpm verify` (typecheck, lint, 82 test files
+    passed / 12 skipped = 94 files; 580 tests passed / 30 skipped = 610 tests;
+    build, bundle budget, license-boundary and secret-scan PASS) and
+    `cd addons/pinets && npm ci && npm run typecheck && npm test` (preview
+    assets raw 2,674,242 B gzip **718,312 B**, budget 1,100,000 B; self-hosted
+    `pine-worker.js` raw 1,029,307 B gzip **273,089 B**, budget 600,000 B;
+    addon backtest/golden/sandbox tests **6/6 passed**). Bundle budgets: shell
+    + Market Pulse **128,786 B** gzip (budget 300,000 B, 42.9% used); lazy Chart
+    route incl. Quant panel/strategy cards/chart trade markers **559,506 B**
+    gzip (budget 650,000 B, 86.1% used). Docker Postgres integration and
+    Playwright E2E are verified in CI (`compose-smoke` stays core-only;
+    `e2e` starts `--profile pinets`).
+
 - [ ] M3 exit gates (Daily Brief, tools/audit, chart annotations, strategy/
   approval/backtest, audit viewer/kill switch, v0.4.0 release): ticket 45 owns
   v0.4.0 version/release notes; remaining M3 tickets still open.

@@ -8,6 +8,7 @@ separately packaged PineTS add-on.
 - The actual AGPL-3.0-only add-on now lives outside the pnpm workspace in
   [`addons/pinets`](../../addons/pinets): separate npm lockfile, `pinets-worker`
   image/Dockerfile, Compose profile `pinets`, LICENSE/NOTICE, browser preview
-  app and separate SBOM. This placeholder package contains no PineTS runtime
-  dependency and no execution logic; server-side backtests arrive in the Quant
-  milestone.
+  app and separate SBOM. The optional profile now starts both `pinets-preview`
+  (HTTP preview) and `pinets-worker` (isolated network-none spool backtest
+  sandbox). This placeholder package contains no PineTS runtime dependency and
+  no execution logic.

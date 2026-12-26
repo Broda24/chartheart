@@ -9,6 +9,13 @@ x-core-build: &core-build
 
 x-core-image: &core-image "chartheart-core:local"
 
+x-pinets-build: &pinets-build
+  context: ./addons/pinets
+  dockerfile: Dockerfile
+  args:
+    NODE_VERSION: "26"
+    VERSION: "0.3.0"
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -105,7 +112,11 @@ services:
       WORKER_POLL_INTERVAL_MS: ${WORKER_POLL_INTERVAL_MS:-500}
       WORKER_HEARTBEAT_INTERVAL_MS: ${WORKER_HEARTBEAT_INTERVAL_MS:-2000}
       WORKER_HEARTBEAT_TTL_MS: ${WORKER_HEARTBEAT_TTL_MS:-15000}
+      WORKER_BACKTEST_SPOOL_DIR: /var/lib/chartheart/backtest-spool
+      WORKER_BACKTEST_TIMEOUT_MS: ${WORKER_BACKTEST_TIMEOUT_MS:-60000}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+    volumes:
+      - backtest_spool:/var/lib/chartheart/backtest-spool
     depends_on:
       postgres:
         condition: service_healthy
@@ -125,21 +136,15 @@ services:
     memswap_limit: 512m
     stop_grace_period: 10s
 
-  # Optional AGPL-3.0-only PineTS preview add-on. Disabled by default: it only
-  # starts when the `pinets` profile is enabled explicitly, and the core image
-  # never contains PineTS packages. It receives no database/vault secrets and
-  # publishes no host port.
-  pinets-worker:
+  # Optional AGPL-3.0-only PineTS HTTP preview add-on (separate image/SBOM,
+  # disabled by default). Internal core network only, no secrets, no host port.
+  pinets-preview:
     image: chartheart-pinets:local
-    build:
-      context: ./addons/pinets
-      dockerfile: Dockerfile
-      args:
-        NODE_VERSION: "26"
-        VERSION: "0.3.0"
+    build: *pinets-build
     profiles:
       - pinets
     restart: unless-stopped
+    command: ["node", "server.mjs"]
     environment:
       NODE_ENV: production
       PORT: "8090"
@@ -155,6 +160,48 @@ services:
       timeout: 5s
       retries: 10
       start_period: 10s
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    stop_grace_period: 10s
+
+  # Approved server backtests execute ONLY in this isolated spool sandbox:
+  # network none, no secrets/DB env, non-root, read-only rootfs + tmpfs,
+  # cap_drop ALL, no-new-privileges, explicit seccomp profile, PID/CPU/RAM/time
+  # limits, concurrency 1, and only the shared spool volume mounted writable.
+  pinets-worker:
+    image: chartheart-pinets:local
+    build: *pinets-build
+    profiles:
+      - pinets
+    restart: unless-stopped
+    command: ["node", "sandbox.mjs"]
+    user: "1000:1000"
+    network_mode: "none"
+    environment:
+      NODE_ENV: production
+      SPOOL_DIR: /spool
+    volumes:
+      - backtest_spool:/spool
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./deploy/pinets-seccomp.json
+    pids_limit: 64
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "process.exit(require('node:fs').existsSync('/spool/inbox') ? 0 : 1)"
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
     mem_limit: 768m
     memswap_limit: 768m
     cpus: 1.0
@@ -166,6 +213,7 @@ networks:
 
 volumes:
   postgres_data:
+  backtest_spool:
 
 secrets:
   chartheart_vault_keyring:

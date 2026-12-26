@@ -605,13 +605,15 @@ describe("Quant chat with real AI SDK 7 provider instances over HTTP", () => {
         .map((tool) => tool.function?.name ?? tool.name ?? "")
         .filter((name) => name.length > 0)
         .sort();
-      expect(names).toEqual([...QUANT_AUTO_TOOL_NAMES].sort());
+      expect(names).toEqual([...QUANT_AUTO_TOOL_NAMES, "pine_draft"].sort());
       expect(names).not.toContain(QUANT_POLICY_GUARD_TOOL_NAME);
       for (const name of QUANT_FORBIDDEN_TOOL_NAMES) {
         expect(names).not.toContain(name);
       }
       for (const name of QUANT_APPROVAL_TOOL_NAMES) {
-        expect(names).not.toContain(name);
+        if (name !== "pine_draft") {
+          expect(names).not.toContain(name);
+        }
       }
     }
 

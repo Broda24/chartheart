@@ -1,17 +1,7 @@
-export const WORKER_SERVICE_ID = "worker" as const;
-
-export {
-  JOB_HANDLERS,
-  type JobHandler,
-  type JobHandlerContext,
-  type JobHandlers,
-} from "./handlers.js";
-
-export {
-  createPgWorkerQueue,
-  type WorkerQueuePort,
-} from "./queue.js";
-
+export { JOB_HANDLERS, createJobHandlers } from "./handlers.js";
+export type { JobHandler, JobHandlerContext, JobHandlers } from "./handlers.js";
+export { createPgWorkerQueue } from "./queue.js";
+export type { WorkerQueuePort } from "./queue.js";
 export {
   createWorkerRuntime,
   processNextJob,
@@ -19,3 +9,10 @@ export {
   type WorkerRuntime,
   type WorkerRuntimeOptions,
 } from "./runtime.js";
+export {
+  BacktestSpoolError,
+  SpoolBacktestClient,
+  createBacktestJobHandler,
+  ensureSpoolDirectories,
+  type SpoolBacktestClientOptions,
+} from "./backtest.js";

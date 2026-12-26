@@ -35,6 +35,12 @@ LABEL org.opencontainers.image.source="${SOURCE}" \
 ENV NODE_ENV=production
 ENV CHARTHEART_WEB_DIST=/app/apps/web/dist
 COPY --from=builder /app /app
+RUN mkdir -p /var/lib/chartheart/backtest-spool/inbox \
+      /var/lib/chartheart/backtest-spool/running \
+      /var/lib/chartheart/backtest-spool/results \
+      /var/lib/chartheart/backtest-spool/cancel \
+      /var/lib/chartheart/backtest-spool/tmp \
+    && chown -R node:node /var/lib/chartheart
 USER node
 EXPOSE 3000
 CMD ["node", "apps/server/dist/main.js"]

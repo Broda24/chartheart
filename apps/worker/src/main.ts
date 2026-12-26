@@ -3,12 +3,19 @@ import process from "node:process";
 import {
   clearWorkerHeartbeat,
   createDatabasePool,
+  createPostgresAuditStore,
+  createPostgresQuantStrategyStore,
   recordWorkerHeartbeat,
   runMigrations,
   waitForDatabase,
 } from "@chartheart/db";
 import { createLogger, parseWorkerConfig } from "@chartheart/shared";
 import type { Logger } from "@chartheart/shared";
+import {
+  SpoolBacktestClient,
+  createBacktestJobHandler,
+} from "./backtest.js";
+import { createJobHandlers } from "./handlers.js";
 import { createPgWorkerQueue } from "./queue.js";
 import { createWorkerRuntime } from "./runtime.js";
 
@@ -62,12 +69,28 @@ async function main(): Promise<void> {
     );
   });
   const queue = createPgWorkerQueue(pool);
+  const auditStore = createPostgresAuditStore(pool);
+  const quantStrategyStore = createPostgresQuantStrategyStore(pool);
+  const spool = new SpoolBacktestClient({
+    spoolDir: config.backtestSpoolDir,
+    timeoutMs: config.backtestTimeoutMs,
+  });
+  const handlers = createJobHandlers({
+    backtest_run: createBacktestJobHandler({
+      store: quantStrategyStore,
+      spool,
+      auditStore,
+      logger,
+      clock: () => new Date(),
+    }),
+  });
   const runtime = createWorkerRuntime({
     queue,
     workerId: config.workerId,
     pollIntervalMs: config.pollIntervalMs,
     heartbeatIntervalMs: config.heartbeatIntervalMs,
     logger,
+    handlers,
     heartbeat: async () => {
       await recordWorkerHeartbeat(pool, config.workerId, {
         pid: process.pid,
@@ -130,6 +153,8 @@ async function main(): Promise<void> {
         service: "worker",
         workerId: config.workerId,
         pollIntervalMs: config.pollIntervalMs,
+        backtestSpoolDir: config.backtestSpoolDir,
+        backtestTimeoutMs: config.backtestTimeoutMs,
       },
       "worker started",
     );

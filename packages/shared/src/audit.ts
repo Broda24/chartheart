@@ -30,6 +30,15 @@ export const AUDIT_ACTIONS = [
   "quant.daily_brief.completed",
   "quant.daily_brief.failed",
   "quant.daily_brief.unavailable",
+  "quant.approval.requested",
+  "quant.approval.approved",
+  "quant.approval.denied",
+  "quant.approval.expired",
+  "quant.approval.rejected",
+  "quant.backtest.queued",
+  "quant.backtest.started",
+  "quant.backtest.completed",
+  "quant.backtest.failed",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
@@ -130,6 +139,24 @@ export const auditMetadataSchema = z
     citationCount: z.number().int().min(0).max(64).optional(),
     gapCount: z.number().int().min(0).max(64).optional(),
     markdownChars: z.number().int().min(0).max(20_000).optional(),
+    planId: z.uuid().optional(),
+    approvalId: z.uuid().optional(),
+    backtestId: z.uuid().optional(),
+    planHash: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+    engineVersion: z
+      .string()
+      .min(1)
+      .max(32)
+      .regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/)
+      .optional(),
+    decision: z.enum(["approve", "deny"]).optional(),
+    timeframe: z.string().min(1).max(8).optional(),
+    barCount: z.number().int().min(0).max(5_000).optional(),
+    tradeCount: z.number().int().min(0).max(1_000_000).optional(),
+    codeChars: z.number().int().min(0).max(20_000).optional(),
   })
   .strict();
 

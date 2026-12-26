@@ -11,6 +11,7 @@ import type {
   ChartWorkspaceStore,
   QuantChatStore,
   QuantDailyBriefStore,
+  QuantStrategyStore,
   SecretVaultStore,
   WatchlistStore,
 } from "@chartheart/db";
@@ -39,6 +40,11 @@ import { QuantChatService } from "./quant/service.js";
 import { QuantDailyBriefService } from "./quant/daily-brief-service.js";
 import { registerQuantDailyBriefRoutes } from "./quant/daily-brief-routes.js";
 import type { QuantModelFactory } from "./quant/models.js";
+import {
+  QuantStrategyService,
+  type QuantBacktestJobEnqueuer,
+} from "./quant/strategy.js";
+import { registerQuantStrategyRoutes } from "./quant/strategy-routes.js";
 import { ProviderSettingsService, registerSettingsRoutes } from "./settings.js";
 
 export const SERVER_SERVICE_ID = "app" as const;
@@ -149,6 +155,25 @@ export {
   type QuantDailyBriefServiceOptions,
 } from "./quant/daily-brief-service.js";
 export {
+  DEFAULT_STRATEGY_COST_MODEL,
+  DEFAULT_STRATEGY_INITIAL_CAPITAL,
+  QuantStrategyService,
+  createQuantStrategyAuditMessage,
+  hashApprovalSession,
+  type QuantBacktestJobEnqueuer,
+  type QuantStrategyDraftResult,
+  type QuantStrategyServiceOptions,
+} from "./quant/strategy.js";
+export {
+  registerQuantStrategyRoutes,
+  type QuantStrategyRoutesOptions,
+} from "./quant/strategy-routes.js";
+export {
+  QUANT_APPROVAL_DRAFT_TOOL_NAMES,
+  pineDraftToolInputSchema,
+  pineDraftToolOutputSchema,
+} from "./quant/tools.js";
+export {
   registerQuantDailyBriefRoutes,
   type QuantDailyBriefRoutesOptions,
 } from "./quant/daily-brief-routes.js";
@@ -221,6 +246,8 @@ export interface BuildServerOptions {
   readonly chartLayoutStore?: ChartLayoutStore;
   readonly quantChatStore?: QuantChatStore;
   readonly quantDailyBriefStore?: QuantDailyBriefStore;
+  readonly quantStrategyStore?: QuantStrategyStore;
+  readonly enqueueBacktestJob?: QuantBacktestJobEnqueuer;
   readonly quantModelFactory?: QuantModelFactory;
   readonly marketDataService?: MarketDataService;
   readonly pinetsAddonUrl?: string;
@@ -338,6 +365,26 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
     });
   }
 
+  let quantStrategyService: QuantStrategyService | undefined;
+  if (options.quantStrategyStore !== undefined) {
+    quantStrategyService = new QuantStrategyService({
+      store: options.quantStrategyStore,
+      auditStore: options.auditStore,
+      clock,
+      logger,
+      ...(options.marketDataService === undefined
+        ? {}
+        : { marketDataService: options.marketDataService }),
+      ...(options.enqueueBacktestJob === undefined
+        ? {}
+        : { enqueueBacktestJob: options.enqueueBacktestJob }),
+    });
+    registerQuantStrategyRoutes(app, {
+      service: quantStrategyService,
+      logger,
+    });
+  }
+
   if (options.quantChatStore !== undefined) {
     const quantChatService = new QuantChatService({
       store: options.quantChatStore,
@@ -357,6 +404,9 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
       ...(options.watchlistStore === undefined
         ? {}
         : { watchlistStore: options.watchlistStore }),
+      ...(quantStrategyService === undefined
+        ? {}
+        : { strategyService: quantStrategyService }),
     });
     registerQuantRoutes(app, { service: quantChatService, logger });
   }

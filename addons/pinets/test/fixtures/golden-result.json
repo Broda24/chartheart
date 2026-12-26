@@ -1,0 +1,680 @@
+{
+  "schemaVersion": 1,
+  "kind": "server_backtest",
+  "backtestId": "11111111-1111-4111-8111-111111111111",
+  "approvalId": "22222222-2222-4222-8222-222222222222",
+  "planId": "33333333-3333-4333-8333-333333333333",
+  "runId": "44444444-4444-4444-8444-444444444444",
+  "threadId": "55555555-5555-4555-8555-555555555555",
+  "planHash": "0800fcbd8eab3a8d0fb91f83b2f9ac4dae12203e79753719b1e97420c20fab7f",
+  "requestHash": "70fe26e0048eccd80964fa8ff492cafa95b6e0fc95fe81c35176b9b7c7207191",
+  "symbol": "BTC-USD",
+  "timeframe": "1h",
+  "rangePreset": "1M",
+  "engine": {
+    "name": "pinets",
+    "version": "0.13.2",
+    "runtime": "pinets-broker-emulator",
+    "contractVersion": 1
+  },
+  "metrics": {
+    "netProfit": "249.63",
+    "grossProfit": "189.74",
+    "maxDrawdown": {
+      "amount": "198.32",
+      "percent": 1.9123
+    },
+    "winRate": 66.67,
+    "profitFactor": 11.0159,
+    "sharpe": 10.6734,
+    "sortino": 17.7414,
+    "cagrPercent": 373.4788,
+    "finalEquity": "10249.63",
+    "totalTrades": 3,
+    "winningTrades": 2,
+    "losingTrades": 1
+  },
+  "equityCurve": [
+    {
+      "timestampMs": 1798000000000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798003600000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798007200000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798010800000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798014400000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798018000000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798021600000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798025200000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798028800000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798032400000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798036000000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798039600000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798043200000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798046800000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798050400000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798054000000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798057600000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798061200000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798064800000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798068400000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798072000000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798075600000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798079200000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798082800000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798086400000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798090000000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798093600000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798097200000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798100800000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798104400000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798108000000,
+      "equity": "10000.00"
+    },
+    {
+      "timestampMs": 1798111600000,
+      "equity": "10031.50"
+    },
+    {
+      "timestampMs": 1798115200000,
+      "equity": "10063.72"
+    },
+    {
+      "timestampMs": 1798118800000,
+      "equity": "10094.98"
+    },
+    {
+      "timestampMs": 1798122400000,
+      "equity": "10124.32"
+    },
+    {
+      "timestampMs": 1798126000000,
+      "equity": "10150.05"
+    },
+    {
+      "timestampMs": 1798129600000,
+      "equity": "10171.45"
+    },
+    {
+      "timestampMs": 1798133200000,
+      "equity": "10187.57"
+    },
+    {
+      "timestampMs": 1798136800000,
+      "equity": "10197.91"
+    },
+    {
+      "timestampMs": 1798140400000,
+      "equity": "10201.75"
+    },
+    {
+      "timestampMs": 1798144000000,
+      "equity": "10199.11"
+    },
+    {
+      "timestampMs": 1798147600000,
+      "equity": "10189.97"
+    },
+    {
+      "timestampMs": 1798151200000,
+      "equity": "10175.06"
+    },
+    {
+      "timestampMs": 1798154800000,
+      "equity": "10154.38"
+    },
+    {
+      "timestampMs": 1798158400000,
+      "equity": "10129.37"
+    },
+    {
+      "timestampMs": 1798162000000,
+      "equity": "10100.76"
+    },
+    {
+      "timestampMs": 1798165600000,
+      "equity": "10069.74"
+    },
+    {
+      "timestampMs": 1798169200000,
+      "equity": "10064.43"
+    },
+    {
+      "timestampMs": 1798172800000,
+      "equity": "10064.43"
+    },
+    {
+      "timestampMs": 1798176400000,
+      "equity": "10064.43"
+    },
+    {
+      "timestampMs": 1798180000000,
+      "equity": "10064.43"
+    },
+    {
+      "timestampMs": 1798183600000,
+      "equity": "10064.43"
+    },
+    {
+      "timestampMs": 1798187200000,
+      "equity": "10064.43"
+    },
+    {
+      "timestampMs": 1798190800000,
+      "equity": "10064.43"
+    },
+    {
+      "timestampMs": 1798194400000,
+      "equity": "10064.43"
+    },
+    {
+      "timestampMs": 1798198000000,
+      "equity": "10064.43"
+    },
+    {
+      "timestampMs": 1798201600000,
+      "equity": "10064.43"
+    },
+    {
+      "timestampMs": 1798205200000,
+      "equity": "10064.43"
+    },
+    {
+      "timestampMs": 1798208800000,
+      "equity": "10064.43"
+    },
+    {
+      "timestampMs": 1798212400000,
+      "equity": "10064.43"
+    },
+    {
+      "timestampMs": 1798216000000,
+      "equity": "10064.43"
+    },
+    {
+      "timestampMs": 1798219600000,
+      "equity": "10064.43"
+    },
+    {
+      "timestampMs": 1798223200000,
+      "equity": "10104.19"
+    },
+    {
+      "timestampMs": 1798226800000,
+      "equity": "10145.85"
+    },
+    {
+      "timestampMs": 1798230400000,
+      "equity": "10187.28"
+    },
+    {
+      "timestampMs": 1798234000000,
+      "equity": "10227.51"
+    },
+    {
+      "timestampMs": 1798237600000,
+      "equity": "10265.13"
+    },
+    {
+      "timestampMs": 1798241200000,
+      "equity": "10298.70"
+    },
+    {
+      "timestampMs": 1798244800000,
+      "equity": "10327.74"
+    },
+    {
+      "timestampMs": 1798248400000,
+      "equity": "10351.07"
+    },
+    {
+      "timestampMs": 1798252000000,
+      "equity": "10368.21"
+    },
+    {
+      "timestampMs": 1798255600000,
+      "equity": "10370.83"
+    },
+    {
+      "timestampMs": 1798259200000,
+      "equity": "10367.02"
+    },
+    {
+      "timestampMs": 1798262800000,
+      "equity": "10356.55"
+    },
+    {
+      "timestampMs": 1798266400000,
+      "equity": "10339.88"
+    },
+    {
+      "timestampMs": 1798270000000,
+      "equity": "10317.98"
+    },
+    {
+      "timestampMs": 1798273600000,
+      "equity": "10291.32"
+    },
+    {
+      "timestampMs": 1798277200000,
+      "equity": "10261.08"
+    },
+    {
+      "timestampMs": 1798280800000,
+      "equity": "10228.70"
+    },
+    {
+      "timestampMs": 1798284400000,
+      "equity": "10195.13"
+    },
+    {
+      "timestampMs": 1798288000000,
+      "equity": "10189.74"
+    },
+    {
+      "timestampMs": 1798291600000,
+      "equity": "10189.74"
+    },
+    {
+      "timestampMs": 1798295200000,
+      "equity": "10189.74"
+    },
+    {
+      "timestampMs": 1798298800000,
+      "equity": "10189.74"
+    },
+    {
+      "timestampMs": 1798302400000,
+      "equity": "10189.74"
+    },
+    {
+      "timestampMs": 1798306000000,
+      "equity": "10189.74"
+    },
+    {
+      "timestampMs": 1798309600000,
+      "equity": "10189.74"
+    },
+    {
+      "timestampMs": 1798313200000,
+      "equity": "10189.74"
+    },
+    {
+      "timestampMs": 1798316800000,
+      "equity": "10189.74"
+    },
+    {
+      "timestampMs": 1798320400000,
+      "equity": "10189.74"
+    },
+    {
+      "timestampMs": 1798324000000,
+      "equity": "10189.74"
+    },
+    {
+      "timestampMs": 1798327600000,
+      "equity": "10189.74"
+    },
+    {
+      "timestampMs": 1798331200000,
+      "equity": "10189.74"
+    },
+    {
+      "timestampMs": 1798334800000,
+      "equity": "10189.74"
+    },
+    {
+      "timestampMs": 1798338400000,
+      "equity": "10189.74"
+    },
+    {
+      "timestampMs": 1798342000000,
+      "equity": "10214.73"
+    },
+    {
+      "timestampMs": 1798345600000,
+      "equity": "10238.79"
+    },
+    {
+      "timestampMs": 1798349200000,
+      "equity": "10260.28"
+    },
+    {
+      "timestampMs": 1798352800000,
+      "equity": "10278.03"
+    },
+    {
+      "timestampMs": 1798356400000,
+      "equity": "10291.11"
+    },
+    {
+      "timestampMs": 1798360000000,
+      "equity": "10298.59"
+    },
+    {
+      "timestampMs": 1798363600000,
+      "equity": "10299.99"
+    },
+    {
+      "timestampMs": 1798367200000,
+      "equity": "10295.08"
+    },
+    {
+      "timestampMs": 1798370800000,
+      "equity": "10283.41"
+    },
+    {
+      "timestampMs": 1798374400000,
+      "equity": "10265.42"
+    },
+    {
+      "timestampMs": 1798378000000,
+      "equity": "10241.36"
+    },
+    {
+      "timestampMs": 1798381600000,
+      "equity": "10211.69"
+    },
+    {
+      "timestampMs": 1798385200000,
+      "equity": "10177.83"
+    },
+    {
+      "timestampMs": 1798388800000,
+      "equity": "10172.51"
+    },
+    {
+      "timestampMs": 1798392400000,
+      "equity": "10172.51"
+    },
+    {
+      "timestampMs": 1798396000000,
+      "equity": "10172.51"
+    },
+    {
+      "timestampMs": 1798399600000,
+      "equity": "10172.51"
+    },
+    {
+      "timestampMs": 1798403200000,
+      "equity": "10172.51"
+    },
+    {
+      "timestampMs": 1798406800000,
+      "equity": "10172.51"
+    },
+    {
+      "timestampMs": 1798410400000,
+      "equity": "10172.51"
+    },
+    {
+      "timestampMs": 1798414000000,
+      "equity": "10172.51"
+    },
+    {
+      "timestampMs": 1798417600000,
+      "equity": "10172.51"
+    },
+    {
+      "timestampMs": 1798421200000,
+      "equity": "10172.51"
+    },
+    {
+      "timestampMs": 1798424800000,
+      "equity": "10172.51"
+    },
+    {
+      "timestampMs": 1798428400000,
+      "equity": "10172.51"
+    },
+    {
+      "timestampMs": 1798432000000,
+      "equity": "10172.51"
+    },
+    {
+      "timestampMs": 1798435600000,
+      "equity": "10172.51"
+    },
+    {
+      "timestampMs": 1798439200000,
+      "equity": "10172.51"
+    },
+    {
+      "timestampMs": 1798442800000,
+      "equity": "10172.51"
+    },
+    {
+      "timestampMs": 1798446400000,
+      "equity": "10172.51"
+    },
+    {
+      "timestampMs": 1798450000000,
+      "equity": "10172.51"
+    },
+    {
+      "timestampMs": 1798453600000,
+      "equity": "10172.51"
+    },
+    {
+      "timestampMs": 1798457200000,
+      "equity": "10205.89"
+    },
+    {
+      "timestampMs": 1798460800000,
+      "equity": "10238.00"
+    },
+    {
+      "timestampMs": 1798464400000,
+      "equity": "10267.33"
+    },
+    {
+      "timestampMs": 1798468000000,
+      "equity": "10292.87"
+    },
+    {
+      "timestampMs": 1798471600000,
+      "equity": "10313.10"
+    },
+    {
+      "timestampMs": 1798475200000,
+      "equity": "10327.76"
+    },
+    {
+      "timestampMs": 1798478800000,
+      "equity": "10335.85"
+    },
+    {
+      "timestampMs": 1798482400000,
+      "equity": "10337.12"
+    },
+    {
+      "timestampMs": 1798486000000,
+      "equity": "10331.55"
+    },
+    {
+      "timestampMs": 1798489600000,
+      "equity": "10319.42"
+    },
+    {
+      "timestampMs": 1798493200000,
+      "equity": "10301.21"
+    },
+    {
+      "timestampMs": 1798496800000,
+      "equity": "10277.70"
+    },
+    {
+      "timestampMs": 1798500400000,
+      "equity": "10249.63"
+    }
+  ],
+  "trades": [
+    {
+      "id": "trade_1",
+      "side": "long",
+      "entryTimestampMs": 1798111600000,
+      "exitTimestampMs": 1798169200000,
+      "entryPrice": "103.86",
+      "exitPrice": "106.75",
+      "quantity": "24.046817",
+      "pnl": "64.43",
+      "pnlPercent": 2.5798,
+      "commission": "5.06",
+      "entryBarIndex": 31,
+      "exitBarIndex": 47,
+      "reason": "Close entry(s) order Long"
+    },
+    {
+      "id": "trade_2",
+      "side": "long",
+      "entryTimestampMs": 1798223200000,
+      "exitTimestampMs": 1798288000000,
+      "entryPrice": "105.58",
+      "exitPrice": "111.06",
+      "quantity": "23.807483",
+      "pnl": "125.31",
+      "pnlPercent": 4.9852,
+      "commission": "5.16",
+      "entryBarIndex": 62,
+      "exitBarIndex": 80,
+      "reason": "Close entry(s) order Long"
+    },
+    {
+      "id": "trade_3",
+      "side": "long",
+      "entryTimestampMs": 1798342000000,
+      "exitTimestampMs": 1798388800000,
+      "entryPrice": "108.95",
+      "exitPrice": "108.43",
+      "quantity": "23.358326",
+      "pnl": "-17.22",
+      "pnlPercent": -0.6768,
+      "commission": "5.08",
+      "entryBarIndex": 95,
+      "exitBarIndex": 108,
+      "reason": "Close entry(s) order Long"
+    }
+  ],
+  "tradesTruncated": false,
+  "totalClosedTrades": 3,
+  "assumptions": [
+    "Single-symbol OHLCV only; all approved snapshot bars are passed to the engine and strategy calc_bars_count is ignored.",
+    "Fills use the PineTS broker emulator OHLC bar-path assumptions; intrabar tick order is approximated.",
+    "The approved initial capital, commission percent and slippage ticks override the script declaration values.",
+    "Metrics are computed deterministically from the closed-trade ledger and the bar-close mark-to-market equity curve with a 0 risk-free rate; Sharpe/Sortino are annualized from bar returns and CAGR uses elapsed snapshot time."
+  ],
+  "warnings": [
+    "Strategy ended with 1 open position(s); their mark-to-market P&L is included in equity and net profit but not in the closed-trade ledger."
+  ],
+  "parityNote": "Single-symbol OHLCV simulation using the pinned PineTS 0.13.2 broker emulator in the isolated addon sandbox. TradingView parity is not guaranteed: OCA orders, margin liquidation, commission rounding and broker-emulator intrabar ordering can differ. Browser Pine preview results are preview-only and are never merged with this server result.",
+  "disclaimer": "Simulation only, not a TradingView parity guarantee and not investment advice.",
+  "data": {
+    "snapshotId": "sha256:de1f96b10f64695f6d9ba4fe5926381dc9ebdcfdfa968b3a2bd4b25ad71dda08",
+    "snapshotHash": "de1f96b10f64695f6d9ba4fe5926381dc9ebdcfdfa968b3a2bd4b25ad71dda08",
+    "symbol": "BTC-USD",
+    "timeframe": "1h",
+    "rangePreset": "1M",
+    "source": "coinbase",
+    "sourceLabel": "Coinbase",
+    "venue": "Coinbase",
+    "precision": 2,
+    "currency": "USD",
+    "tickSize": "0.01",
+    "delayTier": "real-time",
+    "asOf": "2026-12-25T10:00:00.000Z",
+    "fetchedAt": "2026-12-25T10:00:01.000Z",
+    "dataOrigin": "provider",
+    "demoLabel": null,
+    "barCount": 140,
+    "earliestTimestampMs": 1798000000000,
+    "latestTimestampMs": 1798500400000
+  }
+}

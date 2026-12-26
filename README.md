@@ -14,8 +14,11 @@ milestone.
 > Daily Brief on Market Pulse with validated snapshot identity, safe Markdown,
 > Postgres persistence and explicit no-provider unavailable state; ticket 43
 > adds validated ephemeral Quant chart annotations with clear/undo and safe
-> chart-change reset; v0.4.0
-> release gates remain for later M3 tickets). M2 adds the lazy Vela™ chart workspace
+> chart-change reset; ticket 44 adds the Pine strategy draft plan card,
+> one-time server-side Approval Gate, server-authoritative backtests in an
+> isolated network-none AGPL `pinets-worker` sandbox with deterministic
+> metrics/equity/trade ledger, chat results and chart trade markers; v0.4.0
+> release gates remain for ticket 45). M2 adds the lazy Vela™ chart workspace
 > with validated Coinbase/Alpaca bridges, live SSE, cross-market search,
 > indicators/drawings/object tree, Watchlist/Data Window/News panels,
 > per-Operator Postgres workspace persistence, 2×2 multi-chart grid with shared
@@ -57,10 +60,10 @@ milestone.
 | `packages/shared` | Shared contracts, Zod schemas, env config and pino logging |
 | `packages/db` | Postgres pool, expand/contract migrations, job queue, heartbeat and CLI |
 | `packages/widget-catalog` | Governed widget catalog placeholder (empty registry) |
-| `services/pinets-worker` | Core-workspace placeholder for the optional PineTS worker; contains no PineTS runtime dependency |
+| `services/pinets-worker` | Core-workspace placeholder for the optional PineTS add-on; contains no PineTS runtime dependency or execution logic |
 | `addons/pinets` | **Separate AGPL-3.0-only optional PineTS add-on** (outside pnpm workspace): own npm lockfile, Vite preview app, self-hosted worker, static/health server, Dockerfile, LICENSE/NOTICE and build checks |
 | `deploy/` | Shared core container Dockerfile (OCI labels) and Compose operations documentation |
-| `compose.yaml` | Core stack (`app`, `worker`, `postgres`) for local builds plus optional `pinets-worker` under disabled-by-default profile `pinets` |
+| `compose.yaml` | Core stack (`app`, `worker`, `postgres`) for local builds plus optional AGPL `pinets-preview` (HTTP preview) and `pinets-worker` (network-none backtest sandbox) under disabled-by-default profile `pinets` |
 | `compose.release.yaml` | Clean-host release stack using published GHCR images (no build); optional add-on image/profile disabled by default |
 | `scripts/` | Compose smoke check, release checks (metadata, install, add-on image, bundle budget, license boundary, SBOM boundary), secret scan and GitHub hardening verifier |
 | `docs/releases/` | Milestone release notes and gate evidence (`v0.1.0.md`, `v0.2.0.md`, `v0.3.0.md`) |
@@ -598,6 +601,87 @@ capability:
   new scenarios. Local `pnpm verify` PASS: shell + Market Pulse **98,156 B**
   gzip and lazy Chart route **550,619 B** gzip (budgets 300,000 B / 650,000 B).
 
+### Strategy draft, Approval Gate and server backtest (M3 ticket 44)
+
+Ticket 44 completes the Quant research-to-backtest slice without adding any
+order-execution or write capability:
+
+- **Pine strategy draft & plan card**: `pine_draft` is an approval-class tool
+  advertised to Quant as a draft-only handler (the reserved `backtest_run` and
+  `watchlist_add` tools stay blocked). It validates a single-symbol Pine v6
+  `strategy()` script (bounded 12,000 chars; `import` and multi-symbol
+  `request.*` rejected), bounded parameters/cost model/initial capital and
+  single-symbol symbol/timeframe/range selection, loads a validated chart
+  history snapshot (bounded 5,000 bars) with content identity
+  (`createSnapshotIdentity`/SHA-256 over bars + metadata) and persists the plan
+  plus a pending approval. It emits a typed `data-quant-strategy-plan` part
+  alongside the existing receipts/plan card and never executes code.
+- **Server-side one-time Approval Gate**: expand/contract migrations
+  `0018_expand_quant_strategy` / `0019_contract_quant_strategy` add
+  `quant_strategy_plans`, `quant_approvals` and `quant_backtests`.
+  Approvals expire after 10 minutes (injected clock), are single-use and are
+  bound to Admin operator + session hash + thread/run + toolCallId + args hash
+  + plan hash (code + symbol + timeframe + snapshot + parameters + cost model +
+  initial capital). `POST /api/quant/approvals/:id/approve|deny` (Admin session,
+  Origin/`Sec-Fetch-Site`/CSRF, no-store, bounded body) requires the exact
+  proof; mismatched user/session/run/toolCall/args/plan, denial, expiry,
+  replay or failed approvals are rejected with structured errors and audited
+  (`approval.requested/approved/denied/expired/rejected`, `backtest.queued/started/completed/failed`)
+  without raw code, chat or secrets. Only an approved decision atomically
+  creates a queued `backtest_run` Postgres job (attempts 1).
+- **Isolated AGPL backtest sandbox**: the optional `pinets` profile now runs
+  two services from the same separate AGPL-3.0-only image/SBOM:
+  `pinets-preview` (existing opt-in browser preview on the internal `core`
+  network, `http://pinets-preview:8090`) and `pinets-worker` (execution-only
+  sandbox with `network_mode: none`, no secrets/DB env, non-root UID 1000,
+  `read_only` rootfs + `/tmp` tmpfs, `cap_drop: ALL`, `no-new-privileges:true`,
+  explicit `deploy/pinets-seccomp.json`, `pids_limit: 64`, 768 MB, 1.0 CPU,
+  10 s stop grace). The core worker writes bounded request JSON atomically to
+  the shared named `backtest_spool` volume; the sandbox claims one request at a
+  time (concurrency 1), runs the pinned `pinets` 0.13.2 broker emulator in a
+  killable child with a 60 s timeout, supports cancel markers, validates
+  request/plan/snapshot hashes and writes atomic bounded result files. Core
+  worker code never imports/evaluates PineTS or generated scripts.
+- **Authoritative `BacktestRequest`/`BacktestResult` contract**:
+  `packages/shared/src/backtest.ts` defines strict Zod contracts persisting
+  code/parameters, symbol, timeframe, range, snapshot ID/hash + bars, cost
+  model, initial capital and engine/assumptions metadata, and returning
+  metrics (net/gross profit, max drawdown amount/percent, win rate, profit
+  factor, Sharpe, Sortino, CAGR, final equity, trade counts), per-bar equity
+  curve, bounded trade ledger (max 9,000 with explicit truncation flag/warning),
+  warnings, assumptions, engine `pinets 0.13.2` metadata, snapshot/bar coverage
+  and the parity/disclaimer note. The worker re-verifies request integrity,
+  approval state, result identity/schema and persists result/failure state with
+  audit events and sanitized errors.
+- **UI & chart trade markers**: the Quant panel renders the Pine code safely in
+  `<pre><code>`, parameters, plan/snapshot hashes, 10-minute expiry countdown
+  and explicit Approve/Deny actions (no actions when expired/denied/used,
+  clear errors and status refresh). Approved runs show queued/running/failed/
+  succeeded server result cards with authoritative engine metadata, metrics,
+  equity curve, warnings, assumptions/parity note and bounded trade table.
+  Results persist in chat across reload (server bootstrap returns approvals and
+  backtests) and succeeded trades render as distinct labelled Vela chart
+  markers (`SrvBT …`, authoritative bar, trade list, Clear server markers) that
+  reset on symbol/timeframe/range/cell/layout changes and are never mixed with
+  the preview-only Pine iframe or persisted workspace drawings.
+- **Fixtures, golden & E2E**: the test-only `scripts/ai-fixture-server.mjs`
+  adds deterministic `strategy-draft` and `strategy-draft-invalid` scenarios;
+  production Compose stays fixture-free. `e2e/charts-strategy-backtest.spec.ts`
+  (runs after `auth.spec.ts`, CI starts `--profile pinets`) covers plan →
+  tampered-approval rejection → approve → isolated sandbox result → chat +
+  chart trade markers → reload persistence → timeframe reset, plus explicit
+  deny, expired approval and failing-script error flows with DB/audit checks.
+  Addon tests (`cd addons/pinets && npm test`) include a deterministic golden
+  EMA cross backtest asserting exact metrics/trades/equity/snapshot hash, bar
+  and 9,000-trade caps, script/request validation, timeout/cancel sandbox
+  behavior; server/worker/shared/db tests cover schema/hash bindings, approval
+  mismatch/expiry/single-use/denial, worker spool protocol and job failure
+  handling; compose/release tests verify sandbox hardening and no secrets.
+- **Verification status**: ticket 44 adds no version bump or v0.4.0 notes
+  (ticket 45 owns Audit viewer, Kill Switch and the v0.4.0 release). Local
+  verification details and measurements are recorded in
+  [`docs/operations/release-gates.md`](docs/operations/release-gates.md).
+
 ### Coinbase live quote on minimal Market Pulse
 
 The authenticated home route `/` is the minimal **Market Pulse** view. It shows
@@ -997,7 +1081,7 @@ validation/display foundation (`packages/shared/src/market-snapshot.ts`,
   caps (768 MB, 1.0 CPU; internal `core` network only, no host ports, no
   vault/DB secrets). Core manifests, `pnpm-lock.yaml`, core Dockerfile/build
   context/image and core SBOM contain no PineTS runtime. Set
-  `CHARTHEART_PINETS_ADDON_URL=http://pinets-worker:8090` and start with
+  `CHARTHEART_PINETS_ADDON_URL=http://pinets-preview:8090` and start with
   `--profile pinets` to opt in; `GET /api/market/chart/pinets/status` stays
   `disabled` otherwise. The Charts workspace shows a clearly labelled
   `PineTS preview · AGPL-3.0-only · opt-in` panel; only after the Operator
@@ -1020,7 +1104,7 @@ validation/display foundation (`packages/shared/src/market-snapshot.ts`,
   input length cap, timeouts, worker restart on timeout and sanitised
   `role=alert` errors (no stack/paths/secrets). Preview only — no server
   backtests yet. Verify with `e2e/charts-pinets.spec.ts` (CI E2E runs
-  `--profile pinets` with `CHARTHEART_PINETS_ADDON_URL=http://pinets-worker:8090`;
+  `--profile pinets` with `CHARTHEART_PINETS_ADDON_URL=http://pinets-preview:8090`;
   `compose.e2e.yaml` leaves the URL empty when core-only), `scripts/verify-pinets-image.mjs`,
   `scripts/check-license-boundary.mjs` and `scripts/check-sbom-boundary.mjs`.
 - **Chart fixtures & tests**: `scripts/coinbase-fixture-server.mjs` exposes

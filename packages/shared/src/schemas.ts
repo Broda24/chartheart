@@ -1,4 +1,11 @@
 import { z } from "zod";
+import {
+  BACKTEST_JOB_SCHEMA_VERSION,
+  backtestJobPayloadSchema,
+  backtestJobResultSchema,
+  type BacktestJobPayload,
+  type BacktestJobResult,
+} from "./backtest.js";
 import { APP_NAME } from "./constants.js";
 
 export const healthCheckSchema = z
@@ -20,7 +27,7 @@ export const healthResponseSchema = z
 
 export type HealthResponse = z.infer<typeof healthResponseSchema>;
 
-export const JOB_TYPES = ["smoke"] as const;
+export const JOB_TYPES = ["smoke", "backtest_run"] as const;
 
 export type JobType = (typeof JOB_TYPES)[number];
 
@@ -51,14 +58,16 @@ export type SmokeJobResult = z.infer<typeof smokeJobResultSchema>;
 
 export const jobPayloadSchemas: Record<JobType, z.ZodType> = {
   smoke: smokeJobPayloadSchema,
+  backtest_run: backtestJobPayloadSchema,
 };
 
 export const jobResultSchemas: Record<JobType, z.ZodType> = {
   smoke: smokeJobResultSchema,
+  backtest_run: backtestJobResultSchema,
 };
 
-export type JobPayload = z.infer<typeof smokeJobPayloadSchema>;
-export type JobResult = z.infer<typeof smokeJobResultSchema>;
+export type JobPayload = SmokeJobPayload | BacktestJobPayload;
+export type JobResult = SmokeJobResult | BacktestJobResult;
 
 export function parseJobPayload(type: JobType, payload: unknown): JobPayload {
   return jobPayloadSchemas[type].parse(payload) as JobPayload;
@@ -90,3 +99,11 @@ export const jobRecordSchema = z
   .strict();
 
 export type JobRecord = z.infer<typeof jobRecordSchema>;
+
+export {
+  BACKTEST_JOB_SCHEMA_VERSION,
+  backtestJobPayloadSchema,
+  backtestJobResultSchema,
+  type BacktestJobPayload,
+  type BacktestJobResult,
+};

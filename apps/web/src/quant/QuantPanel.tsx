@@ -11,10 +11,15 @@ import {
 import { ApiError } from "../api";
 import {
   createQuantThread,
+  fetchQuantBacktest,
   fetchQuantChat,
   streamQuantChat,
   type QuantUserMessageRequest,
 } from "./quant-api";
+import {
+  QuantBacktestCard,
+  QuantStrategyPlanCard,
+} from "./QuantStrategyCard";
 import {
   MAX_QUANT_MESSAGE_CHARS,
   describeQuantSelection,
@@ -22,9 +27,13 @@ import {
   quantMessageChartAnnotations,
   quantMessagePlanCard,
   quantMessageProviderMeta,
+  quantMessageStrategyPlans,
   quantMessageText,
   quantMessageToolReceipts,
   selectionKey,
+  type BacktestResult,
+  type QuantApproval,
+  type QuantBacktest,
   type QuantChartAnnotations,
   type QuantChartContext,
   type QuantChatBootstrap,
@@ -33,6 +42,7 @@ import {
   type QuantModelCatalog,
   type QuantModelSelection,
   type QuantPlanCard,
+  type QuantStrategyPlan,
   type QuantStreamChunk,
   type QuantToolCitation,
   type QuantToolReceipt,
@@ -139,6 +149,7 @@ export function QuantPanel({
   csrfToken,
   context,
   onChartAnnotations,
+  onServerBacktestResult,
   onClose,
   onRefreshSession,
   onNavigate,
@@ -146,6 +157,7 @@ export function QuantPanel({
   readonly csrfToken?: string;
   readonly context: QuantChartContext;
   readonly onChartAnnotations?: (document: QuantChartAnnotations) => void;
+  readonly onServerBacktestResult?: (result: BacktestResult | null) => void;
   readonly onClose: () => void;
   readonly onRefreshSession?: () => Promise<void>;
   readonly onNavigate?: (to: string) => void;
@@ -162,6 +174,12 @@ export function QuantPanel({
   const [messages, setMessages] = useState<readonly QuantMessage[]>([]);
   const [catalog, setCatalog] = useState<QuantModelCatalog | null>(null);
   const [invalidMessageCount, setInvalidMessageCount] = useState(0);
+  const [approvalsById, setApprovalsById] = useState<
+    Readonly<Record<string, QuantApproval>>
+  >({});
+  const [backtestsById, setBacktestsById] = useState<
+    Readonly<Record<string, QuantBacktest>>
+  >({});
   const [selection, setSelection] = useState<QuantModelSelection>(
     readStoredSelection,
   );
@@ -178,6 +196,8 @@ export function QuantPanel({
   const mountedRef = useRef(true);
   const onChartAnnotationsRef = useRef(onChartAnnotations);
   onChartAnnotationsRef.current = onChartAnnotations;
+  const onServerBacktestResultRef = useRef(onServerBacktestResult);
+  onServerBacktestResultRef.current = onServerBacktestResult;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -193,6 +213,16 @@ export function QuantPanel({
     setMessages(bootstrap.messages);
     setCatalog(bootstrap.catalog);
     setInvalidMessageCount(bootstrap.invalidMessageCount);
+    setApprovalsById(
+      Object.fromEntries(
+        (bootstrap.approvals ?? []).map((entry) => [entry.id, entry]),
+      ),
+    );
+    setBacktestsById(
+      Object.fromEntries(
+        (bootstrap.backtests ?? []).map((entry) => [entry.id, entry]),
+      ),
+    );
   }, []);
 
   const load = useCallback(async (): Promise<void> => {
@@ -368,6 +398,38 @@ export function QuantPanel({
           }),
         );
         onChartAnnotationsRef.current?.(chunk.data);
+        return;
+      }
+      case "data-quant-strategy-plan": {
+        const assistantId = activeAssistantIdRef.current;
+        if (assistantId === null) {
+          return;
+        }
+        setMessages((current) =>
+          withAssistantUpdate(current, assistantId, (message) => {
+            const withoutExisting = message.parts.filter(
+              (part) =>
+                !(
+                  part.type === "data-quant-strategy-plan" &&
+                  part.id === chunk.id
+                ),
+            );
+            const nextParts = [
+              ...withoutExisting,
+              {
+                type: "data-quant-strategy-plan" as const,
+                id: chunk.id,
+                data: chunk.data,
+              },
+            ];
+            return { ...message, parts: nextParts.slice(0, 64) };
+          }),
+        );
+        setApprovalsById((previous) =>
+          previous[chunk.data.approval.id] === undefined
+            ? { ...previous, [chunk.data.approval.id]: chunk.data.approval }
+            : previous,
+        );
         return;
       }
       case "text-start": {
@@ -677,6 +739,8 @@ export function QuantPanel({
       }
       setThread(created);
       setMessages([]);
+      setApprovalsById({});
+      setBacktestsById({});
     } catch (createError) {
       if (!mountedRef.current) {
         return;
@@ -704,6 +768,164 @@ export function QuantPanel({
     setSelection(parsed);
     persistSelection(parsed);
   };
+
+  const handleStrategyUpdate = useCallback(
+    (approval: QuantApproval, backtest: QuantBacktest | null): void => {
+      setApprovalsById((previous) => ({
+        ...previous,
+        [approval.id]: approval,
+      }));
+      if (backtest !== null) {
+        setBacktestsById((previous) => ({
+          ...previous,
+          [backtest.id]: backtest,
+        }));
+      }
+    },
+    [],
+  );
+
+  const activeBacktestIds = useMemo(
+    () =>
+      Object.values(backtestsById)
+        .filter(
+          (entry) => entry.status === "queued" || entry.status === "running",
+        )
+        .map((entry) => entry.id)
+        .sort()
+        .join(","),
+    [backtestsById],
+  );
+
+  useEffect(() => {
+    if (activeBacktestIds.length === 0) {
+      return;
+    }
+    let cancelled = false;
+    const ids = activeBacktestIds.split(",");
+    const poll = async (): Promise<void> => {
+      for (const id of ids) {
+        try {
+          const updated = await fetchQuantBacktest(id);
+          if (cancelled) {
+            return;
+          }
+          setBacktestsById((previous) => {
+            const existing = previous[id];
+            if (
+              existing !== undefined &&
+              existing.status === updated.status &&
+              existing.completedAt === updated.completedAt
+            ) {
+              return previous;
+            }
+            return { ...previous, [id]: updated };
+          });
+          if (updated.status !== "queued") {
+            setApprovalsById((previous) => {
+              let changed = false;
+              const next: Record<string, QuantApproval> = { ...previous };
+              for (const approval of Object.values(previous)) {
+                if (
+                  approval.id === updated.approvalId &&
+                  approval.status === "approved"
+                ) {
+                  changed = true;
+                  next[approval.id] =
+                    updated.status === "failed"
+                      ? {
+                          ...approval,
+                          status: "failed",
+                          failureCode: updated.error?.code ?? "backtest_failed",
+                          backtestId: updated.id,
+                        }
+                      : {
+                          ...approval,
+                          status: "consumed",
+                          consumedAt:
+                            updated.startedAt ?? approval.consumedAt,
+                          backtestId: updated.id,
+                        };
+                }
+              }
+              return changed ? next : previous;
+            });
+          }
+        } catch {
+          // A future poll retries transient errors; the job timeout remains authoritative.
+        }
+      }
+    };
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 700);
+    void poll();
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeBacktestIds]);
+
+  const backtestsByApprovalId = useMemo(() => {
+    const map = new Map<string, QuantBacktest>();
+    for (const backtest of Object.values(backtestsById)) {
+      map.set(backtest.approvalId, backtest);
+    }
+    return map;
+  }, [backtestsById]);
+
+  const latestMatchingServerResult = useMemo<BacktestResult | null>(() => {
+    const matching = Object.values(backtestsById)
+      .filter(
+        (entry) =>
+          entry.status === "succeeded" &&
+          entry.result !== null &&
+          entry.result.symbol === context.symbol &&
+          entry.result.timeframe === context.timeframe &&
+          entry.result.rangePreset === context.rangePreset,
+      )
+      .sort(
+        (left, right) =>
+          (right.completedAt ?? right.createdAt).localeCompare(
+            left.completedAt ?? left.createdAt,
+          ) || right.id.localeCompare(left.id),
+      );
+    return matching[0]?.result ?? null;
+  }, [backtestsById, context.symbol, context.timeframe, context.rangePreset]);
+
+  useEffect(() => {
+    onServerBacktestResultRef.current?.(latestMatchingServerResult);
+  }, [
+    latestMatchingServerResult?.backtestId,
+    latestMatchingServerResult?.requestHash,
+    context.symbol,
+    context.timeframe,
+    context.rangePreset,
+  ]);
+
+  const handleShowMarkers = useCallback((result: BacktestResult): void => {
+    onServerBacktestResultRef.current?.(result);
+  }, []);
+
+  const representedApprovalIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const message of messages) {
+      for (const part of message.parts) {
+        if (part.type === "data-quant-strategy-plan") {
+          ids.add(part.data.approval.id);
+        }
+      }
+    }
+    return ids;
+  }, [messages]);
+
+  const orphanBacktests = useMemo(
+    () =>
+      Object.values(backtestsById).filter(
+        (entry) => !representedApprovalIds.has(entry.approvalId),
+      ),
+    [backtestsById, representedApprovalIds],
+  );
 
   const panelState =
     loadState.kind === "loading"
@@ -999,9 +1221,33 @@ export function QuantPanel({
                   streaming={
                     streaming && activeAssistantIdRef.current === message.id
                   }
+                  approvalsById={approvalsById}
+                  backtestsByApprovalId={backtestsByApprovalId}
+                  {...(csrfToken === undefined ? {} : { csrfToken })}
+                  {...(onRefreshSession === undefined
+                    ? {}
+                    : { onRefreshSession })}
+                  onStrategyUpdate={handleStrategyUpdate}
+                  onShowMarkers={handleShowMarkers}
                 />
               ),
             )}
+            {orphanBacktests.length > 0 ? (
+              <section
+                className="quant-orphan-backtests"
+                aria-label="Server backtests"
+                data-testid="quant-orphan-backtests"
+              >
+                <h3 className="quant-section-title">Server backtests</h3>
+                {orphanBacktests.map((backtest) => (
+                  <QuantBacktestCard
+                    key={backtest.id}
+                    backtest={backtest}
+                    onShowMarkers={handleShowMarkers}
+                  />
+                ))}
+              </section>
+            ) : null}
           </div>
         )}
 
@@ -1319,9 +1565,24 @@ function QuantPlanCardView({
 export function QuantAssistantMessage({
   message,
   streaming,
+  approvalsById,
+  backtestsByApprovalId,
+  csrfToken,
+  onRefreshSession,
+  onStrategyUpdate,
+  onShowMarkers,
 }: {
   readonly message: QuantMessage;
   readonly streaming: boolean;
+  readonly approvalsById?: Readonly<Record<string, QuantApproval>>;
+  readonly backtestsByApprovalId?: ReadonlyMap<string, QuantBacktest>;
+  readonly csrfToken?: string;
+  readonly onRefreshSession?: () => Promise<void>;
+  readonly onStrategyUpdate?: (
+    approval: QuantApproval,
+    backtest: QuantBacktest | null,
+  ) => void;
+  readonly onShowMarkers?: (result: BacktestResult) => void;
 }): ReactElement {
   const meta = quantMessageProviderMeta(message);
   const metadata = message.metadata;
@@ -1329,6 +1590,8 @@ export function QuantAssistantMessage({
   const receipts = quantMessageToolReceipts(message);
   const planCard = quantMessagePlanCard(message);
   const annotationDocuments = quantMessageChartAnnotations(message);
+  const strategyPlans: readonly QuantStrategyPlan[] =
+    quantMessageStrategyPlans(message);
   const status = metadata?.status ?? (streaming ? "streaming" : "complete");
   const errorText = metadata?.error ?? null;
   return (
@@ -1375,6 +1638,20 @@ export function QuantAssistantMessage({
           </span>
         </p>
       ) : null}
+      {strategyPlans.map((plan) => (
+        <QuantStrategyPlanCard
+          key={plan.planId}
+          plan={plan}
+          approval={approvalsById?.[plan.approval.id] ?? plan.approval}
+          backtest={backtestsByApprovalId?.get(plan.approval.id) ?? null}
+          {...(csrfToken === undefined ? {} : { csrfToken })}
+          {...(onRefreshSession === undefined
+            ? {}
+            : { onRefreshSession })}
+          onStrategyUpdate={onStrategyUpdate ?? (() => undefined)}
+          {...(onShowMarkers === undefined ? {} : { onShowMarkers })}
+        />
+      ))}
       {annotationDocuments.map((document, index) => (
         <section
           key={`${document.generatedAt}-${String(index)}`}

@@ -9,9 +9,10 @@
 # The default tag tracks the v0.3.0 release; `latest` is only a moving pointer
 # for stable releases and must not be used for reproducible rollbacks.
 #
-# The optional AGPL-3.0-only `pinets-worker` service is under the `pinets`
-# profile and is disabled by default. It is a separate image/SBOM and receives
-# no vault secret, database credentials or host port.
+# The optional AGPL-3.0-only `pinets-preview` (HTTP preview) and `pinets-worker`
+# (isolated network-none spool backtest sandbox) services are under the
+# `pinets` profile and disabled by default. They use a separate image/SBOM,
+# receive no vault secret, database credentials or host port.
 name: chartheart
 
 services:
@@ -108,7 +109,11 @@ services:
       WORKER_POLL_INTERVAL_MS: ${WORKER_POLL_INTERVAL_MS:-500}
       WORKER_HEARTBEAT_INTERVAL_MS: ${WORKER_HEARTBEAT_INTERVAL_MS:-2000}
       WORKER_HEARTBEAT_TTL_MS: ${WORKER_HEARTBEAT_TTL_MS:-15000}
+      WORKER_BACKTEST_SPOOL_DIR: /var/lib/chartheart/backtest-spool
+      WORKER_BACKTEST_TIMEOUT_MS: ${WORKER_BACKTEST_TIMEOUT_MS:-60000}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+    volumes:
+      - backtest_spool:/var/lib/chartheart/backtest-spool
     depends_on:
       postgres:
         condition: service_healthy
@@ -128,14 +133,15 @@ services:
     memswap_limit: 512m
     stop_grace_period: 10s
 
-  # Optional AGPL-3.0-only PineTS preview add-on (separate image/SBOM).
+  # Optional AGPL-3.0-only PineTS HTTP preview add-on (separate image/SBOM).
   # Enable with `--profile pinets` and point app CHARTHEART_PINETS_ADDON_URL
-  # at http://pinets-worker:8090. Internal network only, no secrets, no ports.
-  pinets-worker:
+  # at http://pinets-preview:8090. Internal network only, no secrets, no ports.
+  pinets-preview:
     image: ${CHARTHEART_PINETS_IMAGE:-ghcr.io/broda24/chartheart-pinets:0.3.0}
     profiles:
       - pinets
     restart: unless-stopped
+    command: ["node", "server.mjs"]
     environment:
       NODE_ENV: production
       PORT: "8090"
@@ -151,6 +157,44 @@ services:
       timeout: 5s
       retries: 10
       start_period: 10s
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    stop_grace_period: 10s
+
+  # Isolated AGPL-3.0-only server backtest sandbox (network none, no secrets).
+  pinets-worker:
+    image: ${CHARTHEART_PINETS_IMAGE:-ghcr.io/broda24/chartheart-pinets:0.3.0}
+    profiles:
+      - pinets
+    restart: unless-stopped
+    command: ["node", "sandbox.mjs"]
+    user: "1000:1000"
+    network_mode: "none"
+    environment:
+      NODE_ENV: production
+      SPOOL_DIR: /spool
+    volumes:
+      - backtest_spool:/spool
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./deploy/pinets-seccomp.json
+    pids_limit: 64
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "process.exit(require('node:fs').existsSync('/spool/inbox') ? 0 : 1)"
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
     mem_limit: 768m
     memswap_limit: 768m
     cpus: 1.0
@@ -162,6 +206,7 @@ networks:
 
 volumes:
   postgres_data:
+  backtest_spool:
 
 secrets:
   chartheart_vault_keyring:

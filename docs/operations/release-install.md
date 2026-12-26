@@ -12,9 +12,9 @@ The v0.3.0 M2 release candidate defaults `CHARTHEART_IMAGE` to
 `pinets` profile (disabled by default). Final tag/CI/digest publication and
 clean-host evidence are recorded by the orchestrator in
 [`docs/releases/v0.3.0.md`](../releases/v0.3.0.md). The default core-only
-install keeps `CHARTHEART_PINETS_ADDON_URL` empty, starts no `pinets-worker`
-container, reports the add-on status as `disabled`, and ships a core image/SBOM
-free of `pinets`/`@luxalgo/vela-pinets`.
+install keeps `CHARTHEART_PINETS_ADDON_URL` empty, starts no `pinets-preview`
+or `pinets-worker` container, reports the add-on status as `disabled`, and
+ships a core image/SBOM free of `pinets`/`@luxalgo/vela-pinets`.
 
 The v0.2.0 M1 release defaults were `CHARTHEART_IMAGE` to
 `ghcr.io/broda24/chartheart:0.2.0`; it was published on 2026-12-25 as
@@ -86,8 +86,9 @@ is preserved as published history.
 - Fresh Linux host with Docker Engine and Docker Compose v2, `linux/amd64`.
 - Reference resource budget: 2 vCPU / 4 GB Docker allocation. Container caps:
   core `postgres` 768 MB, `app` 768 MB, `worker` 512 MB (2,048 MB total); the
-  optional AGPL `pinets-worker` profile adds 768 MB and `cpus: 1.0`
-  (2,816 MB / 2.75 GB total when opted in).
+  optional AGPL `pinets` profile adds `pinets-preview` 256 MB (`cpus: 0.5`) and
+  `pinets-worker` 768 MB (`cpus: 1.0`, `pids_limit: 64`) (3,072 MB / 3.0 GB
+  total when opted in).
 - Host port `${CHARTHEART_PORT:-3000}` reachable only from the reverse proxy /
   LAN; terminate TLS and WebSocket upgrades outside the core stack.
 - Outbound HTTPS to `ghcr.io` and the official Coinbase public API
@@ -105,8 +106,10 @@ is preserved as published history.
 
 ## Prepare the host directory
 
-Copy `compose.release.yaml` to the host deployment directory (for example from
-the `v0.3.0` tag or the GitHub Release). Create a local `.env` from the
+Copy `compose.release.yaml` and `deploy/pinets-seccomp.json` (keeping the
+relative `deploy/` path required by the optional sandbox `security_opt`) to the
+host deployment directory (for example from the `v0.3.0` tag or the GitHub
+Release). Create a local `.env` from the
 placeholder template (`.env.example` in the repository; never commit it) and
 adjust placeholders only:
 
@@ -198,25 +201,36 @@ contains no PineTS add-on files. The workflow pre-pulls the external
 alongside the anonymous pull of the exact core image digest. A separate
 verification step pulls the published AGPL add-on digest and runs
 `scripts/verify-pinets-image.mjs` (OCI AGPL labels, non-root user, caps,
-`/health`, LICENSE/NOTICE/SOURCE, self-hosted worker, CSP, static/traversal/
-method guards and no core secrets).
+preview `/health`, LICENSE/NOTICE/SOURCE, self-hosted worker, CSP,
+static/traversal/method guards, no core secrets, plus an isolated sandbox run
+checking `network none`, read-only rootfs, cap-drop ALL, no-new-privileges,
+seccomp, PID/CPU/RAM limits and no secret env).
 
-## Optional AGPL-3.0-only PineTS preview add-on (opt-in)
+## Optional AGPL-3.0-only PineTS preview and backtest sandbox (opt-in)
 
 The PineTS add-on is a separate AGPL-3.0-only image/Compose profile named
-`pinets`, disabled by default. The core stack never starts it, never receives a
-non-empty `CHARTHEART_PINETS_ADDON_URL`, and its core image/SBOM never contains
-`pinets` or `@luxalgo/vela-pinets`. To opt in deliberately:
+`pinets`, disabled by default, with two services: `pinets-preview` (opt-in
+browser preview on the internal `core` network) and `pinets-worker` (approved
+server-backtest sandbox with `network_mode: none`). The core stack never
+starts either service by default, never receives a non-empty
+`CHARTHEART_PINETS_ADDON_URL`, and its core image/SBOM never contains `pinets`
+or `@luxalgo/vela-pinets`. To opt in deliberately:
 
 1. Review the AGPL-3.0-only licence and source notice (`addons/pinets/NOTICE`
    in the repository, or `/pinets-addon/NOTICE` through the authenticated
    preview proxy after enabling).
 2. Pin the published add-on digest from the GitHub Release:
    `CHARTHEART_PINETS_IMAGE=ghcr.io/broda24/chartheart-pinets@sha256:<digest>`.
-3. Set `CHARTHEART_PINETS_ADDON_URL=http://pinets-worker:8090` and start with
+3. Set `CHARTHEART_PINETS_ADDON_URL=http://pinets-preview:8090` and start with
    `docker compose -f compose.release.yaml --profile pinets pull` then
-   `up -d --wait`. The add-on stays internal on the `core` network (no host
-   port, no vault secret, no database credentials, 768 MB / 1.0 CPU caps).
+   `up -d --wait`. `pinets-preview` stays internal on the `core` network
+   (no host port, no vault secret, no database credentials, 256 MB / 0.5 CPU);
+   `pinets-worker` executes approved backtests with no network, no secrets/DB
+   env, non-root user, read-only rootfs + `/tmp` tmpfs, `cap_drop: ALL`,
+   `no-new-privileges`, explicit seccomp, PID/memory/CPU limits and only the
+   shared `backtest_spool` volume mounted writable (768 MB / 1.0 CPU), polling
+   one request at a time with a 60 s timeout. The spool volume is also mounted
+   into `worker` at `/var/lib/chartheart/backtest-spool`.
 4. Sign in and open Charts; the `PineTS preview · AGPL-3.0-only · opt-in` panel
    stays iframe-free until you tick **Load AGPL Pine preview (opt-in)**. The
    preview runs `PineWorkerEngine` in a self-hosted Web Worker under strict

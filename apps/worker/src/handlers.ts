@@ -22,3 +22,12 @@ export const JOB_HANDLERS: JobHandlers = {
       });
     }),
 };
+
+export function createJobHandlers(
+  overrides: Partial<Record<JobType, JobHandler>> = {},
+): JobHandlers {
+  return {
+    ...JOB_HANDLERS,
+    ...overrides,
+  };
+}

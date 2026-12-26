@@ -81,6 +81,24 @@ export {
 } from "./vault.js";
 
 export {
+  createPostgresQuantStrategyStore,
+  type ApprovalBindingInput,
+  type ApproveWithBacktestInput,
+  type CreateBacktestInput,
+  type CreateQuantApprovalInput,
+  type CreateQuantStrategyPlanInput,
+  type DecideApprovalInput,
+  type MarkBacktestFailedInput,
+  type MarkBacktestRunningInput,
+  type MarkBacktestSucceededInput,
+  type QuantApprovalRecord,
+  type QuantBacktestRecord,
+  type QuantBacktestSummaryRecord,
+  type QuantStrategyPlanRecord,
+  type QuantStrategyStore,
+} from "./quant-strategy.js";
+
+export {
   createPostgresQuantChatStore,
   type AppendQuantMessageInput,
   type CreateQuantThreadInput,

@@ -5,7 +5,7 @@ import {
   quantChatRequestSchema,
   type Logger,
 } from "@chartheart/shared";
-import { getRequestAdminEmail } from "../auth.js";
+import { getRequestAdminEmail, getRequestContext } from "../auth.js";
 import { SettingsHttpError } from "../settings.js";
 import { QuantHttpError } from "./errors.js";
 import type { QuantChatService } from "./service.js";
@@ -79,6 +79,7 @@ export function registerQuantRoutes(
         result = await service.streamChat({
           actor,
           operatorEmail,
+          sessionId: getRequestContext(request).sessionId,
           request: parsed.data,
           abortSignal: abortController.signal,
         });

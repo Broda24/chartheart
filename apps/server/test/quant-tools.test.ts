@@ -534,13 +534,17 @@ describe("Quant read-only tools and tool loop", () => {
     expect(call?.prompts.length).toBe(2);
     expect(call?.toolNames).toHaveLength(2);
     for (const toolNames of call?.toolNames ?? []) {
-      expect([...toolNames].sort()).toEqual([...QUANT_AUTO_TOOL_NAMES].sort());
+      expect([...toolNames].sort()).toEqual(
+        [...QUANT_AUTO_TOOL_NAMES, "pine_draft"].sort(),
+      );
       expect(toolNames).not.toContain(QUANT_POLICY_GUARD_TOOL_NAME);
       for (const forbiddenName of QUANT_FORBIDDEN_TOOL_NAMES) {
         expect(toolNames).not.toContain(forbiddenName);
       }
       for (const approvalName of QUANT_APPROVAL_TOOL_NAMES) {
-        expect(toolNames).not.toContain(approvalName);
+        if (approvalName !== "pine_draft") {
+          expect(toolNames).not.toContain(approvalName);
+        }
       }
     }
     const promptJson = JSON.stringify(call?.prompts ?? []);
@@ -677,8 +681,8 @@ describe("Quant read-only tools and tool loop", () => {
     });
     expect(byName("pine_draft")).toMatchObject({
       toolClass: "approval",
-      status: "blocked",
-      error: { code: "approval_required" },
+      status: "error",
+      error: { code: "invalid_arguments" },
     });
     expect(byName("nonexistent_tool")).toMatchObject({
       toolClass: "unknown",
@@ -709,8 +713,8 @@ describe("Quant read-only tools and tool loop", () => {
     expect(promptsJson).not.toContain("96123.45");
 
     const audit = harness.auditStore.snapshotEvents();
-    expect(audit.filter((event) => event.action === "quant.tool.blocked")).toHaveLength(5);
-    expect(audit.filter((event) => event.action === "quant.tool.failed")).toHaveLength(1);
+    expect(audit.filter((event) => event.action === "quant.tool.blocked")).toHaveLength(4);
+    expect(audit.filter((event) => event.action === "quant.tool.failed")).toHaveLength(2);
     const blocked = audit.find((event) => event.action === "quant.tool.blocked");
     expect(blocked).toMatchObject({
       outcome: "denied",

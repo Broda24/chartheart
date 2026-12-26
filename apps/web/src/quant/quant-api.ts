@@ -1,8 +1,12 @@
 import { ApiError, parseApiErrorResponse, requestJson } from "../api";
 import {
+  parseQuantApproval,
+  parseQuantBacktest,
   parseQuantChatBootstrap,
   parseQuantSseData,
   parseQuantThreadCreateResponse,
+  type QuantApproval,
+  type QuantBacktest,
   type QuantChatBootstrap,
   type QuantChartContext,
   type QuantModelSelection,
@@ -163,4 +167,104 @@ export async function streamQuantChat(
       // Stream reader release is best-effort.
     }
   }
+}
+
+export interface QuantApprovalProof {
+  readonly planHash: string;
+  readonly argsHash: string;
+  readonly runId: string;
+  readonly toolCallId: string;
+}
+
+export interface QuantApprovalDecisionResponse {
+  readonly approval: QuantApproval;
+  readonly backtest: QuantBacktest | null;
+}
+
+export async function decideQuantApproval(
+  csrfToken: string,
+  approvalId: string,
+  decision: "approve" | "deny",
+  proof: QuantApprovalProof,
+): Promise<QuantApprovalDecisionResponse> {
+  const body = await requestJson(
+    `/api/quant/approvals/${encodeURIComponent(approvalId)}/${decision}`,
+    {
+      method: "POST",
+      headers: { "x-csrf-token": csrfToken },
+      body: JSON.stringify(proof),
+    },
+  );
+  if (typeof body === "object" && body !== null) {
+    const record = body as Record<string, unknown>;
+    const approval = parseQuantApproval(record.approval);
+    const backtest =
+      record.backtest === null || record.backtest === undefined
+        ? null
+        : parseQuantBacktest(record.backtest);
+    if (
+      approval !== null &&
+      (record.backtest === null ||
+        record.backtest === undefined ||
+        backtest !== null)
+    ) {
+      return { approval, backtest };
+    }
+  }
+  throw new ApiError(
+    0,
+    "invalid_response",
+    "The Chartheart API returned an unexpected approval response.",
+  );
+}
+
+export async function fetchQuantApproval(
+  approvalId: string,
+): Promise<QuantApprovalDecisionResponse> {
+  const body = await requestJson(
+    `/api/quant/approvals/${encodeURIComponent(approvalId)}`,
+    { method: "GET" },
+  );
+  if (typeof body === "object" && body !== null) {
+    const record = body as Record<string, unknown>;
+    const approval = parseQuantApproval(record.approval);
+    const backtest =
+      record.backtest === null || record.backtest === undefined
+        ? null
+        : parseQuantBacktest(record.backtest);
+    if (
+      approval !== null &&
+      (record.backtest === null ||
+        record.backtest === undefined ||
+        backtest !== null)
+    ) {
+      return { approval, backtest };
+    }
+  }
+  throw new ApiError(
+    0,
+    "invalid_response",
+    "The Chartheart API returned an unexpected approval response.",
+  );
+}
+
+export async function fetchQuantBacktest(
+  backtestId: string,
+): Promise<QuantBacktest> {
+  const body = await requestJson(
+    `/api/quant/backtests/${encodeURIComponent(backtestId)}`,
+    { method: "GET" },
+  );
+  if (typeof body === "object" && body !== null) {
+    const record = body as Record<string, unknown>;
+    const backtest = parseQuantBacktest(record.backtest);
+    if (backtest !== null) {
+      return backtest;
+    }
+  }
+  throw new ApiError(
+    0,
+    "invalid_response",
+    "The Chartheart API returned an unexpected backtest response.",
+  );
 }

@@ -148,6 +148,33 @@ describe("expand/contract migration plan", () => {
     expect(contract?.sql).toMatch(/quant_daily_briefs_timestamps_check/);
   });
 
+  it("describes the versioned 0018/0019 Quant strategy, approval and backtest migrations", () => {
+    const expand = MIGRATIONS.find(
+      (migration) => migration.id === "0018_expand_quant_strategy",
+    );
+    const contract = MIGRATIONS.find(
+      (migration) => migration.id === "0019_contract_quant_strategy",
+    );
+    expect(expand?.phase).toBe("expand");
+    expect(expand?.sql).toMatch(/CREATE TABLE IF NOT EXISTS quant_strategy_plans/);
+    expect(expand?.sql).toMatch(/CREATE TABLE IF NOT EXISTS quant_approvals/);
+    expect(expand?.sql).toMatch(/CREATE TABLE IF NOT EXISTS quant_backtests/);
+    expect(expand?.sql).toMatch(/plan_hash text NOT NULL/);
+    expect(expand?.sql).toMatch(/session_hash text NOT NULL/);
+    expect(expand?.sql).toMatch(/expires_at timestamptz NOT NULL/);
+    expect(expand?.sql).toMatch(/status text NOT NULL DEFAULT 'pending'/);
+    expect(expand?.sql).toMatch(/approval_id uuid NOT NULL UNIQUE REFERENCES quant_approvals/);
+    expect(expand?.sql).toMatch(/quant_approvals_pending_expiry_idx/);
+    expect(expand?.sql).toMatch(/quant_backtests_thread_created_idx/);
+    expect(contract?.phase).toBe("contract");
+    expect(contract?.sql).toMatch(/quant_strategy_plans_hashes_check/);
+    expect(contract?.sql).toMatch(/quant_strategy_plans_content_check/);
+    expect(contract?.sql).toMatch(/quant_approvals_status_check/);
+    expect(contract?.sql).toMatch(/quant_backtests_state_check/);
+    expect(contract?.sql).toMatch(/status IN \('pending', 'approved', 'denied', 'expired', 'consumed', 'failed'\)/);
+    expect(contract?.sql).toMatch(/status IN \('queued', 'running', 'succeeded', 'failed'\)/);
+  });
+
   it("plans only migrations that are not yet recorded", () => {
     const allIds = MIGRATIONS.map((migration) => migration.id);
     expect(planMigrations(new Set()).map((migration) => migration.id)).toEqual(allIds);

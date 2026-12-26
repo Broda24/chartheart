@@ -667,4 +667,98 @@ describe("deterministic AI fixture server contract", () => {
     const invalid = await call();
     expect(invalid.markdown).toContain("99999");
   });
+
+  it("emits deterministic strategy-draft approval scenarios without claiming execution", async () => {
+    const baseUrl = await startFixtureServer();
+    const headers = {
+      authorization: "Bearer synthetic-cloud-key",
+      "content-type": "application/json",
+    };
+    const configure = async (scenario: string) => {
+      const response = await fetch(`${baseUrl}/__fixture/config`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scenario, chunkDelayMs: 0 }),
+      });
+      expect(response.status).toBe(200);
+    };
+    const call = async (messages: unknown[]) => {
+      const response = await fetch(`${baseUrl}/v1/chat/completions`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model: "chartheart-cloud-model",
+          stream: false,
+          messages,
+        }),
+      });
+      expect(response.status).toBe(200);
+      return (await response.json()) as {
+        choices: Array<{
+          message: {
+            content: string | null;
+            tool_calls?: Array<{
+              function: { name: string; arguments: string };
+            }>;
+          };
+        }>;
+      };
+    };
+
+    await configure("strategy-draft");
+    const first = await call([{ role: "user", content: "Draft a strategy" }]);
+    const toolCall = first.choices[0]?.message.tool_calls?.[0];
+    expect(toolCall?.function.name).toBe("pine_draft");
+    const args = JSON.parse(toolCall?.function.arguments ?? "{}") as Record<
+      string,
+      unknown
+    >;
+    expect(args).toMatchObject({
+      symbol: "BTC-USD",
+      timeframe: "1h",
+      rangePreset: "1M",
+      initialCapital: "10000",
+    });
+    expect(String(args.code)).toContain('strategy("Chartheart EMA Cross"');
+    const planHash = "a".repeat(64);
+    const answer = await call([
+      { role: "user", content: "Draft a strategy" },
+      {
+        role: "tool",
+        content: JSON.stringify({
+          trust: "untrusted_data",
+          tool: "pine_draft",
+          data: { planHash },
+        }),
+      },
+    ]);
+    expect(answer.choices[0]?.message.content).toContain(
+      "Fixture strategy draft ready for Admin approval",
+    );
+    expect(answer.choices[0]?.message.content).toContain(planHash.slice(0, 16));
+    expect(answer.choices[0]?.message.content).toContain("no backtest has run");
+
+    await configure("strategy-draft-invalid");
+    const invalidFirst = await call([
+      { role: "user", content: "Draft an invalid strategy" },
+    ]);
+    const invalidArgs = JSON.parse(
+      invalidFirst.choices[0]?.message.tool_calls?.[0]?.function.arguments ?? "{}",
+    ) as Record<string, unknown>;
+    expect(String(invalidArgs.code)).toContain("this is not valid pine");
+    const invalidAnswer = await call([
+      { role: "user", content: "Draft an invalid strategy" },
+      {
+        role: "tool",
+        content: JSON.stringify({
+          trust: "untrusted_data",
+          tool: "pine_draft",
+          error: { code: "invalid_arguments", message: "invalid" },
+        }),
+      },
+    ]);
+    expect(invalidAnswer.choices[0]?.message.content).toContain(
+      "Fixture strategy draft failed",
+    );
+  });
 });

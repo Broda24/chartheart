@@ -50,31 +50,48 @@ build step. The shared application image is built from
 | `app` | `chartheart-core:local` (local build) / `${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.3.0}` in `compose.release.yaml` (server command) | default | `${CHARTHEART_PORT:-3000}` → `3000` | 768 MB | HTTP `GET /health` |
 | `worker` | same core image as `app` (worker command) | default | none | 512 MB | Postgres worker heartbeat via `worker-health` |
 | `postgres` | `postgres:17-alpine` | default | none | 768 MB | `pg_isready` |
-| `pinets-worker` | `chartheart-pinets:local` built from [`addons/pinets`](../addons/pinets) locally / `${CHARTHEART_PINETS_IMAGE:-ghcr.io/broda24/chartheart-pinets:0.3.0}` in `compose.release.yaml` | **`pinets` (disabled by default)** | none | 768 MB, `cpus: 1.0` | HTTP `GET /health` (port 8090) |
+| `pinets-preview` | `chartheart-pinets:local` built from [`addons/pinets`](../addons/pinets) locally / `${CHARTHEART_PINETS_IMAGE:-ghcr.io/broda24/chartheart-pinets:0.3.0}` in `compose.release.yaml` | **`pinets` (disabled by default)** | none | 256 MB, `cpus: 0.5` | HTTP `GET /health` (port 8090) |
+| `pinets-worker` | same AGPL add-on image, sandbox command `node sandbox.mjs` | **`pinets` (disabled by default)** | none (`network_mode: none`) | 768 MB, `cpus: 1.0`, `pids_limit: 64` | spool directory check `/spool/inbox` |
 
 Only `app` publishes a port to the host. `postgres`, `worker` and the optional
-`pinets-worker` share the internal `core` network and stay unreachable from
-outside the Docker host. Reverse proxy/TLS terminates outside the core stack.
+`pinets-preview` share the internal `core` network and stay unreachable from
+outside the Docker host. The optional `pinets-worker` backtest sandbox has no
+network interface at all (`network_mode: none`). Reverse proxy/TLS terminates
+outside the core stack.
 
 The total core memory cap is 768 + 768 + 512 = 2048 MB, leaving headroom
 inside the 2 vCPU / 4 GB home-server Docker budget for Docker, Arcane, the
-reverse proxy and page cache. The optional `pinets-worker` profile adds 768 MB
-(2048 + 768 = **2,816 MB = 2.75 GB total**), still inside the 4 GB budget.
-Compose sets both `mem_limit` and `memswap_limit` to the cap.
+reverse proxy and page cache. The optional `pinets` profile adds 256 MB
+(`pinets-preview`) + 768 MB (`pinets-worker`) = **3,072 MB = 3.0 GB total**,
+still inside the 4 GB budget. Compose sets both `mem_limit` and
+`memswap_limit` to the cap.
 
-### Optional AGPL-3.0-only PineTS preview add-on (opt-in)
+### Optional AGPL-3.0-only PineTS preview and backtest sandbox (opt-in)
 
-The `pinets-worker` service and image are **AGPL-3.0-only** and disabled by
-default. The core image, default stack and core SBOM contain no `pinets` or
+The `pinets-preview` and `pinets-worker` services and the shared add-on image
+(`chartheart-pinets`) are **AGPL-3.0-only** and disabled by default. The core
+image, default stack and core SBOM contain no `pinets` or
 `@luxalgo/vela-pinets` code. Only enable the profile after reviewing the
-licence/source notice in `addons/pinets/NOTICE` and `LICENSE`. The add-on
-receives no vault secret, database credentials or host port, and runs as the
-non-root `node` user with a `/health` endpoint, AGPL LICENSE/NOTICE/SOURCE
-files and preview assets.
+licence/source notice in `addons/pinets/NOTICE` and `LICENSE`. Neither service
+receives a vault secret, database credentials or host port, and both run as the
+non-root `node` user.
+
+`pinets-preview` is the opt-in browser preview HTTP service (`/health`, AGPL
+LICENSE/NOTICE/SOURCE, preview assets). `pinets-worker` is the execution-only
+sandbox for approved server backtests: it has `network_mode: none`, a
+read-only rootfs with only `/tmp` tmpfs and the shared named `backtest_spool`
+volume writable, `cap_drop: ALL`, `no-new-privileges`, explicit
+`deploy/pinets-seccomp.json`, PID/memory/CPU limits, no secrets/DB env and no
+host mounts or ports. It polls the spool inbox, processes strictly one request
+at a time in a killable child (60 s timeout, cancel markers) and writes atomic
+bounded `BacktestResult` files back to the spool; the core worker validates and
+persists them. The spool volume is mounted into `worker` at
+`/var/lib/chartheart/backtest-spool` and into `pinets-worker` at `/spool`.
 
 ```bash
-# Optional AGPL add-on (separate image, internal core network only):
-export CHARTHEART_PINETS_ADDON_URL=http://pinets-worker:8090
+# Optional AGPL add-on (separate image, preview on internal core network,
+# backtest sandbox with network none):
+export CHARTHEART_PINETS_ADDON_URL=http://pinets-preview:8090
 docker compose --profile pinets up -d --wait
 # Release stack: pull the pinned AGPL add-on digest and start the profile:
 #   CHARTHEART_PINETS_IMAGE=ghcr.io/broda24/chartheart-pinets@sha256:<digest>
@@ -102,7 +119,10 @@ secret access. The preview reads validated bars only through
 `/api/market/chart/bars`, renders sample Pine v6 EMA indicator/strategy trade
 markers and offers a capped/timeouted custom script editor with clean
 `role=alert` errors and no settings/secrets/network access beyond the chart
-data adapter. It is preview-only (no server backtests in M2).
+data adapter. It is preview-only and is never mixed with server backtest
+results. Server backtests execute only in the isolated `pinets-worker` sandbox
+after an explicit Admin Approval Gate in Quant, and their authoritative trade
+markers are rendered separately on the chart.
 
 Postgres data lives in the named volume `chartheart_postgres_data` (mounted at
 `/var/lib/postgresql/data`). Backups stay external to the application stack;
@@ -549,7 +569,7 @@ export CHARTHEART_SETUP_TOKEN="$(openssl rand -hex 32)"
 export CHARTHEART_SESSION_IDLE_TIMEOUT_SECONDS=8
 export CHARTHEART_LOGIN_BACKOFF_BASE_SECONDS=30
 export CHARTHEART_FIXTURE_PORT=18080
-export CHARTHEART_PINETS_ADDON_URL=http://pinets-worker:8090
+export CHARTHEART_PINETS_ADDON_URL=http://pinets-preview:8090
 docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e --profile pinets up -d --build --wait
 E2E_BASE_URL=http://127.0.0.1:3000 \
 E2E_SETUP_TOKEN="$CHARTHEART_SETUP_TOKEN" \
@@ -564,7 +584,7 @@ docker compose -f compose.yaml -f compose.e2e.yaml -p chartheart-e2e --profile p
 ```
 
 CI E2E starts the optional AGPL profile with
-`CHARTHEART_PINETS_ADDON_URL=http://pinets-worker:8090` so
+`CHARTHEART_PINETS_ADDON_URL=http://pinets-preview:8090` so
 `e2e/charts-pinets.spec.ts` exercises the real add-on container; `compose-smoke`
 and `verify-release-install` remain core-only and assert the add-on status is
 `disabled` by default. For a core-only local E2E run without `charts-pinets.spec.ts`,
@@ -603,7 +623,7 @@ Compose reads these optional values from `.env` or the caller environment:
 | `CHARTHEART_TREASURY_YIELD_BASE_URL` | `https://home.treasury.gov` | Optional US Treasury base URL override for the official 10Y yield CSV |
 | `CHARTHEART_FED_H10_BASE_URL` | `https://www.federalreserve.gov` | Optional Federal Reserve base URL override for the official H.10 CSV (macro ingestion and market data default) |
 | `CHARTHEART_MARKETDATA_FED_H10_BASE_URL` | unset | Optional market-data-only Fed H.10 override that takes precedence over `CHARTHEART_FED_H10_BASE_URL` for snapshot/watchlist metrics |
-| `CHARTHEART_PINETS_ADDON_URL` | empty (disabled) | Core app URL of the optional AGPL PineTS add-on, e.g. `http://pinets-worker:8090`; empty keeps the add-on disabled by default |
+| `CHARTHEART_PINETS_ADDON_URL` | empty (disabled) | Core app URL of the optional AGPL PineTS preview add-on, e.g. `http://pinets-preview:8090`; empty keeps the add-on disabled by default (approved backtests use the worker spool volume, not HTTP) |
 | `CHARTHEART_PINETS_IMAGE` | `ghcr.io/broda24/chartheart-pinets:0.3.0` | Release add-on image reference for the optional `pinets` profile (pin the published digest for production/rollback) |
 | `CHARTHEART_FIXTURE_PORT` | `18080` | Test-only host port used by `compose.e2e.yaml` for the fixture control endpoint |
 | `POSTGRES_USER` | `chartheart` | Postgres role (internal only) |
@@ -613,6 +633,8 @@ Compose reads these optional values from `.env` or the caller environment:
 | `WORKER_POLL_INTERVAL_MS` | `500` | Worker queue poll interval |
 | `WORKER_HEARTBEAT_INTERVAL_MS` | `2000` | Worker heartbeat refresh interval |
 | `WORKER_HEARTBEAT_TTL_MS` | `15000` | Freshness window for worker health |
+| `WORKER_BACKTEST_SPOOL_DIR` | `/var/lib/chartheart/backtest-spool` | Worker mount path for the shared backtest spool volume |
+| `WORKER_BACKTEST_TIMEOUT_MS` | `60000` | Wall timeout for one isolated sandbox backtest |
 
 Provider credentials are not Compose environment variables: BYOK provider keys
 are stored only inside the server-side Secret Vault. Compose sets
