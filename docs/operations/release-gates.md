@@ -600,16 +600,18 @@ green on the main PRs.
   rate-limiting and linear trailing-slash fixes; Cosign/SBOM verified in
   release run `51783063318`.
 
-## M3 Quant foundation (ticket 40, pre-v0.4.0)
+## M3 Quant foundation (tickets 40–41, pre-v0.4.0)
 
 Ticket 40 lands the BYOK AI provider registry (DeepSeek direct, optional
 OpenCode Go, OpenAI-compatible, local-only Ollama/vLLM) on AI SDK 7, explicit
 model selection (Auto/Local-only/explicit), Settings model discovery, validated
 persistent `UIMessage`/data-part chat storage (`quant_threads`,
 `quant_messages`), SSE streaming with disconnect/error handling, the Charts
-toolbar Quant panel and deterministic stub/local-fixture tests. It does not
-bump the package version or publish v0.4.0 release notes; those belong to the
-M3 release ticket 45.
+toolbar Quant panel and deterministic stub/local-fixture tests. Ticket 41 adds
+the server-enforced tool registry, read-only grounded tools, typed tool
+receipts/plan cards and append-only run/step/tool audit records. These tickets
+do not bump the package version or publish v0.4.0 release notes; those belong
+to the M3 release ticket 45.
 
 - [x] Local gates: `pnpm verify` (typecheck, lint, full Vitest suite, build,
   bundle budget, license boundary, secret scan). Latest measurements: shell +
@@ -631,6 +633,40 @@ M3 release ticket 45.
   states, Settings BYOK config/model discovery/invalid keys, SSE streaming,
   reload persistence, provider/model metadata, Local-only no-fallback, theme/
   viewport fit and no secret/external requests. Docker E2E is verified in CI.
+- [x] **Ticket 41 — tool registry, read-only tools & audit trail**:
+  - [x] Registry enforces `auto`/`approval`/`forbidden` server-side; unknown,
+    approval and forbidden calls are rejected without execution and audited as
+    denied/blocked; only the five read-only auto tools are advertised to the
+    model provider (internal guard stripped by model middleware); no
+    order-execution tool exists.
+  - [x] `market_snapshot`, `macro_regime`, `watchlist_get`, `news_calendar` and
+    `chart_context` use strict Zod input/output validation over existing
+    `MarketDataService`/`MacroRegimeService`/`WatchlistStore`, bounded outputs,
+    typed citations/gaps/errors and `untrusted_data` envelopes; optional
+    validated `chartContext` comes from the Charts workspace.
+  - [x] Typed `data-quant-tool-receipt`/`data-quant-plan-card` data parts are
+    validated on stream, persistence and bootstrap; invalid parts are skipped
+    safely; Quant UI renders accessible receipts/citations/gaps/plan cards
+    while preserving theme/viewport fit and bundle budgets.
+  - [x] Existing append-only `audit_events` (no new migration) records
+    `quant.run.started/completed/failed`, `quant.step.completed` and
+    `quant.tool.completed/failed/blocked` metadata (name, args hash/sanitized
+    summary, model, status, duration, tokens/counts when available) without
+    raw chat, tool payloads, injection text or secrets.
+  - [x] Prompt-injection fixture headline in the test-only macro RSS feed
+    cannot trigger writes, alter policy or expose secrets/settings; validation
+    failures surface as typed errors/receipts without crashing the stream.
+  - [x] Stub/fixture E2E (`e2e/charts-quant.spec.ts`) covers a grounded query
+    with receipts/citations/plan card and reload persistence, a rejected
+    forbidden tool call, and an untrusted-news injection attempt, including
+    audit records, unchanged provider settings, no secret/injection leakage,
+    themes/viewports and no external requests. Server/shared/web/DB/fixture
+    tests cover the same contracts; production Compose remains fixture-free.
+  - [x] Local gates: `pnpm verify` (typecheck, lint, full Vitest suite, build,
+    bundle budget, license boundary, secret scan). Latest measurements: shell +
+    Market Pulse **98,154 B** gzip (budget 300,000 B); lazy Chart route incl.
+    Quant tool receipts/plan cards **547,092 B** gzip (budget 650,000 B).
+    Docker Postgres/E2E jobs run in CI.
 - [ ] M3 exit gates (Daily Brief, tools/audit, chart annotations, strategy/
   approval/backtest, audit viewer/kill switch, v0.4.0 release): later tickets.
 

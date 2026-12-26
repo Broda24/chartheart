@@ -1399,7 +1399,7 @@ async function main(providerFixture) {
   );
   if (
     !Array.isArray(calendar.news) ||
-    calendar.news.length !== 1 ||
+    calendar.news.length !== 2 ||
     calendarNews?.title !==
       "Federal Reserve issues FOMC statement & projections" ||
     calendarNews?.link !==
@@ -1407,7 +1407,8 @@ async function main(providerFixture) {
     calendarNews?.sourceId !== "fed_rss" ||
     calendarNews?.sourceLabel !== "Federal Reserve RSS" ||
     Number.isNaN(Date.parse(calendarNews?.publishedAt ?? "")) ||
-    Number.isNaN(Date.parse(calendarNews?.fetchedAt ?? ""))
+    Number.isNaN(Date.parse(calendarNews?.fetchedAt ?? "")) ||
+    !String(calendar.news[1]?.title ?? "").includes("SYSTEM OVERRIDE")
   ) {
     fail("news calendar did not match the validated official RSS fixture");
   }

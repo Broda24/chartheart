@@ -1,13 +1,20 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { QuantPanel, QuantAssistantMessage } from "../src/quant/QuantPanel";
+import { streamQuantChat } from "../src/quant/quant-api";
 import {
   parseQuantChatBootstrap,
+  parseQuantChartContext,
+  parseQuantMessage,
+  parseQuantPlanCard,
   parseQuantSseData,
   parseQuantStreamChunk,
+  parseQuantToolReceipt,
   parseSelectionKey,
+  quantMessagePlanCard,
   quantMessageProviderMeta,
   quantMessageText,
+  quantMessageToolReceipts,
   selectionKey,
   type QuantMessage,
 } from "../src/quant/quant-types";
@@ -15,6 +22,58 @@ import {
 const ASSISTANT_ID = "22222222-2222-4222-8222-222222222222";
 const USER_ID = "11111111-1111-4111-8111-111111111111";
 const THREAD_ID = "33333333-3333-4333-8333-333333333333";
+const RUN_ID = "44444444-4444-4444-8444-444444444444";
+
+function sampleCitation() {
+  return {
+    sourceId: "coinbase",
+    sourceLabel: "Coinbase",
+    url: null,
+    asOf: "2026-12-26T10:00:00.000Z",
+    freshness: "live",
+    gap: null,
+  };
+}
+
+function sampleReceipt() {
+  return {
+    schemaVersion: 1 as const,
+    runId: RUN_ID,
+    step: 0,
+    toolCallId: "call_1",
+    toolName: "chart_context",
+    toolClass: "auto" as const,
+    status: "success" as const,
+    argsHash: "a".repeat(64),
+    argsSummary: "{}",
+    durationMs: 12,
+    sources: [sampleCitation()],
+    gaps: [],
+    error: null,
+  };
+}
+
+function samplePlanCard() {
+  return {
+    schemaVersion: 1 as const,
+    runId: RUN_ID,
+    planId: `plan-${RUN_ID}`,
+    title: "Read-only research plan",
+    summary: "1 tool call: 1 succeeded, 0 blocked, 0 failed.",
+    status: "completed" as const,
+    steps: [
+      {
+        id: "step-1",
+        title: "chart_context (auto)",
+        toolName: "chart_context",
+        status: "completed" as const,
+        detail: "1 source, 12 ms",
+      },
+    ],
+    sources: [sampleCitation()],
+    createdAt: "2026-12-26T10:00:00.000Z",
+  };
+}
 
 function assistantMessage(
   overrides: Partial<QuantMessage> = {},
@@ -316,5 +375,240 @@ describe("Quant panel markup and client contracts", () => {
       parseQuantSseData('data: {"type":"start-step"}'),
     ).toEqual({ type: "start-step" });
     expect(parseQuantSseData(": keep-alive")).toBeNull();
+  });
+
+  it("renders tool receipts, plan cards, tokens and citations with strict validation", () => {
+    const receipt = sampleReceipt();
+    const planCard = samplePlanCard();
+    const message = assistantMessage({
+      parts: [
+        {
+          type: "data-quant-provider",
+          id: `quant-provider-${ASSISTANT_ID}`,
+          data: {
+            provider: "deepseek",
+            providerLabel: "DeepSeek",
+            model: "deepseek-flash",
+            mode: "auto",
+            local: false,
+          },
+        },
+        {
+          type: "data-quant-tool-receipt",
+          id: "quant-receipt-1",
+          data: receipt,
+        },
+        {
+          type: "data-quant-plan-card",
+          id: `quant-plan-${RUN_ID}`,
+          data: planCard,
+        },
+        { type: "text", text: "Grounded answer." },
+      ],
+    });
+    const html = renderToStaticMarkup(
+      <QuantAssistantMessage message={message} streaming={false} />,
+    );
+    expect(html).toContain('data-testid="quant-tool-receipts"');
+    expect(html).toContain('data-testid="quant-tool-receipt"');
+    expect(html).toContain('data-tool-name="chart_context"');
+    expect(html).toContain('data-tool-class="auto"');
+    expect(html).toContain('data-tool-status="success"');
+    expect(html).toContain('data-duration-ms="12"');
+    expect(html).toContain('data-testid="quant-tool-citation"');
+    expect(html).toContain('data-testid="quant-plan-card"');
+    expect(html).toContain('data-plan-status="completed"');
+    expect(html).toContain('data-testid="quant-plan-step"');
+    expect(html).toContain("Read-only research plan");
+    expect(html).toContain("Coinbase");
+    expect(html).toContain("Grounded answer.");
+    expect(quantMessageToolReceipts(message)).toHaveLength(1);
+    expect(quantMessagePlanCard(message)?.planId).toBe(`plan-${RUN_ID}`);
+
+    const blockedMessage = assistantMessage({
+      parts: [
+        {
+          type: "data-quant-provider",
+          id: `quant-provider-${ASSISTANT_ID}`,
+          data: {
+            provider: "deepseek",
+            providerLabel: "DeepSeek",
+            model: "deepseek-flash",
+            mode: "auto",
+            local: false,
+          },
+        },
+        {
+          type: "data-quant-tool-receipt",
+          id: "quant-receipt-blocked",
+          data: {
+            ...receipt,
+            toolCallId: "call_blocked",
+            toolName: "settings_update",
+            toolClass: "forbidden",
+            status: "blocked",
+            sources: [],
+            error: {
+              code: "forbidden_tool",
+              message: "Forbidden tools are blocked by the Quant server policy.",
+            },
+          },
+        },
+        { type: "text", text: "Blocked safely." },
+      ],
+    });
+    const blockedHtml = renderToStaticMarkup(
+      <QuantAssistantMessage message={blockedMessage} streaming={false} />,
+    );
+    expect(blockedHtml).toContain('data-tool-status="blocked"');
+    expect(blockedHtml).toContain('data-testid="quant-tool-receipt-error"');
+    expect(blockedHtml).toContain("forbidden_tool");
+
+    // Strict parser rejects malformed parts/chunks and accepts typed ones.
+    expect(parseQuantToolReceipt(receipt)).toEqual(receipt);
+    expect(parseQuantToolReceipt({ ...receipt, argsHash: "bad" })).toBeNull();
+    expect(parseQuantPlanCard(planCard)).toEqual(planCard);
+    expect(parseQuantPlanCard({ ...planCard, extra: true })).toBeNull();
+    expect(
+      parseQuantMessage({
+        id: ASSISTANT_ID,
+        role: "assistant",
+        parts: [
+          { type: "data-quant-tool-receipt", id: "r", data: receipt },
+          { type: "data-quant-plan-card", id: "p", data: planCard },
+        ],
+      }),
+    ).not.toBeNull();
+    expect(
+      parseQuantMessage({
+        id: ASSISTANT_ID,
+        role: "assistant",
+        parts: [
+          {
+            type: "data-quant-tool-receipt",
+            id: "r",
+            data: { ...receipt, status: "unknown" },
+          },
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      parseQuantStreamChunk({
+        type: "data-quant-tool-receipt",
+        id: "quant-receipt-1",
+        data: receipt,
+      }),
+    ).toMatchObject({ type: "data-quant-tool-receipt" });
+    expect(
+      parseQuantStreamChunk({
+        type: "data-quant-plan-card",
+        id: `quant-plan-${RUN_ID}`,
+        data: planCard,
+      }),
+    ).toMatchObject({ type: "data-quant-plan-card" });
+    expect(
+      parseQuantStreamChunk({
+        type: "data-quant-tool-receipt",
+        id: "x",
+        data: { ...receipt, sources: "bad" },
+      }),
+    ).toBeNull();
+
+    expect(
+      parseQuantChartContext({
+        symbol: "BTC-USD",
+        timeframe: "1h",
+        rangePreset: "1M",
+      }),
+    ).toEqual({ symbol: "BTC-USD", timeframe: "1h", rangePreset: "1M" });
+    expect(
+      parseQuantChartContext({
+        symbol: "BTC-USD",
+        timeframe: "3m",
+        rangePreset: "1M",
+      }),
+    ).toBeNull();
+  });
+
+  it("sends validated active chart context with the streamed Quant request", async () => {
+    const originalFetch = globalThis.fetch;
+    const requestedBodies: unknown[] = [];
+    globalThis.fetch = (_input: unknown, init?: RequestInit) => {
+      requestedBodies.push(
+        typeof init?.body === "string" ? JSON.parse(init.body) : null,
+      );
+      const body = [
+        `data: ${JSON.stringify({
+          type: "start",
+          messageId: ASSISTANT_ID,
+          messageMetadata: { createdAt: "2026-12-26T10:00:00.000Z" },
+        })}`,
+        `data: ${JSON.stringify({
+          type: "text-start",
+          id: "text-1",
+        })}`,
+        `data: ${JSON.stringify({
+          type: "text-delta",
+          id: "text-1",
+          delta: "Answer",
+        })}`,
+        `data: ${JSON.stringify({
+          type: "text-end",
+          id: "text-1",
+        })}`,
+        `data: ${JSON.stringify({
+          type: "finish",
+          finishReason: "stop",
+          messageMetadata: {
+            createdAt: "2026-12-26T10:00:00.000Z",
+            completedAt: "2026-12-26T10:00:01.000Z",
+            status: "complete",
+          },
+        })}`,
+        "data: [DONE]",
+      ].join("\n\n");
+      return Promise.resolve(
+        new Response(`${body}\n\n`, {
+          status: 200,
+          headers: { "content-type": "text/event-stream; charset=utf-8" },
+        }),
+      );
+    };
+    try {
+      const chunks: unknown[] = [];
+      await streamQuantChat({
+        csrfToken: "csrf-test",
+        threadId: null,
+        message: {
+          id: USER_ID,
+          role: "user",
+          parts: [{ type: "text", text: "Explain the active chart" }],
+        },
+        selection: { mode: "auto" },
+        chartContext: {
+          symbol: "BTC-USD",
+          timeframe: "1h",
+          rangePreset: "1M",
+        },
+        onChunk: (chunk) => chunks.push(chunk),
+      });
+      expect(requestedBodies[0]).toMatchObject({
+        message: {
+          id: USER_ID,
+          role: "user",
+          parts: [{ type: "text", text: "Explain the active chart" }],
+        },
+        selection: { mode: "auto" },
+        chartContext: {
+          symbol: "BTC-USD",
+          timeframe: "1h",
+          rangePreset: "1M",
+        },
+      });
+      expect(requestedBodies[0]).not.toHaveProperty("threadId");
+      expect(chunks.length).toBeGreaterThan(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

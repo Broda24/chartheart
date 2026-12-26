@@ -4,6 +4,8 @@ import {
   AI_PROVIDER_IDS,
   DEFAULT_AI_BASE_URLS,
   DEFAULT_AI_MODEL_IDS,
+  QUANT_MESSAGE_DATA_SCHEMAS,
+  QUANT_TOOL_ERROR_CODES,
   MODEL_ID_PATTERN,
   aiProviderLabel,
   defaultAiBaseUrl,
@@ -12,11 +14,19 @@ import {
   normalizeModelIds,
   quantChatBootstrapSchema,
   quantChatRequestSchema,
+  quantChartContextSchema,
   quantMessageMetadataSchema,
   quantMessageSchema,
   quantModelSelectionSchema,
+  // TypeScript keeps the discriminated union narrow in tests while the schema
+  // boundary accepts unknown input.
+  quantPlanCardSchema,
   quantStreamChunkSchema,
+  quantToolReceiptSchema,
   type QuantMessage,
+  type QuantPlanCard,
+  type QuantToolCitation,
+  type QuantToolReceipt,
 } from "@chartheart/shared";
 
 const USER_ID = "11111111-1111-4111-8111-111111111111";
@@ -286,6 +296,181 @@ describe("Quant provider and model registry contracts", () => {
     }
     expect(
       quantStreamChunkSchema.safeParse({ type: "unknown-chunk" }).success,
+    ).toBe(false);
+  });
+
+  it("validates strict chart context, tool receipts, plan cards and data parts at trust boundaries", () => {
+    const chartContext = {
+      symbol: "BTC-USD",
+      timeframe: "1h",
+      rangePreset: "1M",
+    };
+    expect(quantChartContextSchema.parse(chartContext)).toEqual(chartContext);
+    for (const invalid of [
+      { ...chartContext, extra: true },
+      { ...chartContext, symbol: "btc usd" },
+      { ...chartContext, timeframe: "3m" },
+      { ...chartContext, rangePreset: "1Y" },
+      { symbol: "BTC-USD" },
+    ]) {
+      expect(quantChartContextSchema.safeParse(invalid).success).toBe(false);
+    }
+
+    const runId = "44444444-4444-4444-8444-444444444444";
+    const citation: QuantToolCitation = {
+      sourceId: "coinbase",
+      sourceLabel: "Coinbase",
+      url: null,
+      asOf: "2026-12-26T10:00:00.000Z",
+      freshness: "live",
+      gap: null,
+    };
+    const receipt: QuantToolReceipt = {
+      schemaVersion: 1,
+      runId,
+      step: 0,
+      toolCallId: "call_1",
+      toolName: "chart_context",
+      toolClass: "auto",
+      status: "success",
+      argsHash: "a".repeat(64),
+      argsSummary: "{}",
+      durationMs: 12,
+      sources: [citation],
+      gaps: [],
+      error: null,
+    };
+    expect(quantToolReceiptSchema.parse(receipt)).toEqual(receipt);
+    for (const invalid of [
+      { ...receipt, runId: "not-a-uuid" },
+      { ...receipt, argsHash: "short" },
+      { ...receipt, status: "ok" },
+      { ...receipt, toolName: "bad tool" },
+      { ...receipt, sources: Array.from({ length: 9 }, () => citation) },
+      { ...receipt, extra: "field" },
+      { ...receipt, error: { code: "not_a_code", message: "x" } },
+    ]) {
+      expect(quantToolReceiptSchema.safeParse(invalid).success).toBe(false);
+    }
+    expect(QUANT_TOOL_ERROR_CODES).toContain("forbidden_tool");
+
+    const planCard: QuantPlanCard = {
+      schemaVersion: 1,
+      runId,
+      planId: `plan-${runId}`,
+      title: "Read-only research plan",
+      summary: "1 tool call: 1 succeeded, 0 blocked, 0 failed.",
+      status: "completed",
+      steps: [
+        {
+          id: "step-1",
+          title: "chart_context (auto)",
+          toolName: "chart_context",
+          status: "completed",
+          detail: "1 source, 12 ms",
+        },
+      ],
+      sources: [citation],
+      createdAt: "2026-12-26T10:00:00.000Z",
+    };
+    expect(quantPlanCardSchema.parse(planCard)).toEqual(planCard);
+    expect(
+      quantPlanCardSchema.safeParse({ ...planCard, status: "done" }).success,
+    ).toBe(false);
+    expect(
+      quantPlanCardSchema.safeParse({ ...planCard, extra: true }).success,
+    ).toBe(false);
+
+    const receiptPart = {
+      type: "data-quant-tool-receipt" as const,
+      id: "quant-receipt-1",
+      data: receipt,
+    };
+    const planPart = {
+      type: "data-quant-plan-card" as const,
+      id: `quant-plan-${runId}`,
+      data: planCard,
+    };
+    const assistantWithData: QuantMessage = {
+      id: ASSISTANT_ID,
+      role: "assistant",
+      metadata: {
+        createdAt: "2026-12-26T10:00:00.000Z",
+        runId,
+        status: "complete",
+      },
+      parts: [
+        {
+          type: "data-quant-provider",
+          id: `quant-provider-${ASSISTANT_ID}`,
+          data: {
+            provider: "deepseek",
+            providerLabel: "DeepSeek",
+            model: "deepseek-flash",
+            mode: "explicit",
+            local: false,
+          },
+        },
+        receiptPart,
+        planPart,
+        { type: "text", text: "Grounded answer." },
+      ],
+    };
+    expect(quantMessageSchema.parse(assistantWithData)).toEqual(
+      assistantWithData,
+    );
+    expect(QUANT_MESSAGE_DATA_SCHEMAS["quant-tool-receipt"]).toBe(
+      quantToolReceiptSchema,
+    );
+    expect(
+      quantMessageSchema.safeParse({
+        ...assistantWithData,
+        parts: [{ ...receiptPart, data: { ...receipt, argsHash: "bad" } }],
+      }).success,
+    ).toBe(false);
+    expect(
+      quantMessageSchema.safeParse({
+        ...assistantWithData,
+        parts: [{ type: "data-quant-plan-card", id: "x", data: { status: "x" } }],
+      }).success,
+    ).toBe(false);
+
+    for (const chunk of [
+      { type: "data-quant-tool-receipt", id: "quant-receipt-1", data: receipt },
+      {
+        type: "data-quant-plan-card",
+        id: `quant-plan-${runId}`,
+        data: planCard,
+        transient: true,
+      },
+    ]) {
+      expect(quantStreamChunkSchema.safeParse(chunk).success).toBe(true);
+    }
+    expect(
+      quantStreamChunkSchema.safeParse({
+        type: "data-quant-tool-receipt",
+        id: "quant-receipt-1",
+        data: { ...receipt, status: "invalid" },
+      }).success,
+    ).toBe(false);
+
+    const withChartContext = {
+      message: {
+        id: USER_ID,
+        role: "user",
+        parts: [{ type: "text", text: "What is the active chart?" }],
+      },
+      selection: { mode: "auto" },
+      chartContext,
+    };
+    expect(quantChatRequestSchema.parse(withChartContext)).toEqual(
+      withChartContext,
+    );
+    expect(
+      quantChatRequestSchema.safeParse({
+        ...withChartContext,
+        chartContext: { ...chartContext, extra: true },
+      }).success,
     ).toBe(false);
   });
 });

@@ -143,12 +143,26 @@ export interface StubModelCall {
   readonly input: QuantModelFactoryInput;
   readonly apiKeyPresent: boolean;
   readonly prompts: unknown[];
+  readonly toolNames: string[][];
+}
+
+export interface StubToolCall {
+  readonly toolCallId?: string;
+  readonly toolName: string;
+  readonly input: unknown;
+}
+
+export interface StubTurn {
+  readonly text?: string;
+  readonly toolCalls?: readonly StubToolCall[];
+  readonly delayMs?: number;
 }
 
 export interface DeterministicQuantStubOptions {
   readonly chunks?: readonly string[];
   readonly delayMs?: number;
   readonly failWith?: (input: QuantModelFactoryInput) => Error | null;
+  readonly turns?: readonly StubTurn[];
 }
 
 export interface DeterministicQuantStub {
@@ -170,13 +184,20 @@ export function createDeterministicQuantStub(
           apiKeyPresent:
             input.apiKey !== null && input.apiKey.length > 0,
           prompts: [],
+          toolNames: [],
         };
         calls.push(call);
+        const recordToolNames = (doOptions: {
+          readonly tools?: ReadonlyArray<{ readonly name: string }>;
+        }): void => {
+          call.toolNames.push((doOptions.tools ?? []).map((entry) => entry.name));
+        };
         const model = new MockLanguageModelV4({
           provider: input.provider,
           modelId: input.model,
           doGenerate: async (doOptions) => {
             call.prompts.push(doOptions.prompt);
+            recordToolNames(doOptions);
             const failure = options.failWith?.(input) ?? null;
             if (failure !== null) {
               throw failure;
@@ -201,10 +222,68 @@ export function createDeterministicQuantStub(
             };
           },
           doStream: async (doOptions) => {
+            const turnIndex = call.prompts.length;
             call.prompts.push(doOptions.prompt);
+            recordToolNames(doOptions);
             const failure = options.failWith?.(input) ?? null;
             if (failure !== null) {
               throw failure;
+            }
+            if (options.turns !== undefined) {
+              const turn =
+                options.turns[Math.min(turnIndex, options.turns.length - 1)] ??
+                {};
+              const toolCalls = (turn.toolCalls ?? []).map((entry, index) => ({
+                type: "tool-call" as const,
+                toolCallId: entry.toolCallId ?? `call_stub_${String(turnIndex)}_${String(index + 1)}`,
+                toolName: entry.toolName,
+                input: JSON.stringify(entry.input ?? {}),
+              }));
+              const textChunks =
+                turn.text !== undefined && turn.text.length > 0
+                  ? [
+                      { type: "text-start" as const, id: "text-1" },
+                      { type: "text-delta" as const, id: "text-1", delta: turn.text },
+                      { type: "text-end" as const, id: "text-1" },
+                    ]
+                  : [];
+              const streamChunks = [
+                ...textChunks,
+                ...toolCalls,
+                {
+                  type: "finish" as const,
+                  finishReason: {
+                    unified:
+                      toolCalls.length > 0
+                        ? ("tool-calls" as const)
+                        : ("stop" as const),
+                    raw: undefined,
+                  },
+                  logprobs: undefined,
+                  usage: {
+                    inputTokens: {
+                      total: 5,
+                      noCache: 5,
+                      cacheRead: undefined,
+                      cacheWrite: undefined,
+                    },
+                    outputTokens: {
+                      total: 7,
+                      noCache: 7,
+                      text: 7,
+                      reasoning: undefined,
+                    },
+                  },
+                },
+              ];
+              return {
+                stream: simulateReadableStream({
+                  chunks: streamChunks,
+                  chunkDelayInMs: turn.delayMs ?? options.delayMs ?? 0,
+                  initialDelayInMs:
+                    (turn.delayMs ?? options.delayMs) === undefined ? null : 0,
+                }),
+              };
             }
             const streamChunks = [
               { type: "text-start" as const, id: "text-1" },

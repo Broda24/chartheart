@@ -560,7 +560,7 @@ describe("Quant chat API, provider routing and persistence", () => {
     const audit = harness.auditStore.snapshotEvents();
     expect(audit.at(-1)).toMatchObject({
       actor: `admin:${ADMIN_EMAIL}`,
-      action: "quant.chat.completed",
+      action: "quant.run.completed",
       provider: "openai_compatible",
       outcome: "success",
       metadata: { model: "cloud-model", mode: "explicit" },
@@ -658,7 +658,7 @@ describe("Quant chat API, provider routing and persistence", () => {
     expect(JSON.stringify(failedMessages)).not.toContain(deepseekKey);
     expect(JSON.stringify(failedMessages)).not.toContain(cloudKey);
     expect(failingHarness.auditStore.snapshotEvents().at(-1)).toMatchObject({
-      action: "quant.chat.failed",
+      action: "quant.run.failed",
       provider: "deepseek",
       outcome: "failed",
       metadata: { model: "deepseek-flash", mode: "auto" },
@@ -908,7 +908,7 @@ describe("Quant chat API, provider routing and persistence", () => {
       partialText,
     );
     expect(harness.auditStore.snapshotEvents().at(-1)).toMatchObject({
-      action: "quant.chat.failed",
+      action: "quant.run.failed",
       provider: "openai_compatible",
       outcome: "failed",
     });

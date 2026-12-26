@@ -76,10 +76,45 @@ export { MarketDataService } from "./marketdata/service.js";
 export {
   QUANT_CHAT_SYSTEM_PROMPT,
   QuantChatService,
+  buildQuantPlanCard,
   type QuantChatServiceOptions,
   type QuantStreamResult,
   type QuantUiMessage,
 } from "./quant/service.js";
+export {
+  QUANT_APPROVAL_TOOL_NAMES,
+  QUANT_AUTO_TOOL_NAMES,
+  QUANT_FORBIDDEN_TOOL_NAMES,
+  QUANT_POLICY_DEFINITIONS,
+  QUANT_POLICY_GUARD_TOOL_NAME,
+  QUANT_TOOL_MAX_STEPS,
+  QuantToolRegistry,
+  buildDefaultQuantToolRegistry,
+  chartContextToolDataSchema,
+  chartContextToolInputSchema,
+  chartContextToolOutputSchema,
+  classifyQuantToolName,
+  createQuantToolRegistry,
+  macroRegimeToolDataSchema,
+  macroRegimeToolInputSchema,
+  macroRegimeToolOutputSchema,
+  marketSnapshotToolDataSchema,
+  marketSnapshotToolInputSchema,
+  marketSnapshotToolOutputSchema,
+  newsCalendarToolDataSchema,
+  newsCalendarToolInputSchema,
+  newsCalendarToolOutputSchema,
+  sanitizeQuantToolCallId,
+  sanitizeQuantToolName,
+  watchlistGetToolInputSchema,
+  watchlistToolDataSchema,
+  watchlistToolOutputSchema,
+  type QuantToolDefinition,
+  type QuantToolEnvelope,
+  type QuantToolRuntimeContext,
+  type QuantToolSession,
+  type QuantToolSessionRuntime,
+} from "./quant/tools.js";
 export {
   QuantModelSetupError,
   buildQuantModelCatalog,
@@ -281,6 +316,15 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
       ...(options.quantModelFactory === undefined
         ? {}
         : { modelFactory: options.quantModelFactory }),
+      ...(options.marketDataService === undefined
+        ? {}
+        : { marketDataService: options.marketDataService }),
+      ...(options.macroRegimeService === undefined
+        ? {}
+        : { macroRegimeService: options.macroRegimeService }),
+      ...(options.watchlistStore === undefined
+        ? {}
+        : { watchlistStore: options.watchlistStore }),
     });
     registerQuantRoutes(app, { service: quantChatService, logger });
   }
