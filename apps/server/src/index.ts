@@ -10,6 +10,7 @@ import type {
   ChartLayoutStore,
   ChartWorkspaceStore,
   QuantChatStore,
+  QuantDailyBriefStore,
   SecretVaultStore,
   WatchlistStore,
 } from "@chartheart/db";
@@ -35,6 +36,8 @@ import { isPinetsProxyPath, registerPinetsRoutes } from "./pinets/routes.js";
 import type { ProviderTransport } from "./providers.js";
 import { registerQuantRoutes } from "./quant/routes.js";
 import { QuantChatService } from "./quant/service.js";
+import { QuantDailyBriefService } from "./quant/daily-brief-service.js";
+import { registerQuantDailyBriefRoutes } from "./quant/daily-brief-routes.js";
 import type { QuantModelFactory } from "./quant/models.js";
 import { ProviderSettingsService, registerSettingsRoutes } from "./settings.js";
 
@@ -140,6 +143,24 @@ export {
   type QuantProviderErrorCode,
   type SanitizedQuantProviderError,
 } from "./quant/errors.js";
+export {
+  DAILY_BRIEF_SYSTEM_PROMPT,
+  QuantDailyBriefService,
+  type QuantDailyBriefServiceOptions,
+} from "./quant/daily-brief-service.js";
+export {
+  registerQuantDailyBriefRoutes,
+  type QuantDailyBriefRoutesOptions,
+} from "./quant/daily-brief-routes.js";
+export {
+  collectAllowedNumericTokens,
+  extractNumericTokens,
+  validateDailyBriefModelOutput,
+  type DailyBriefGrounding,
+  type DailyBriefMacroData,
+  type DailyBriefMarketData,
+  type DailyBriefValidationResult,
+} from "./quant/daily-brief-validation.js";
 export type {
   ChartHistoryLookup,
   ChartHistoryRequestOptions,
@@ -199,6 +220,7 @@ export interface BuildServerOptions {
   readonly chartWorkspaceStore?: ChartWorkspaceStore;
   readonly chartLayoutStore?: ChartLayoutStore;
   readonly quantChatStore?: QuantChatStore;
+  readonly quantDailyBriefStore?: QuantDailyBriefStore;
   readonly quantModelFactory?: QuantModelFactory;
   readonly marketDataService?: MarketDataService;
   readonly pinetsAddonUrl?: string;
@@ -337,6 +359,29 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
         : { watchlistStore: options.watchlistStore }),
     });
     registerQuantRoutes(app, { service: quantChatService, logger });
+  }
+
+  if (options.quantDailyBriefStore !== undefined) {
+    const dailyBriefService = new QuantDailyBriefService({
+      store: options.quantDailyBriefStore,
+      settingsService,
+      auditStore: options.auditStore,
+      clock,
+      logger,
+      ...(options.quantModelFactory === undefined
+        ? {}
+        : { modelFactory: options.quantModelFactory }),
+      ...(options.marketDataService === undefined
+        ? {}
+        : { marketDataService: options.marketDataService }),
+      ...(options.macroRegimeService === undefined
+        ? {}
+        : { macroRegimeService: options.macroRegimeService }),
+    });
+    registerQuantDailyBriefRoutes(app, {
+      service: dailyBriefService,
+      logger,
+    });
   }
 
   if (options.marketDataService !== undefined && options.watchlistStore !== undefined) {

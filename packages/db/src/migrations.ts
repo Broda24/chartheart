@@ -812,6 +812,154 @@ END
 $$;
 `,
   },
+  {
+    id: "0016_expand_quant_daily_briefs",
+    phase: "expand",
+    sql: `
+CREATE TABLE IF NOT EXISTS quant_daily_briefs (
+  snapshot_hash text PRIMARY KEY,
+  run_id uuid NOT NULL UNIQUE,
+  snapshot jsonb NOT NULL,
+  revision integer NOT NULL DEFAULT 1,
+  provider text NOT NULL,
+  provider_label text NOT NULL,
+  model text NOT NULL,
+  mode text NOT NULL,
+  local boolean NOT NULL,
+  status text NOT NULL DEFAULT 'ready',
+  title text NOT NULL,
+  markdown text NOT NULL,
+  citations jsonb NOT NULL,
+  gaps jsonb NOT NULL,
+  tool_calls jsonb NOT NULL DEFAULT '[]'::jsonb,
+  duration_ms integer NOT NULL DEFAULT 0,
+  input_tokens integer,
+  output_tokens integer,
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  replaced_at timestamptz,
+  updated_by text NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS quant_daily_briefs_updated_at_idx
+  ON quant_daily_briefs (updated_at DESC);
+`,
+  },
+  {
+    id: "0017_contract_quant_daily_briefs",
+    phase: "contract",
+    sql: `
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'quant_daily_briefs_snapshot_hash_check'
+      AND conrelid = 'quant_daily_briefs'::regclass
+  ) THEN
+    ALTER TABLE quant_daily_briefs
+      ADD CONSTRAINT quant_daily_briefs_snapshot_hash_check
+      CHECK (snapshot_hash ~ '^[0-9a-f]{64}$');
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'quant_daily_briefs_revision_check'
+      AND conrelid = 'quant_daily_briefs'::regclass
+  ) THEN
+    ALTER TABLE quant_daily_briefs
+      ADD CONSTRAINT quant_daily_briefs_revision_check
+      CHECK (revision >= 1 AND revision <= 1000000);
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'quant_daily_briefs_identity_check'
+      AND conrelid = 'quant_daily_briefs'::regclass
+  ) THEN
+    ALTER TABLE quant_daily_briefs
+      ADD CONSTRAINT quant_daily_briefs_identity_check
+      CHECK (
+        length(provider) > 0
+        AND length(provider_label) > 0
+        AND length(model) > 0
+        AND mode IN ('auto', 'local_only', 'explicit')
+        AND status = 'ready'
+        AND length(title) > 0
+        AND length(title) <= 140
+        AND length(updated_by) > 0
+      );
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'quant_daily_briefs_content_check'
+      AND conrelid = 'quant_daily_briefs'::regclass
+  ) THEN
+    ALTER TABLE quant_daily_briefs
+      ADD CONSTRAINT quant_daily_briefs_content_check
+      CHECK (
+        length(markdown) > 0
+        AND length(markdown) <= 16000
+        AND jsonb_typeof(snapshot) = 'object'
+        AND jsonb_typeof(citations) = 'array'
+        AND jsonb_array_length(citations) <= 24
+        AND jsonb_typeof(gaps) = 'array'
+        AND jsonb_array_length(gaps) <= 24
+        AND jsonb_typeof(tool_calls) = 'array'
+        AND jsonb_array_length(tool_calls) <= 4
+      );
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'quant_daily_briefs_metrics_check'
+      AND conrelid = 'quant_daily_briefs'::regclass
+  ) THEN
+    ALTER TABLE quant_daily_briefs
+      ADD CONSTRAINT quant_daily_briefs_metrics_check
+      CHECK (
+        duration_ms >= 0
+        AND (input_tokens IS NULL OR input_tokens >= 0)
+        AND (output_tokens IS NULL OR output_tokens >= 0)
+      );
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'quant_daily_briefs_timestamps_check'
+      AND conrelid = 'quant_daily_briefs'::regclass
+  ) THEN
+    ALTER TABLE quant_daily_briefs
+      ADD CONSTRAINT quant_daily_briefs_timestamps_check
+      CHECK (
+        updated_at >= created_at
+        AND (replaced_at IS NULL OR replaced_at >= created_at)
+      );
+  END IF;
+END
+$$;
+`,
+  },
 ];
 
 export function planMigrations(appliedIds: ReadonlySet<string>): readonly Migration[] {

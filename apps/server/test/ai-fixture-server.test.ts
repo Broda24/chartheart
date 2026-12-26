@@ -502,4 +502,169 @@ describe("deterministic AI fixture server contract", () => {
     ).toBe(true);
     expect(JSON.stringify(state)).not.toContain("synthetic-cloud-key");
   });
+
+  it("emits deterministic daily_brief structured JSON derived only from the validated snapshot payload", async () => {
+    const baseUrl = await startFixtureServer();
+    const headers = {
+      authorization: "Bearer synthetic-cloud-key",
+      "content-type": "application/json",
+    };
+    const configure = async (scenario: string) => {
+      const response = await fetch(`${baseUrl}/__fixture/config`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scenario, chunkDelayMs: 0 }),
+      });
+      expect(response.status).toBe(200);
+    };
+    const payload = {
+      snapshot: { snapshotHash: "a".repeat(64), macroScore: 60 },
+      macro: {
+        ruleSet: { version: "1.0.0" },
+        status: "partial",
+        score: 60,
+        label: "Risk-on",
+        coverage: {
+          availableWeight: 60,
+          totalWeight: 100,
+          availableInputs: 3,
+          totalInputs: 5,
+        },
+        inputs: [
+          {
+            id: "yield_curve_2s10s",
+            label: "Yield curve 2s10y",
+            weight: 25,
+            rawValue: "0.42",
+            unit: "percentage_points",
+            perInputScore: 57,
+            sourceId: "treasury",
+            sourceLabel: "US Treasury",
+            asOf: "2026-12-24T00:00:00.000Z",
+            freshness: "stale",
+            status: "available",
+            gap: null,
+          },
+          {
+            id: "realized_volatility",
+            label: "Realized volatility (20D)",
+            weight: 20,
+            rawValue: null,
+            unit: "percent",
+            perInputScore: null,
+            sourceId: "us_equity_market_data",
+            sourceLabel: "US equity/ETF daily bars",
+            asOf: null,
+            freshness: "missing",
+            status: "gap",
+            gap: "Realized volatility is unavailable.",
+          },
+        ],
+        readings: [],
+      },
+      market: {
+        tiles: [
+          {
+            id: "crypto_majors",
+            label: "Crypto majors",
+            state: "ready",
+            gap: null,
+            components: [
+              {
+                symbol: "BTC-USD",
+                raw: "96123.45",
+                unit: "USD",
+                changePercent: "1.18",
+                source: "coinbase",
+                sourceLabel: "Coinbase",
+                asOf: "2026-12-25T09:00:00.000Z",
+                freshness: "live",
+              },
+            ],
+          },
+          {
+            id: "us_indices",
+            label: "US indices",
+            state: "gap",
+            gap: "Alpaca credentials missing.",
+            components: [],
+          },
+        ],
+      },
+      citations: [
+        {
+          id: "C1",
+          sourceId: "treasury",
+          sourceLabel: "US Treasury",
+          asOf: "2026-12-24T00:00:00.000Z",
+          freshness: "stale",
+          url: null,
+        },
+        {
+          id: "C2",
+          sourceId: "coinbase",
+          sourceLabel: "Coinbase",
+          asOf: "2026-12-25T09:00:00.000Z",
+          freshness: "live",
+          url: null,
+        },
+      ],
+      gaps: [
+        {
+          code: "source_unavailable",
+          sourceId: "us_equity_market_data",
+          message: "Realized volatility is unavailable.",
+        },
+      ],
+    };
+    const call = async () => {
+      const response = await fetch(`${baseUrl}/v1/chat/completions`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model: "chartheart-cloud-model",
+          stream: false,
+          messages: [
+            {
+              role: "user",
+              content: `Snapshot only:\n===CHARTHEART_DAILY_BRIEF_SNAPSHOT_V1===\n${JSON.stringify(payload)}\n===END_CHARTHEART_DAILY_BRIEF_SNAPSHOT_V1===\nReturn JSON.`,
+            },
+          ],
+        }),
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toContain("application/json");
+      const body = (await response.json()) as {
+        choices: Array<{ message: { content: string } }>;
+      };
+      return JSON.parse(
+        body.choices[0]?.message.content ?? "{}",
+      ) as {
+        title: string;
+        markdown: string;
+        citationIds: string[];
+      };
+    };
+
+    await configure("daily_brief");
+    const output = await call();
+    expect(output.title).toContain("Risk-on 60");
+    expect(output.citationIds).toEqual(["C1", "C2"]);
+    expect(output.markdown).toContain("60 (Risk-on)");
+    expect(output.markdown).toContain("Yield curve 2s10y");
+    expect(output.markdown).toContain("0.42");
+    expect(output.markdown).toContain("Realized volatility (20D)");
+    expect(output.markdown).toContain("Gap:");
+    expect(output.markdown).toContain("Crypto majors");
+    expect(output.markdown).toContain("96123.45");
+    expect(output.markdown).toContain("US indices");
+    expect(output.markdown).toContain("[C1]");
+    expect(output.markdown).toContain("[C2]");
+    expect(output.markdown).not.toContain("synthetic-cloud-key");
+    expect(JSON.stringify(output)).not.toMatch(/forecast|99999/i);
+
+    await configure("daily_brief_invalid");
+    const invalid = await call();
+    expect(invalid.markdown).toContain("99999");
+  });
 });

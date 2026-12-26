@@ -90,6 +90,14 @@ export {
 } from "./quant-chat.js";
 
 export {
+  createPostgresQuantDailyBriefStore,
+  type QuantDailyBriefRecord,
+  type QuantDailyBriefSaveResult,
+  type QuantDailyBriefStore,
+  type SaveQuantDailyBriefInput,
+} from "./daily-brief.js";
+
+export {
   createPostgresMacroCacheStore,
   type MacroCacheEntry,
   type MacroCacheStore,

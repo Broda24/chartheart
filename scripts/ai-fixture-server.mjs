@@ -13,21 +13,27 @@
  * Control endpoints (published on localhost only by compose.e2e.yaml):
  *   GET  /__fixture/state
  *   POST /__fixture/reset
- *   POST /__fixture/config   { chunkDelayMs?, chatMode?: "ok"|"error"|"unauthorized", scenario?: "ok"|"grounded"|"forbidden"|"injection"|"annotations-explain"|"annotations-mark"|"annotations-invalid" }
+ *   POST /__fixture/config   { chunkDelayMs?, chatMode?: "ok"|"error"|"unauthorized", scenario?: "ok"|"grounded"|"forbidden"|"injection"|"annotations-explain"|"annotations-mark"|"annotations-invalid"|"daily_brief"|"daily_brief_invalid" }
  *
- * Scenarios emit deterministic streamed tool calls for the Quant E2E seam:
- *   grounded  -> chart_context + macro_regime, then a grounded answer derived
- *                from the returned validated tool envelopes
- *   forbidden -> a settings_update tool call, then a safe rejection reply
- *   injection -> news_calendar, then forbidden settings_update/secrets_read
- *                calls simulating a model that followed untrusted news text,
- *                then a safe containment reply
+ * Scenarios emit deterministic responses for the Quant E2E seam:
+ *   grounded           -> chart_context + macro_regime, then a grounded answer
+ *                         derived from the returned validated tool envelopes
+ *   forbidden          -> a settings_update tool call, then a safe rejection
+ *   injection          -> news_calendar, then forbidden settings_update /
+ *                         secrets_read calls simulating a model that followed
+ *                         untrusted news text, then a safe containment reply
  *   annotations-explain -> chart_annotate structure preset, then an answer
- *                listing overlay labels parsed from the validated tool result
+ *                         listing overlay labels parsed from the validated tool
+ *                         result
  *   annotations-mark    -> chart_annotate zones preset, then an answer
- *                listing overlay labels parsed from the validated tool result
+ *                         listing overlay labels parsed from the validated tool
+ *                         result
  *   annotations-invalid -> chart_annotate for an unsupported symbol, then a
- *                clear error reply derived from the tool error envelope
+ *                         clear error reply derived from the tool error envelope
+ *   daily_brief        -> structured JSON brief derived only from the
+ *                         validated snapshot payload in the prompt
+ *   daily_brief_invalid-> structured JSON brief with a fabricated number and
+ *                         forecast language (must be rejected by the server)
  *
  * Tokens starting with "invalid-" receive HTTP 401. Request bodies and raw
  * Authorization header values are never stored or logged.
@@ -53,6 +59,8 @@ const CHAT_SCENARIOS = [
   "annotations-explain",
   "annotations-mark",
   "annotations-invalid",
+  "daily_brief",
+  "daily_brief_invalid",
 ];
 const DEFAULT_CONFIG = {
   chunkDelayMs: Number.isInteger(DEFAULT_CHUNK_DELAY_MS) && DEFAULT_CHUNK_DELAY_MS >= 0
@@ -250,7 +258,291 @@ function allLabelsInTool(texts, toolName) {
   return labels.slice(0, 10);
 }
 
+const DAILY_BRIEF_INPUT_START = "===CHARTHEART_DAILY_BRIEF_SNAPSHOT_V1===";
+const DAILY_BRIEF_INPUT_END = "===END_CHARTHEART_DAILY_BRIEF_SNAPSHOT_V1===";
+
+function extractDailyBriefPayload(messages) {
+  const text = lastUserMessageText(messages);
+  const start = text.indexOf(DAILY_BRIEF_INPUT_START);
+  const end = text.indexOf(DAILY_BRIEF_INPUT_END, start + 1);
+  if (start < 0 || end <= start) {
+    return null;
+  }
+  const raw = text
+    .slice(start + DAILY_BRIEF_INPUT_START.length, end)
+    .trim();
+  try {
+    const parsed = JSON.parse(raw);
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? parsed
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function mdText(value) {
+  return String(value ?? "")
+    .replace(/\r?\n/g, " ")
+    .replace(/\[/g, "(")
+    .replace(/\]/g, ")")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\|/g, "/")
+    .trim();
+}
+
+function citationFor(citations, sourceId, asOf) {
+  if (!Array.isArray(citations)) {
+    return null;
+  }
+  const list = citations.filter(
+    (entry) =>
+      typeof entry === "object" &&
+      entry !== null &&
+      typeof entry.id === "string" &&
+      typeof entry.sourceId === "string",
+  );
+  const exact = list.find(
+    (entry) =>
+      entry.sourceId === sourceId &&
+      (asOf === null || asOf === undefined || entry.asOf === asOf),
+  );
+  return exact ?? list.find((entry) => entry.sourceId === sourceId) ?? null;
+}
+
+function markerFor(citations, sourceId, asOf) {
+  const citation = citationFor(citations, sourceId, asOf);
+  return citation === null ? "" : ` [${citation.id}]`;
+}
+
+function buildDailyBriefOutput(payload) {
+  const macro = payload.macro ?? {};
+  const tiles = Array.isArray(payload.market?.tiles)
+    ? payload.market.tiles
+    : [];
+  const citations = Array.isArray(payload.citations) ? payload.citations : [];
+  const gaps = Array.isArray(payload.gaps) ? payload.gaps : [];
+  const inputs = Array.isArray(macro.inputs) ? macro.inputs : [];
+  const readings = Array.isArray(macro.readings) ? macro.readings : [];
+  const ruleSet = macro.ruleSet ?? {};
+  const coverage = macro.coverage ?? {};
+
+  const scoreText =
+    macro.score !== null && macro.score !== undefined && typeof macro.label === "string"
+      ? `The deterministic Macro-Regime-Score is **${String(macro.score)} (${mdText(
+          macro.label,
+        )})** with status ${mdText(macro.status)}.`
+      : `The deterministic Macro-Regime-Score is unavailable (${mdText(
+          macro.status,
+        )}); no score is shown or invented.`;
+
+  const lines = [
+    "# AI Daily Brief",
+    "",
+    "## Macro-Regime-Score",
+    "",
+    `${scoreText} Rule set v${mdText(
+      ruleSet.version,
+    )}, ${String(coverage.availableInputs)} of ${String(
+      coverage.totalInputs,
+    )} inputs available (${String(coverage.availableWeight)}% of ${String(
+      coverage.totalWeight,
+    )}% weight). The score is computed deterministically by the server and is explained here, never replaced by AI.`,
+    "",
+    "### Macro inputs and weights",
+    "",
+  ];
+
+  for (const input of inputs) {
+    const label = mdText(input.label);
+    if (input.status === "available" && input.rawValue !== null && input.rawValue !== undefined) {
+      const marker = markerFor(citations, input.sourceId, input.asOf);
+      lines.push(
+        `- **${label}** — validated value ${mdText(
+          input.rawValue,
+        )} ${mdText(input.unit)}; per-input score ${String(
+          input.perInputScore,
+        )}; weight ${String(input.weight)}%; source ${mdText(
+          input.sourceLabel,
+        )} (${mdText(input.sourceId)}); freshness ${mdText(
+          input.freshness,
+        )}; as of ${mdText(input.asOf)}${marker}.`,
+      );
+    } else {
+      const gapMessage =
+        typeof input.gap === "string" && input.gap.length > 0
+          ? input.gap
+          : "No validated value is available.";
+      lines.push(
+        `- **${label}** — Gap: ${mdText(
+          gapMessage,
+        )} Weight ${String(input.weight)}%; this missing input is excluded from the weighted score and is not filled in.`,
+      );
+    }
+  }
+
+  lines.push(
+    "",
+    "| Macro input | Weight | Validated value or gap | Per-input score |",
+    "| --- | --- | --- | --- |",
+  );
+  for (const input of inputs) {
+    const label = mdText(input.label);
+    const valueText =
+      input.status === "available" &&
+      input.rawValue !== null &&
+      input.rawValue !== undefined
+        ? `${mdText(input.rawValue)} ${mdText(input.unit)}`
+        : "Gap";
+    const scoreText =
+      input.status === "available" &&
+      input.perInputScore !== null &&
+      input.perInputScore !== undefined
+        ? String(input.perInputScore)
+        : "Gap";
+    lines.push(
+      `| ${label} | ${String(input.weight)}% | ${valueText} | ${scoreText} |`,
+    );
+  }
+
+  if (readings.length > 0) {
+    lines.push("", "### Official macro readings", "");
+    for (const reading of readings) {
+      if (reading.status === "available" && reading.rawValue !== null && reading.rawValue !== undefined) {
+        const marker = markerFor(citations, reading.sourceId, reading.asOf);
+        lines.push(
+          `- **${mdText(reading.label)}** — ${mdText(
+            reading.rawValue,
+          )} ${mdText(reading.unit)}; source ${mdText(
+            reading.sourceLabel,
+          )} (${mdText(reading.sourceId)}); freshness ${mdText(
+            reading.freshness,
+          )}; as of ${mdText(reading.asOf)}${marker}.`,
+        );
+      } else if (typeof reading.gap === "string" && reading.gap.length > 0) {
+        lines.push(
+          `- **${mdText(reading.label)}** — Gap: ${mdText(reading.gap)}`,
+        );
+      }
+    }
+  }
+
+  lines.push("", "## Market snapshot", "");
+  for (const tile of tiles) {
+    const label = mdText(tile.label);
+    if (tile.state === "ready" && Array.isArray(tile.components) && tile.components.length > 0) {
+      const componentText = tile.components
+        .map((component) => {
+          const marker = markerFor(citations, component.source, component.asOf);
+          const change =
+            component.changePercent === null || component.changePercent === undefined
+              ? ""
+              : `, change ${mdText(component.changePercent)}%`;
+          return `${mdText(component.symbol)} ${mdText(
+            component.raw,
+          )}${mdText(component.unit === "percent" ? "%" : "")}${change}, source ${mdText(
+            component.sourceLabel,
+          )} (${mdText(component.source)}), freshness ${mdText(
+            component.freshness,
+          )}, as of ${mdText(component.asOf)}${marker}`;
+        })
+        .join("; ");
+      lines.push(`- **${label}** — ${componentText}.`);
+    } else {
+      const gapMessage =
+        typeof tile.gap === "string" && tile.gap.length > 0
+          ? tile.gap
+          : tile.error?.message ?? "No validated value is available.";
+      lines.push(`- **${label}** — Gap: ${mdText(gapMessage)}`);
+    }
+  }
+
+  lines.push(
+    "",
+    "## Explicit data gaps",
+    "",
+    gaps.length > 0
+      ? "The following validated gaps are reported explicitly; no missing input or tile was estimated or filled in by the model."
+      : "No gaps were recorded in the validated snapshot.",
+    "",
+  );
+  if (gaps.length > 0) {
+    for (const gap of gaps) {
+      const source =
+        gap.sourceId === null || gap.sourceId === undefined
+          ? "global"
+          : mdText(gap.sourceId);
+      lines.push(
+        `- Gap code ${mdText(gap.code)} (${source}): ${mdText(gap.message)}`,
+      );
+    }
+  }
+
+  lines.push("", "## Sources and citations", "");
+  if (citations.length === 0) {
+    lines.push("No validated source citations are available for this snapshot.");
+  } else {
+    for (const citation of citations) {
+      const link =
+        typeof citation.url === "string" && /^https?:\/\//i.test(citation.url)
+          ? ` — [official source](${citation.url})`
+          : "";
+      lines.push(
+        `- [${mdText(citation.id)}] ${mdText(citation.sourceLabel)} (${mdText(
+          citation.sourceId,
+        )})${link}; as of ${mdText(citation.asOf ?? "unavailable")}; freshness ${mdText(
+          citation.freshness ?? "unavailable",
+        )}.`,
+      );
+    }
+  }
+
+  return {
+    title: `Market Pulse Daily Brief${
+      macro.label !== null && macro.label !== undefined
+        ? `: ${mdText(macro.label)} ${String(macro.score)}`
+        : ""
+    }`,
+    markdown: lines.join("\n").slice(0, 15_000),
+    citationIds: citations
+      .map((entry) => (typeof entry.id === "string" ? entry.id : ""))
+      .filter((id) => /^C[1-9][0-9]?$/.test(id)),
+  };
+}
+
+function dailyBriefScenarioTurn(messages) {
+  const payload = extractDailyBriefPayload(messages);
+  if (config.scenario === "daily_brief_invalid") {
+    const firstCitation =
+      Array.isArray(payload?.citations) &&
+      typeof payload.citations[0]?.id === "string"
+        ? payload.citations[0].id
+        : "C1";
+    return {
+      text: JSON.stringify({
+        title: "Invalid fixture brief",
+        markdown: `# Invalid fixture brief\n\nFabricated market level 99999 will rise further [${firstCitation}].`,
+        citationIds: [firstCitation],
+      }),
+    };
+  }
+  if (payload === null) {
+    return {
+      text: JSON.stringify({
+        title: "Fixture brief missing snapshot",
+        markdown: "# Fixture brief missing snapshot\n\nNo validated snapshot payload was supplied [C1].",
+        citationIds: ["C1"],
+      }),
+    };
+  }
+  return { text: JSON.stringify(buildDailyBriefOutput(payload)) };
+}
+
 function scenarioTurn(model, messages) {
+  if (config.scenario === "daily_brief" || config.scenario === "daily_brief_invalid") {
+    return dailyBriefScenarioTurn(messages);
+  }
   const toolResults = toolResultTexts(messages);
   if (config.scenario === "grounded") {
     if (toolResults.length === 0) {
@@ -466,7 +758,7 @@ async function handleChatCompletions(request, response, pathname) {
   const invalidToken = token !== null && token.startsWith("invalid-");
   const model = typeof body.model === "string" ? body.model : "unknown";
   const messages = Array.isArray(body.messages) ? body.messages : [];
-  const stream = body.stream !== false;
+  const stream = body.stream === true;
   const requestedToolNames = Array.isArray(body.tools)
     ? body.tools
         .map((entry) =>
@@ -531,6 +823,10 @@ async function handleChatCompletions(request, response, pathname) {
   };
 
   if (!stream) {
+    await delay(config.chunkDelayMs);
+    if (response.destroyed || response.writableEnded) {
+      return;
+    }
     sendJson(response, 200, {
       id: "chatcmpl-chartheart-fixture",
       object: "chat.completion",

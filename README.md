@@ -10,8 +10,11 @@ milestone.
 > progress** (ticket 40 adds the AI SDK 7 BYOK provider registry, validated
 > persistent Quant chat, SSE streaming and Quant panel UI; ticket 41 adds the
 > server-enforced read-only tool registry, typed tool receipts/plan cards and
-> append-only run/step/tool audit records; ticket 43 adds validated ephemeral
-> Quant chart annotations with clear/undo and safe chart-change reset; v0.4.0
+> append-only run/step/tool audit records; ticket 42 adds the source-cited AI
+> Daily Brief on Market Pulse with validated snapshot identity, safe Markdown,
+> Postgres persistence and explicit no-provider unavailable state; ticket 43
+> adds validated ephemeral Quant chart annotations with clear/undo and safe
+> chart-change reset; v0.4.0
 > release gates remain for later M3 tickets). M2 adds the lazy Vela™ chart workspace
 > with validated Coinbase/Alpaca bridges, live SSE, cross-market search,
 > indicators/drawings/object tree, Watchlist/Data Window/News panels,
@@ -460,6 +463,89 @@ introducing any write or order-execution capability:
   append-only behavior. Local bundle measurement: shell + Market Pulse
   **98,154 B** gzip and lazy Chart route **547,092 B** gzip (budgets 300,000 B /
   650,000 B).
+
+### AI Daily Brief on Market Pulse (M3 ticket 42)
+
+Ticket 42 adds an explanatory **AI Daily Brief** card to Market Pulse without
+changing deterministic values or requiring an LLM for the core page:
+
+- **Grounded read-only inputs**: the server reads the current validated
+  `macro_regime` and `market_snapshot` read-only tools (same `QuantToolRegistry`
+  and service data as Quant, with tool calls marked internal/non-auditing for
+  read-only snapshot checks), derives a content-addressed snapshot identity
+  (`snapshotHash`, macro snapshot identity, market content hash, score/label/
+  rule-set metadata) and a bounded catalog of validated citations and explicit
+  gaps. The model receives only that validated snapshot payload, citation IDs
+  and gap list — never secrets, settings, audit records, other chats, provider
+  payloads or fixture data in production.
+- **Strict shared contracts**: `packages/shared/src/daily-brief.ts` defines
+  strict Zod schemas for the snapshot identity, citation catalog, run metadata
+  (`runId`, provider/model/mode/local, duration, usage, two read-only tool
+  calls), Markdown content (bounded 16,000 chars, no control characters, no raw
+  HTML, no `javascript:`/`data:` links), citations, gaps, model output,
+  generate request/action, and current/generate responses. Structured model
+  output is validated with AI SDK 7 `Output.object`, then deterministically
+  checked server-side: every cited ID and `[C1]` marker must exist in the
+  snapshot catalog and match; every numeric token in Markdown must match a
+  validated snapshot value; the current macro score/label and every macro input
+  and market tile label/value (or explicit gap) must be covered; forecasts,
+  recommendations, invented values and missing gap descriptions are rejected.
+  One repair attempt is made with the validation reason; rejected output is
+  never persisted or shown and is audited as `quant.daily_brief.failed`.
+- **Persistence and deterministic replacement**: expand/contract migrations
+  `0016_expand_quant_daily_briefs` / `0017_contract_quant_daily_briefs` add
+  `quant_daily_briefs` keyed by `snapshot_hash` (one active row per validated
+  snapshot) with `run_id`, revision, provider/model/mode, status, title,
+  Markdown, citations/gaps JSON, tool metadata, tokens/duration, created/
+  updated/replaced timestamps and constraints. `GET /api/quant/daily-brief`
+  returns `unavailable` with an explicit reason naming Settings/AI provider
+  when no provider is ready (creating no row and calling no model), `empty`
+  for the current snapshot, or the persisted `ready` brief. `POST
+  /api/quant/daily-brief/generate` accepts `{ action: "generate" | "regenerate",
+  selection? }`: `generate` returns an existing brief for the same snapshot
+  idempotently without a model call; `regenerate` atomically replaces the row
+  (incrementing `revision`, preserving `created_at`, setting `replaced_at`) and
+  preserves one active row; concurrent generation for the same snapshot is
+  guarded with `409 brief_generation_in_progress`. Both routes are Admin-only,
+  `no-store`, Origin/`Sec-Fetch-Site`/CSRF protected and never expose secrets
+  or raw provider payloads.
+- **Audit**: append-only events `quant.daily_brief.completed` (outcome
+  `created`/`replaced`), `quant.daily_brief.failed` and
+  `quant.daily_brief.unavailable` record fixed-shape metadata (`runId`,
+  `snapshotHash`, revision/model/mode/status/duration/token counts/citation &
+  gap counts/Markdown length/failure code) and never raw Markdown, prompts,
+  model output, secrets or settings.
+- **UI and safe Markdown**: `DailyBriefCard.tsx` on Market Pulse renders
+  loading, unavailable (explicit reason + Settings link), empty, generating,
+  error, ready (headline, Markdown, citations, gaps, run/snapshot metadata,
+  revision/replaced time) and regenerate/replace action states using dark/light
+  tokens at 1366×768 and 1920×1080. `SafeMarkdown.tsx` is a dependency-free
+  React renderer (no `dangerouslySetInnerHTML`) preserving headings, lists,
+  tables, blockquotes, code and http(s)-only links with
+  `rel="noopener noreferrer"`, sanitizing unsafe link schemes and rendering raw
+  HTML as text defensively; citations render as reference rows with safe
+  official links only.
+- **Fixtures, tests and golden snapshot**: the test-only
+  `scripts/ai-fixture-server.mjs` adds deterministic `daily_brief` and
+  `daily_brief_invalid` scenarios that derive JSON only from the validated
+  snapshot markers in the prompt; production Compose remains fixture-free.
+  `apps/server/test/daily-brief-http.test.ts` drives the real AI SDK 7
+  OpenAI-compatible provider against that fixture and asserts the committed
+  `apps/server/test/fixtures/daily-brief-golden.json` snapshot (citations,
+  gaps, values, zero fabricated output), idempotent/regenerate flow, audit
+  metadata and rejection/no-overwrite; `daily-brief.test.ts` covers repair,
+  gaps, validation guards, Local-only denial, unavailable/locked/vault/no-
+  service states and concurrency; shared/db/web tests cover contracts, the
+  Postgres store integration (`packages/db/test/daily-brief.integration.test.ts`)
+  and safe Markdown/UI states; `e2e/daily-brief.spec.ts` (self-contained,
+  runs after `auth.spec.ts`) covers unavailable Market Pulse without a
+  provider, configured stub generation/render/citations/gaps/reload
+  persistence/regenerate/rejected output, themes/viewports and no secret or
+  external requests. `compose-smoke.mjs` and `verify-release-install.mjs`
+  verify the protected unavailable state. Local bundle measurement: shell +
+  Market Pulse **128,787 B** gzip (budget 300,000 B) and lazy Chart route
+  **547,091 B** gzip (budget 650,000 B). Version/release notes remain unchanged
+  until ticket 45.
 
 ### Quant chart annotations (M3 ticket 43)
 
