@@ -8,8 +8,10 @@ milestone.
 
 > **Status:** **v0.3.0 M2 Chart Workspace released; M3 Quant foundation in
 > progress** (ticket 40 adds the AI SDK 7 BYOK provider registry, validated
-> persistent Quant chat, SSE streaming and Quant panel UI; v0.4.0 release
-> gates remain for later M3 tickets). M2 adds the lazy Vela™ chart workspace
+> persistent Quant chat, SSE streaming and Quant panel UI; ticket 41 adds the
+> server-enforced read-only tool registry, typed tool receipts/plan cards and
+> append-only run/step/tool audit records; v0.4.0 release gates remain for
+> later M3 tickets). M2 adds the lazy Vela™ chart workspace
 > with validated Coinbase/Alpaca bridges, live SSE, cross-market search,
 > indicators/drawings/object tree, Watchlist/Data Window/News panels,
 > per-Operator Postgres workspace persistence, 2×2 multi-chart grid with shared
@@ -398,6 +400,65 @@ with explicit provider instances and no Vercel AI Gateway default:
   `quant_messages` and `provider_configs.models`; `0015_contract_quant_chat`
   adds idempotent document/role/index/timestamp/model constraints. Existing
   provider and chat data remain compatible (expand/contract).
+
+### Tool registry, read-only tools and audit trail (M3 ticket 41)
+
+Ticket 41 adds grounded, server-enforced read-only tools to Quant without
+introducing any write or order-execution capability:
+
+- **Server-enforced registry**: tool classes are `auto`, `approval` and
+  `forbidden`; unknown names, approval placeholders and forbidden capabilities
+  are rejected without invoking a handler. Only the five read-only auto tools
+  (`market_snapshot`, `macro_regime`, `watchlist_get`, `news_calendar`,
+  `chart_context`) are advertised to the model provider (the internal rejection
+  guard is stripped before provider calls). Approval/forbidden definitions
+  carry no executor; no `order_place` tool exists.
+- **Validated inputs, outputs and untrusted data**: each tool validates strict
+  Zod input/output schemas against existing server services (`MarketDataService`,
+  `MacroRegimeService`, `WatchlistStore`), bounds result size, emits typed
+  citations and explicit gaps/errors, and wraps output with
+  `"trust":"untrusted_data"`. The optional validated `chartContext` (symbol,
+  timeframe, rangePreset) is sent by the Charts workspace and included in the
+  server prompt; model context excludes secrets, settings, audit logs, other
+  chats and raw provider payloads.
+- **Typed receipts and plan cards**: assistant streams and persisted
+  `UIMessage` documents include validated `data-quant-tool-receipt` and
+  `data-quant-plan-card` data parts (run/tool identity, class, status, argument
+  hash/sanitized summary, duration, citations, gaps and per-tool plan steps).
+  Stream, persistence and bootstrap validation reject/skips invalid parts
+  safely. The Quant panel renders accessible receipts, citations, gaps,
+  blocked/error states and plan cards while preserving theme/viewport fit and
+  bundle budgets.
+- **Append-only audit trail**: existing `audit_events` (no new migration)
+  records `quant.run.started/completed/failed`, `quant.step.completed` and
+  `quant.tool.completed/failed/blocked` with typed metadata (run/step/tool
+  identifiers, name/class, args SHA-256 hash and sanitized summary, model, mode,
+  status, duration, tool/step counts and tokens when available). Metadata never
+  contains raw chat, tool payloads, injection text or secrets; rejected calls
+  are audited as denied.
+- **Prompt-injection and E2E coverage**: the test-only macro fixture RSS feed
+  contains an injection headline that reaches `news_calendar` and model context
+  as untrusted data. `scripts/ai-fixture-server.mjs` supports deterministic
+  `grounded`, `forbidden` and `injection` streamed tool-call scenarios.
+  `e2e/charts-quant.spec.ts` covers a grounded chart+macro query with receipts,
+  citations, plan card and reload persistence, a rejected forbidden
+  `settings_update` call and an untrusted-news injection attempt, checking
+  audit metadata, unchanged settings/provider config, no secret/settings/
+  injection leakage, themes/viewports and no external requests. Production
+  `compose.yaml`/`compose.release.yaml` remain fixture-free; only test fixture
+  scripts/`compose.e2e.yaml` changed.
+- **Tests**: `packages/shared/test/quant.test.ts` covers the new schemas/data
+  parts/chart context; `apps/server/test/quant-tools.test.ts` covers registry
+  policy, all five tools, rejected/blocked calls, missing dependencies,
+  injection containment and audit/secret checks; `quant-provider-http.test.ts`
+  verifies real AI SDK provider requests advertise only auto tools and that
+  forbidden tool calls are repaired/audited as blocked;
+  `apps/web/test/quant.test.tsx` covers strict parsers, receipts/plan UI and
+  chart-context requests; `packages/db/test/quant-chat.integration.test.ts`
+  persists receipts/plan cards and verifies run/step/tool audit metadata and
+  append-only behavior. Local bundle measurement: shell + Market Pulse
+  **98,154 B** gzip and lazy Chart route **547,092 B** gzip (budgets 300,000 B /
+  650,000 B).
 
 ### Coinbase live quote on minimal Market Pulse
 

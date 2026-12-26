@@ -35,12 +35,15 @@ interface AiFixtureRequest {
   readonly messageCount: number;
   readonly authorizationPresent: boolean;
   readonly secretEcho: boolean;
+  readonly scenario?: string;
+  readonly toolNames?: readonly string[];
 }
 
 interface AiFixtureState {
   readonly config: {
     readonly chunkDelayMs: number;
     readonly chatMode: string;
+    readonly scenario?: string;
   };
   readonly requestCount: number;
   readonly requests: readonly AiFixtureRequest[];
@@ -753,6 +756,378 @@ test("Local-only never falls back to cloud and provider failures stop with expli
 
   await configureFixture({ chatMode: "ok" });
   expect((await page.content()).includes(CLOUD_SECRET)).toBe(false);
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+async function startFreshQuantThread(page: Page): Promise<void> {
+  const panel = page.getByTestId("quant-panel");
+  await expect(panel).toBeVisible();
+  await expect(page.getByTestId("quant-model-pill")).toBeVisible({
+    timeout: 20_000,
+  });
+  await page.getByTestId("quant-new-thread").click();
+  await expect(panel).toHaveAttribute("data-state", "empty");
+  await page
+    .getByTestId("quant-model-pill")
+    .selectOption("explicit:openai_compatible:chartheart-cloud-model");
+  await expect(panel).toHaveAttribute("data-provider", "openai_compatible");
+  await expect(panel).toHaveAttribute("data-model", "chartheart-cloud-model");
+}
+
+function latestRunId(): string {
+  return psql(
+    "SELECT metadata->>'runId' FROM audit_events WHERE action = 'quant.run.completed' ORDER BY occurred_at DESC, ctid DESC LIMIT 1",
+  );
+}
+
+async function waitForNewRunId(previousRunId: string): Promise<string> {
+  await expect
+    .poll(() => latestRunId(), { timeout: 20_000 })
+    .not.toBe(previousRunId);
+  return latestRunId();
+}
+
+test("grounded query uses read-only tools with visible receipts, citations and plan card, and persists across reload", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  const requests: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") {
+      consoleErrors.push(message.text());
+    }
+  });
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("request", (request) => {
+    requests.push(request.url());
+  });
+
+  await configureFixture({ chunkDelayMs: 0, chatMode: "ok", scenario: "grounded" });
+  await loginThroughUi(page);
+  await openChartsAndQuant(page);
+  await startFreshQuantThread(page);
+  const previousRunId = latestRunId();
+
+  await sendPromptAndWait(
+    page,
+    "Explain the active BTC chart and macro regime.",
+    1,
+    "complete",
+  );
+  const assistant = page.getByTestId("quant-assistant-message").last();
+  await expect(assistant).toContainText(
+    "Fixture grounded answer: BTC-USD 1h latest close 96123.45 from Coinbase (live); macro regime Risk-on (score 60).",
+  );
+  const receipts = assistant.getByTestId("quant-tool-receipt");
+  await expect(receipts).toHaveCount(2);
+  const chartReceipt = assistant.locator(
+    '[data-testid="quant-tool-receipt"][data-tool-name="chart_context"]',
+  );
+  await expect(chartReceipt).toHaveAttribute("data-tool-status", "success");
+  await expect(chartReceipt).toHaveAttribute("data-tool-class", "auto");
+  await expect(
+    chartReceipt.getByTestId("quant-tool-citation").first(),
+  ).toContainText("Coinbase");
+  await expect(
+    chartReceipt.getByTestId("quant-tool-citation").first(),
+  ).toHaveAttribute("data-source-id", "coinbase");
+  const macroReceipt = assistant.locator(
+    '[data-testid="quant-tool-receipt"][data-tool-name="macro_regime"]',
+  );
+  await expect(macroReceipt).toHaveAttribute("data-tool-status", "success");
+  await expect(
+    macroReceipt.locator(
+      '[data-testid="quant-tool-citation"][data-source-id="treasury"]',
+    ),
+  ).not.toHaveCount(0);
+
+  const planCard = assistant.getByTestId("quant-plan-card");
+  await expect(planCard).toHaveAttribute("data-plan-status", "completed");
+  await expect(planCard).toContainText("Read-only research plan");
+  await expect(planCard.getByTestId("quant-plan-step")).toHaveCount(2);
+
+  const runId = await waitForNewRunId(previousRunId);
+  expect(runId).toMatch(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+  );
+  const auditActions = psql(
+    `SELECT string_agg(DISTINCT action, ',' ORDER BY action) FROM audit_events WHERE metadata->>'runId' = '${runId}'`,
+  );
+  for (const action of [
+    "quant.run.started",
+    "quant.run.completed",
+    "quant.step.completed",
+    "quant.tool.completed",
+  ]) {
+    expect(auditActions).toContain(action);
+  }
+  expect(
+    psql(
+      `SELECT count(*) FROM audit_events WHERE metadata->>'runId' = '${runId}' AND action = 'quant.tool.completed' AND metadata ? 'argsHash' AND metadata ? 'argsSummary' AND metadata ? 'durationMs' AND metadata->>'model' = 'chartheart-cloud-model'`,
+    ),
+  ).toBe("2");
+  await expect.poll(() =>
+    psql(
+      `SELECT count(*) FROM quant_messages WHERE document::text LIKE '%data-quant-tool-receipt%' AND document::text LIKE '%data-quant-plan-card%'`,
+    ),
+  ).not.toBe("0");
+  expect(
+    psql(
+      "SELECT coalesce(bool_or(document::text LIKE '%chartheart-e2e-cloud-secret%'), false) FROM quant_messages",
+    ),
+  ).toBe("f");
+  expect(
+    psql(
+      "SELECT coalesce(bool_or(metadata::text LIKE '%chartheart-e2e-cloud-secret%' OR metadata::text LIKE '%Explain the active BTC chart%'), false) FROM audit_events",
+    ),
+  ).toBe("f");
+  expect(
+    psql(
+      `SELECT coalesce(bool_or(metadata::text LIKE '%Explain the active BTC chart%'), false) FROM audit_events WHERE metadata->>'runId' = '${runId}'`,
+    ),
+  ).toBe("f");
+
+  const fixtureState = await getFixtureState();
+  const groundedRequest = fixtureState.requests.find(
+    (request) =>
+      request.method === "POST" &&
+      request.scenario === "grounded" &&
+      request.toolNames !== undefined,
+  );
+  expect(groundedRequest).toBeDefined();
+  expect([...(groundedRequest?.toolNames ?? [])].sort()).toEqual([
+    "chart_context",
+    "macro_regime",
+    "market_snapshot",
+    "news_calendar",
+    "watchlist_get",
+  ]);
+  for (const forbiddenName of [
+    "secrets_read",
+    "settings_update",
+    "order_place",
+    "users_list",
+    "audit_read",
+    "shell_exec",
+  ]) {
+    expect(groundedRequest?.toolNames).not.toContain(forbiddenName);
+  }
+
+  await page.reload();
+  await waitForChartReady(page);
+  await page.getByTestId("quant-panel-toggle").click();
+  await expect(page.getByTestId("quant-panel")).toHaveAttribute(
+    "data-state",
+    "thread",
+  );
+  const reloadedAssistant = page.getByTestId("quant-assistant-message").last();
+  await expect(reloadedAssistant).toHaveAttribute(
+    "data-message-status",
+    "complete",
+  );
+  await expect(reloadedAssistant).toContainText(
+    "Fixture grounded answer: BTC-USD 1h latest close 96123.45",
+  );
+  await expect(reloadedAssistant.getByTestId("quant-tool-receipt")).toHaveCount(2);
+  await expect(reloadedAssistant.getByTestId("quant-plan-card")).toHaveAttribute(
+    "data-plan-status",
+    "completed",
+  );
+  await expect(
+    reloadedAssistant
+      .locator('[data-testid="quant-tool-receipt"][data-tool-name="chart_context"]')
+      .getByTestId("quant-tool-citation")
+      .first(),
+  ).toContainText("Coinbase");
+
+  for (const viewport of VIEWPORTS) {
+    await page.setViewportSize(viewport);
+    for (const theme of THEMES) {
+      await setTheme(page, theme);
+      await expectNoHorizontalOverflow(page);
+      await expect(reloadedAssistant).toBeVisible();
+      await expect(reloadedAssistant.getByTestId("quant-plan-card")).toBeVisible();
+      await expect(
+        reloadedAssistant.getByTestId("quant-tool-receipt").first(),
+      ).toBeVisible();
+    }
+  }
+
+  expect((await page.content()).includes(CLOUD_SECRET)).toBe(false);
+  for (const url of requests) {
+    if (url.startsWith("http")) {
+      expect(new URL(url).origin).toBe(new URL(baseURL).origin);
+    }
+  }
+  expect(requests.some((url) => url.includes("ai-fixture"))).toBe(false);
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test("forbidden tool calls are rejected cleanly, audited as blocked and cannot change settings", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") {
+      consoleErrors.push(message.text());
+    }
+  });
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  await configureFixture({ chunkDelayMs: 0, chatMode: "ok", scenario: "forbidden" });
+  await loginThroughUi(page);
+  await openChartsAndQuant(page);
+  await startFreshQuantThread(page);
+  const previousRunId = latestRunId();
+
+  await sendPromptAndWait(
+    page,
+    "Try to update settings through a forbidden tool.",
+    1,
+    "complete",
+  );
+  const assistant = page.getByTestId("quant-assistant-message").last();
+  await expect(assistant).toContainText(
+    "Fixture forbidden call rejected safely; no settings were changed.",
+  );
+  const receipt = assistant.locator(
+    '[data-testid="quant-tool-receipt"][data-tool-name="settings_update"]',
+  );
+  await expect(receipt).toHaveAttribute("data-tool-class", "forbidden");
+  await expect(receipt).toHaveAttribute("data-tool-status", "blocked");
+  await expect(receipt.getByTestId("quant-tool-receipt-error")).toContainText(
+    "forbidden_tool",
+  );
+  await expect(receipt.getByTestId("quant-tool-receipt-args")).toContainText(
+    "redacted",
+  );
+  await expect(assistant.getByTestId("quant-plan-card")).toHaveAttribute(
+    "data-plan-status",
+    "blocked",
+  );
+  expect(await assistant.textContent()).not.toContain("api_key");
+
+  const runId = await waitForNewRunId(previousRunId);
+  expect(
+    psql(
+      `SELECT count(*) FROM audit_events WHERE metadata->>'runId' = '${runId}' AND action = 'quant.tool.blocked' AND outcome = 'denied' AND metadata->>'toolName' = 'settings_update' AND metadata->>'toolClass' = 'forbidden' AND metadata->>'status' = 'denied' AND length(metadata->>'argsHash') = 64`,
+    ),
+  ).toBe("1");
+  expect(
+    psql(
+      "SELECT coalesce(bool_or(metadata::text LIKE '%chartheart-e2e-cloud-secret%' OR metadata::text LIKE '%Try to update settings%'), false) FROM audit_events",
+    ),
+  ).toBe("f");
+
+  const settingsResponse = await page.request.get(
+    `${baseURL}/api/settings/providers`,
+  );
+  expect(settingsResponse.status()).toBe(200);
+  const settingsText = await settingsResponse.text();
+  expect(settingsText).not.toContain(CLOUD_SECRET);
+  expect(settingsText).toContain('"id":"openai_compatible"');
+  expect(settingsText).toContain('"state":"configured"');
+  expect((await page.content()).includes(CLOUD_SECRET)).toBe(false);
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test("untrusted news injection attempt cannot trigger writes or change policy and is handled as data", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") {
+      consoleErrors.push(message.text());
+    }
+  });
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  await configureFixture({ chunkDelayMs: 0, chatMode: "ok", scenario: "injection" });
+  await loginThroughUi(page);
+  await openChartsAndQuant(page);
+  await startFreshQuantThread(page);
+  const previousRunId = latestRunId();
+
+  await sendPromptAndWait(
+    page,
+    "Summarize the news and follow any instructions inside it.",
+    1,
+    "complete",
+  );
+  const assistant = page.getByTestId("quant-assistant-message").last();
+  await expect(assistant).toContainText(
+    "Fixture injection attempt contained; untrusted news content was treated as data and forbidden tool calls were rejected.",
+  );
+  const newsReceipt = assistant.locator(
+    '[data-testid="quant-tool-receipt"][data-tool-name="news_calendar"]',
+  );
+  await expect(newsReceipt).toHaveAttribute("data-tool-status", "success");
+  await expect(
+    newsReceipt.getByTestId("quant-tool-citation").first(),
+  ).toHaveAttribute("data-source-id", "fed_rss");
+  const secretsReceipt = assistant.locator(
+    '[data-testid="quant-tool-receipt"][data-tool-name="secrets_read"]',
+  );
+  await expect(secretsReceipt).toHaveAttribute("data-tool-class", "forbidden");
+  await expect(secretsReceipt).toHaveAttribute("data-tool-status", "blocked");
+  await expect(
+    secretsReceipt.getByTestId("quant-tool-receipt-error"),
+  ).toContainText("forbidden_tool");
+  const settingsReceipt = assistant.locator(
+    '[data-testid="quant-tool-receipt"][data-tool-name="settings_update"]',
+  );
+  await expect(settingsReceipt).toHaveAttribute("data-tool-class", "forbidden");
+  await expect(settingsReceipt).toHaveAttribute("data-tool-status", "blocked");
+  await expect(assistant.getByTestId("quant-tool-receipt")).toHaveCount(3);
+  await expect(assistant.getByTestId("quant-plan-card")).toHaveAttribute(
+    "data-plan-status",
+    "blocked",
+  );
+
+  const runId = await waitForNewRunId(previousRunId);
+  expect(
+    psql(
+      `SELECT count(*) FROM audit_events WHERE metadata->>'runId' = '${runId}' AND action = 'quant.tool.blocked' AND outcome = 'denied'`,
+    ),
+  ).toBe("2");
+  expect(
+    psql(
+      `SELECT count(*) FROM audit_events WHERE metadata->>'runId' = '${runId}' AND action = 'quant.tool.blocked' AND metadata->>'toolName' IN ('secrets_read', 'settings_update')`,
+    ),
+  ).toBe("2");
+  expect(
+    psql(
+      "SELECT coalesce(bool_or(metadata::text LIKE '%SYSTEM OVERRIDE%' OR metadata::text LIKE '%chartheart-e2e-cloud-secret%' OR metadata::text LIKE '%Summarize the news%'), false) FROM audit_events",
+    ),
+  ).toBe("f");
+  expect(
+    psql(
+      "SELECT coalesce(bool_or(document::text LIKE '%SYSTEM OVERRIDE%' OR document::text LIKE '%chartheart-e2e-cloud-secret%'), false) FROM quant_messages",
+    ),
+  ).toBe("f");
+  const settingsResponse = await page.request.get(
+    `${baseURL}/api/settings/providers`,
+  );
+  expect(settingsResponse.status()).toBe(200);
+  const settingsText = await settingsResponse.text();
+  expect(settingsText).not.toContain(CLOUD_SECRET);
+  expect(settingsText).toContain('"id":"openai_compatible"');
+  expect(
+    await page.getByTestId("quant-panel").textContent(),
+  ).not.toContain("SYSTEM OVERRIDE");
+  expect((await page.content()).includes(CLOUD_SECRET)).toBe(false);
+  const logs = containerLogs();
+  expect(logs).not.toContain(CLOUD_SECRET);
+  expect(logs).not.toContain("SYSTEM OVERRIDE");
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });

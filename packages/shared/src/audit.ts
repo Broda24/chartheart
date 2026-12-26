@@ -20,6 +20,13 @@ export const AUDIT_ACTIONS = [
   "chart.layout.deleted",
   "quant.chat.completed",
   "quant.chat.failed",
+  "quant.run.started",
+  "quant.run.completed",
+  "quant.run.failed",
+  "quant.step.completed",
+  "quant.tool.completed",
+  "quant.tool.failed",
+  "quant.tool.blocked",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
@@ -77,6 +84,35 @@ export const auditMetadataSchema = z
       .regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/)
       .optional(),
     mode: z.enum(["auto", "local_only", "explicit"]).optional(),
+    runId: z.uuid().optional(),
+    stepIndex: z.number().int().min(0).max(128).optional(),
+    toolCallId: z
+      .string()
+      .min(1)
+      .max(160)
+      .regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/)
+      .optional(),
+    toolName: z
+      .string()
+      .min(1)
+      .max(80)
+      .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/)
+      .optional(),
+    toolClass: z.enum(["auto", "approval", "forbidden", "unknown"]).optional(),
+    argsHash: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+    argsSummary: z.string().max(200).optional(),
+    status: z
+      .enum(["started", "completed", "failed", "denied", "aborted"])
+      .optional(),
+    durationMs: z.number().int().min(0).max(86_400_000).optional(),
+    inputTokens: z.number().int().min(0).max(100_000_000).optional(),
+    outputTokens: z.number().int().min(0).max(100_000_000).optional(),
+    stepCount: z.number().int().min(0).max(128).optional(),
+    toolCallCount: z.number().int().min(0).max(256).optional(),
+    costUsd: z.number().finite().min(0).max(1_000_000).optional(),
   })
   .strict();
 

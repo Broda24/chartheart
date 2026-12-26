@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   createDatabasePool,
+  createPostgresAuditStore,
   createPostgresQuantChatStore,
   runMigrations,
   type DatabaseClient,
@@ -114,12 +115,56 @@ describe.skipIf(databaseUrl === undefined)(
       ]);
 
       const assistantId = randomUUID();
+      const runId = randomUUID();
+      const citation = {
+        sourceId: "coinbase",
+        sourceLabel: "Coinbase",
+        url: null,
+        asOf: "2026-12-26T10:00:01.000Z",
+        freshness: "live" as const,
+        gap: null,
+      };
+      const receipt = {
+        schemaVersion: 1 as const,
+        runId,
+        step: 0,
+        toolCallId: "call_db_1",
+        toolName: "chart_context",
+        toolClass: "auto" as const,
+        status: "success" as const,
+        argsHash: "a".repeat(64),
+        argsSummary: "symbol=BTC-USD",
+        durationMs: 12,
+        sources: [citation],
+        gaps: [],
+        error: null,
+      };
+      const planCard = {
+        schemaVersion: 1 as const,
+        runId,
+        planId: `plan-${runId}`,
+        title: "Read-only research plan",
+        summary: "1 tool call: 1 succeeded, 0 blocked, 0 failed.",
+        status: "completed" as const,
+        steps: [
+          {
+            id: "step-1",
+            title: "chart_context (auto)",
+            toolName: "chart_context",
+            status: "completed" as const,
+            detail: "1 source, 12 ms",
+          },
+        ],
+        sources: [citation],
+        createdAt: "2026-12-26T10:00:02.000Z",
+      };
       const assistantDocument = {
         id: assistantId,
         role: "assistant",
         metadata: {
           createdAt: "2026-12-26T10:00:01.000Z",
           completedAt: "2026-12-26T10:00:02.000Z",
+          runId,
           status: "complete",
           provider: "deepseek",
           providerLabel: "DeepSeek",
@@ -142,6 +187,16 @@ describe.skipIf(databaseUrl === undefined)(
               local: false,
             },
           },
+          {
+            type: "data-quant-tool-receipt",
+            id: "quant-receipt-1-call_db_1",
+            data: receipt,
+          },
+          {
+            type: "data-quant-plan-card",
+            id: `quant-plan-${runId}`,
+            data: planCard,
+          },
           { type: "text", text: "Persisted answer." },
         ],
       };
@@ -163,6 +218,29 @@ describe.skipIf(databaseUrl === undefined)(
       expect(messages.map((message) => message.messageIndex)).toEqual([0, 1]);
       expect(messages[0]?.document).toEqual(userDocument);
       expect(messages[1]?.document).toEqual(assistantDocument);
+      const persistedParts = (
+        messages[1]?.document as {
+          readonly parts: readonly { readonly type: string }[];
+        }
+      ).parts;
+      expect(persistedParts.map((part) => part.type)).toEqual([
+        "data-quant-provider",
+        "data-quant-tool-receipt",
+        "data-quant-plan-card",
+        "text",
+      ]);
+      expect(persistedParts[1]).toMatchObject({
+        type: "data-quant-tool-receipt",
+        data: {
+          toolName: "chart_context",
+          status: "success",
+          sources: [{ sourceId: "coinbase" }],
+        },
+      });
+      expect(persistedParts[2]).toMatchObject({
+        type: "data-quant-plan-card",
+        data: { status: "completed", steps: [{ toolName: "chart_context" }] },
+      });
 
       const latest = await store.getLatestThread(OPERATOR);
       expect(latest?.id).toBe(threadId);
@@ -233,6 +311,146 @@ describe.skipIf(databaseUrl === undefined)(
           [randomUUID(), threadId, JSON.stringify({ id: rowId, role: "system" })],
         ),
       ).rejects.toThrow();
+    });
+
+    it("appends Quant run, step and tool audit metadata without raw chat and enforces append-only", async () => {
+      if (databaseUrl === undefined) {
+        return;
+      }
+      const auditStore = createPostgresAuditStore(pool);
+      expect(Object.keys(auditStore)).toEqual(["append"]);
+      const runId = randomUUID();
+      const toolCallId = `call_audit_${randomUUID().slice(0, 8)}`;
+      const occurredAt = "2026-12-26T11:00:00.000Z";
+      await auditStore.append({
+        actor: `admin:${OPERATOR}`,
+        action: "quant.run.started",
+        provider: "openai_compatible",
+        outcome: "success",
+        occurredAt,
+        metadata: {
+          runId,
+          model: "cloud-model",
+          mode: "explicit",
+          status: "started",
+        },
+      });
+      await auditStore.append({
+        actor: `admin:${OPERATOR}`,
+        action: "quant.tool.completed",
+        provider: "openai_compatible",
+        outcome: "success",
+        occurredAt: "2026-12-26T11:00:00.100Z",
+        metadata: {
+          runId,
+          model: "cloud-model",
+          mode: "explicit",
+          stepIndex: 0,
+          toolCallId,
+          toolName: "chart_context",
+          toolClass: "auto",
+          argsHash: "b".repeat(64),
+          argsSummary: "symbol=BTC-USD, timeframe=1h",
+          status: "completed",
+          durationMs: 15,
+        },
+      });
+      await auditStore.append({
+        actor: `admin:${OPERATOR}`,
+        action: "quant.tool.blocked",
+        provider: "openai_compatible",
+        outcome: "denied",
+        occurredAt: "2026-12-26T11:00:00.200Z",
+        metadata: {
+          runId,
+          model: "cloud-model",
+          mode: "explicit",
+          stepIndex: 1,
+          toolCallId: "call_audit_blocked",
+          toolName: "settings_update",
+          toolClass: "forbidden",
+          argsHash: "c".repeat(64),
+          argsSummary: "arguments redacted (1 key)",
+          status: "denied",
+          durationMs: 0,
+        },
+      });
+      await auditStore.append({
+        actor: `admin:${OPERATOR}`,
+        action: "quant.run.completed",
+        provider: "openai_compatible",
+        outcome: "success",
+        occurredAt: "2026-12-26T11:00:00.300Z",
+        metadata: {
+          runId,
+          model: "cloud-model",
+          mode: "explicit",
+          status: "completed",
+          durationMs: 300,
+          stepCount: 2,
+          toolCallCount: 2,
+          inputTokens: 11,
+          outputTokens: 7,
+        },
+      });
+
+      const rows = await pool.query<{
+        action: string;
+        outcome: string;
+        metadata: Record<string, unknown>;
+      }>(
+        `SELECT action, outcome, metadata
+         FROM audit_events
+         WHERE metadata->>'runId' = $1
+         ORDER BY occurred_at ASC, action ASC`,
+        [runId],
+      );
+      expect(rows.rows.map((row) => [row.action, row.outcome])).toEqual([
+        ["quant.run.started", "success"],
+        ["quant.tool.completed", "success"],
+        ["quant.tool.blocked", "denied"],
+        ["quant.run.completed", "success"],
+      ]);
+      expect(rows.rows[1]?.metadata).toEqual({
+        runId,
+        model: "cloud-model",
+        mode: "explicit",
+        stepIndex: 0,
+        toolCallId,
+        toolName: "chart_context",
+        toolClass: "auto",
+        argsHash: "b".repeat(64),
+        argsSummary: "symbol=BTC-USD, timeframe=1h",
+        status: "completed",
+        durationMs: 15,
+      });
+      expect(rows.rows[2]?.metadata).toMatchObject({
+        toolName: "settings_update",
+        toolClass: "forbidden",
+        status: "denied",
+      });
+      expect(rows.rows[3]?.metadata).toMatchObject({
+        stepCount: 2,
+        toolCallCount: 2,
+        inputTokens: 11,
+        outputTokens: 7,
+      });
+      const auditText = JSON.stringify(rows.rows);
+      expect(auditText).not.toContain("RAW_CHAT_SENTINEL");
+      expect(auditText).not.toContain("SYNTHETIC_SECRET_SENTINEL");
+
+      await expect(
+        pool.query(
+          "UPDATE audit_events SET outcome = 'failed' WHERE metadata->>'runId' = $1",
+          [runId],
+        ),
+      ).rejects.toThrow(/append-only/i);
+      await expect(
+        pool.query(
+          "DELETE FROM audit_events WHERE metadata->>'runId' = $1",
+          [runId],
+        ),
+      ).rejects.toThrow(/append-only/i);
     });
   },
 );

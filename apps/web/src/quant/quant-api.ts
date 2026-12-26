@@ -4,6 +4,7 @@ import {
   parseQuantSseData,
   parseQuantThreadCreateResponse,
   type QuantChatBootstrap,
+  type QuantChartContext,
   type QuantModelSelection,
   type QuantStreamChunk,
   type QuantThread,
@@ -52,6 +53,7 @@ export interface QuantStreamRequest {
   readonly threadId: string | null;
   readonly message: QuantUserMessageRequest;
   readonly selection: QuantModelSelection;
+  readonly chartContext?: QuantChartContext;
   readonly signal?: AbortSignal;
   readonly onChunk: (chunk: QuantStreamChunk) => void;
 }
@@ -74,6 +76,9 @@ export async function streamQuantChat(
         ...(request.threadId === null ? {} : { threadId: request.threadId }),
         message: request.message,
         selection: request.selection,
+        ...(request.chartContext === undefined
+          ? {}
+          : { chartContext: request.chartContext }),
       }),
       ...(request.signal === undefined ? {} : { signal: request.signal }),
     });

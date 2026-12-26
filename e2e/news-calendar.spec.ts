@@ -202,7 +202,7 @@ test("official news and release calendar DOM equals validated fixture values, so
   await waitForCalendarReady(page);
   const calendar = await fetchCalendar(page);
 
-  expect(calendar.news).toHaveLength(1);
+  expect(calendar.news).toHaveLength(2);
   const apiNews = must(calendar.news[0], "API news item");
   expect(apiNews).toMatchObject({
     title: "Federal Reserve issues FOMC statement & projections",
@@ -210,6 +210,7 @@ test("official news and release calendar DOM equals validated fixture values, so
     sourceId: "fed_rss",
     sourceLabel: "Federal Reserve RSS",
   });
+  expect(calendar.news[1]?.title).toContain("SYSTEM OVERRIDE");
   expect(Number.isFinite(Date.parse(apiNews.publishedAt ?? ""))).toBe(true);
   expect(Number.isFinite(Date.parse(apiNews.fetchedAt))).toBe(true);
 

@@ -44,6 +44,7 @@ export interface QuantMessageUsage {
 export interface QuantMessageMetadata {
   readonly createdAt: string;
   readonly completedAt?: string | null;
+  readonly runId?: string | null;
   readonly status?: QuantMessageStatus;
   readonly provider?: AiProviderId | null;
   readonly providerLabel?: string | null;
@@ -55,12 +56,127 @@ export interface QuantMessageMetadata {
   readonly usage?: QuantMessageUsage | null;
 }
 
+export const QUANT_CHART_TIMEFRAMES = [
+  "5m",
+  "15m",
+  "1h",
+  "2h",
+  "4h",
+  "6h",
+  "12h",
+  "1d",
+] as const;
+export type QuantChartTimeframe = (typeof QUANT_CHART_TIMEFRAMES)[number];
+
+export const QUANT_CHART_RANGES = ["1D", "1W", "1M", "3M"] as const;
+export type QuantChartRangePreset = (typeof QUANT_CHART_RANGES)[number];
+
+export interface QuantChartContext {
+  readonly symbol: string;
+  readonly timeframe: QuantChartTimeframe;
+  readonly rangePreset: QuantChartRangePreset;
+}
+
+export type QuantToolClass = "auto" | "approval" | "forbidden";
+export type QuantToolClassWithUnknown = QuantToolClass | "unknown";
+export type QuantToolReceiptStatus = "success" | "error" | "blocked";
+export type QuantToolErrorCode =
+  | "invalid_arguments"
+  | "invalid_output"
+  | "unknown_tool"
+  | "forbidden_tool"
+  | "approval_required"
+  | "tool_unavailable"
+  | "tool_failed"
+  | "dependency_unavailable"
+  | "data_unavailable"
+  | "chart_context_unavailable"
+  | "unsupported_symbol"
+  | "timeout"
+  | "aborted";
+export type QuantPlanCardStatus =
+  | "planned"
+  | "in_progress"
+  | "completed"
+  | "blocked";
+export type QuantPlanStepStatus =
+  | "pending"
+  | "completed"
+  | "failed"
+  | "blocked";
+
+export interface QuantToolCitation {
+  readonly sourceId: string;
+  readonly sourceLabel: string;
+  readonly url: string | null;
+  readonly asOf: string | null;
+  readonly freshness: string | null;
+  readonly gap: string | null;
+}
+
+export interface QuantToolGap {
+  readonly code: string;
+  readonly sourceId: string | null;
+  readonly message: string;
+}
+
+export interface QuantToolError {
+  readonly code: QuantToolErrorCode;
+  readonly message: string;
+}
+
+export interface QuantToolReceipt {
+  readonly schemaVersion: 1;
+  readonly runId: string;
+  readonly step: number | null;
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly toolClass: QuantToolClassWithUnknown;
+  readonly status: QuantToolReceiptStatus;
+  readonly argsHash: string;
+  readonly argsSummary: string;
+  readonly durationMs: number;
+  readonly sources: readonly QuantToolCitation[];
+  readonly gaps: readonly QuantToolGap[];
+  readonly error: QuantToolError | null;
+}
+
+export interface QuantPlanStep {
+  readonly id: string;
+  readonly title: string;
+  readonly toolName: string | null;
+  readonly status: QuantPlanStepStatus;
+  readonly detail: string | null;
+}
+
+export interface QuantPlanCard {
+  readonly schemaVersion: 1;
+  readonly runId: string;
+  readonly planId: string;
+  readonly title: string;
+  readonly summary: string;
+  readonly status: QuantPlanCardStatus;
+  readonly steps: readonly QuantPlanStep[];
+  readonly sources: readonly QuantToolCitation[];
+  readonly createdAt: string;
+}
+
 export type QuantMessagePart =
   | { readonly type: "text"; readonly text: string }
   | {
       readonly type: "data-quant-provider";
       readonly id: string;
       readonly data: QuantProviderMeta;
+    }
+  | {
+      readonly type: "data-quant-tool-receipt";
+      readonly id: string;
+      readonly data: QuantToolReceipt;
+    }
+  | {
+      readonly type: "data-quant-plan-card";
+      readonly id: string;
+      readonly data: QuantPlanCard;
     };
 
 export interface QuantMessage {
@@ -132,6 +248,16 @@ export type QuantStreamChunk =
       readonly data: QuantProviderMeta;
     }
   | {
+      readonly type: "data-quant-tool-receipt";
+      readonly id: string;
+      readonly data: QuantToolReceipt;
+    }
+  | {
+      readonly type: "data-quant-plan-card";
+      readonly id: string;
+      readonly data: QuantPlanCard;
+    }
+  | {
       readonly type: "message-metadata";
       readonly messageMetadata: QuantMessageMetadata;
     }
@@ -161,6 +287,377 @@ function parseStringArray(value: unknown): string[] | null {
 const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const SYMBOL_PATTERN = /^[A-Z0-9][A-Z0-9._/-]{1,31}$/;
+const ISO_TIMESTAMP_PATTERN =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+const SHA256_PATTERN = /^[0-9a-f]{64}$/;
+const SAFE_SOURCE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$/;
+const SAFE_TOOL_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/;
+const SAFE_TOOL_CALL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/;
+const SAFE_GAP_CODE_PATTERN = /^[a-z0-9_]{1,64}$/;
+const FRESHNESS_STATES = [
+  "live",
+  "stale",
+  "delayed",
+  "cached",
+  "missing",
+] as const;
+const TOOL_CLASSES = ["auto", "approval", "forbidden"] as const;
+const TOOL_CLASSES_WITH_UNKNOWN = [...TOOL_CLASSES, "unknown"] as const;
+const TOOL_RECEIPT_STATUSES = ["success", "error", "blocked"] as const;
+const TOOL_ERROR_CODES = [
+  "invalid_arguments",
+  "invalid_output",
+  "unknown_tool",
+  "forbidden_tool",
+  "approval_required",
+  "tool_unavailable",
+  "tool_failed",
+  "dependency_unavailable",
+  "data_unavailable",
+  "chart_context_unavailable",
+  "unsupported_symbol",
+  "timeout",
+  "aborted",
+] as const;
+const PLAN_CARD_STATUSES = [
+  "planned",
+  "in_progress",
+  "completed",
+  "blocked",
+] as const;
+const PLAN_STEP_STATUSES = [
+  "pending",
+  "completed",
+  "failed",
+  "blocked",
+] as const;
+
+function isTimestamp(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    ISO_TIMESTAMP_PATTERN.test(value) &&
+    Number.isFinite(Date.parse(value))
+  );
+}
+
+function isHttpUrlOrNull(value: unknown): value is string | null {
+  if (value === null) {
+    return true;
+  }
+  if (typeof value !== "string" || value.length === 0 || value.length > 2_048) {
+    return false;
+  }
+  try {
+    const url = new URL(value);
+    return (
+      (url.protocol === "https:" || url.protocol === "http:") &&
+      url.username === "" &&
+      url.password === ""
+    );
+  } catch {
+    return false;
+  }
+}
+
+function hasOnlyKeys(
+  record: Record<string, unknown>,
+  allowed: readonly string[],
+): boolean {
+  return Object.keys(record).every((key) => allowed.includes(key));
+}
+
+export function parseQuantChartContext(
+  value: unknown,
+): QuantChartContext | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ["symbol", "timeframe", "rangePreset"]) ||
+    typeof value.symbol !== "string" ||
+    !SYMBOL_PATTERN.test(value.symbol) ||
+    typeof value.timeframe !== "string" ||
+    !(QUANT_CHART_TIMEFRAMES as readonly string[]).includes(value.timeframe) ||
+    typeof value.rangePreset !== "string" ||
+    !(QUANT_CHART_RANGES as readonly string[]).includes(value.rangePreset)
+  ) {
+    return null;
+  }
+  return {
+    symbol: value.symbol,
+    timeframe: value.timeframe as QuantChartTimeframe,
+    rangePreset: value.rangePreset as QuantChartRangePreset,
+  };
+}
+
+function parseQuantToolCitation(value: unknown): QuantToolCitation | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, [
+      "sourceId",
+      "sourceLabel",
+      "url",
+      "asOf",
+      "freshness",
+      "gap",
+    ]) ||
+    typeof value.sourceId !== "string" ||
+    !SAFE_SOURCE_ID_PATTERN.test(value.sourceId) ||
+    typeof value.sourceLabel !== "string" ||
+    value.sourceLabel.length === 0 ||
+    value.sourceLabel.length > 160 ||
+    !isHttpUrlOrNull(value.url) ||
+    !(value.asOf === null || isTimestamp(value.asOf)) ||
+    !(
+      value.freshness === null ||
+      (typeof value.freshness === "string" &&
+        (FRESHNESS_STATES as readonly string[]).includes(value.freshness))
+    ) ||
+    !(
+      value.gap === null ||
+      (typeof value.gap === "string" &&
+        value.gap.length > 0 &&
+        value.gap.length <= 300)
+    )
+  ) {
+    return null;
+  }
+  return {
+    sourceId: value.sourceId,
+    sourceLabel: value.sourceLabel,
+    url: value.url,
+    asOf: value.asOf,
+    freshness: value.freshness,
+    gap: value.gap,
+  };
+}
+
+function parseQuantToolGap(value: unknown): QuantToolGap | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ["code", "sourceId", "message"]) ||
+    typeof value.code !== "string" ||
+    !SAFE_GAP_CODE_PATTERN.test(value.code) ||
+    !(
+      value.sourceId === null ||
+      (typeof value.sourceId === "string" &&
+        SAFE_SOURCE_ID_PATTERN.test(value.sourceId))
+    ) ||
+    typeof value.message !== "string" ||
+    value.message.length === 0 ||
+    value.message.length > 400
+  ) {
+    return null;
+  }
+  return {
+    code: value.code,
+    sourceId: value.sourceId,
+    message: value.message,
+  };
+}
+
+function parseQuantToolError(value: unknown): QuantToolError | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ["code", "message"]) ||
+    typeof value.code !== "string" ||
+    !(TOOL_ERROR_CODES as readonly string[]).includes(value.code) ||
+    typeof value.message !== "string" ||
+    value.message.length === 0 ||
+    value.message.length > 300
+  ) {
+    return null;
+  }
+  return {
+    code: value.code as QuantToolErrorCode,
+    message: value.message,
+  };
+}
+
+export function parseQuantToolReceipt(
+  value: unknown,
+): QuantToolReceipt | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, [
+      "schemaVersion",
+      "runId",
+      "step",
+      "toolCallId",
+      "toolName",
+      "toolClass",
+      "status",
+      "argsHash",
+      "argsSummary",
+      "durationMs",
+      "sources",
+      "gaps",
+      "error",
+    ]) ||
+    value.schemaVersion !== 1 ||
+    !isUuid(value.runId) ||
+    !(
+      value.step === null ||
+      (typeof value.step === "number" &&
+        Number.isInteger(value.step) &&
+        value.step >= 0 &&
+        value.step <= 64)
+    ) ||
+    typeof value.toolCallId !== "string" ||
+    !SAFE_TOOL_CALL_ID_PATTERN.test(value.toolCallId) ||
+    typeof value.toolName !== "string" ||
+    !SAFE_TOOL_NAME_PATTERN.test(value.toolName) ||
+    typeof value.toolClass !== "string" ||
+    !(TOOL_CLASSES_WITH_UNKNOWN as readonly string[]).includes(value.toolClass) ||
+    typeof value.status !== "string" ||
+    !(TOOL_RECEIPT_STATUSES as readonly string[]).includes(value.status) ||
+    typeof value.argsHash !== "string" ||
+    !SHA256_PATTERN.test(value.argsHash) ||
+    typeof value.argsSummary !== "string" ||
+    value.argsSummary.length > 200 ||
+    typeof value.durationMs !== "number" ||
+    !Number.isInteger(value.durationMs) ||
+    value.durationMs < 0 ||
+    value.durationMs > 3_600_000 ||
+    !Array.isArray(value.sources) ||
+    value.sources.length > 8 ||
+    !Array.isArray(value.gaps) ||
+    value.gaps.length > 8
+  ) {
+    return null;
+  }
+  const sources: QuantToolCitation[] = [];
+  for (const entry of value.sources) {
+    const parsed = parseQuantToolCitation(entry);
+    if (parsed === null) {
+      return null;
+    }
+    sources.push(parsed);
+  }
+  const gaps: QuantToolGap[] = [];
+  for (const entry of value.gaps) {
+    const parsed = parseQuantToolGap(entry);
+    if (parsed === null) {
+      return null;
+    }
+    gaps.push(parsed);
+  }
+  let error: QuantToolError | null = null;
+  if (value.error !== null) {
+    error = parseQuantToolError(value.error);
+    if (error === null) {
+      return null;
+    }
+  }
+  return {
+    schemaVersion: 1,
+    runId: value.runId,
+    step: value.step,
+    toolCallId: value.toolCallId,
+    toolName: value.toolName,
+    toolClass: value.toolClass as QuantToolClassWithUnknown,
+    status: value.status as QuantToolReceiptStatus,
+    argsHash: value.argsHash,
+    argsSummary: value.argsSummary,
+    durationMs: value.durationMs,
+    sources,
+    gaps,
+    error,
+  };
+}
+
+export function parseQuantPlanCard(value: unknown): QuantPlanCard | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, [
+      "schemaVersion",
+      "runId",
+      "planId",
+      "title",
+      "summary",
+      "status",
+      "steps",
+      "sources",
+      "createdAt",
+    ]) ||
+    value.schemaVersion !== 1 ||
+    !isUuid(value.runId) ||
+    typeof value.planId !== "string" ||
+    !/^[A-Za-z0-9_-]{1,120}$/.test(value.planId) ||
+    typeof value.title !== "string" ||
+    value.title.length === 0 ||
+    value.title.length > 120 ||
+    typeof value.summary !== "string" ||
+    value.summary.length > 600 ||
+    typeof value.status !== "string" ||
+    !(PLAN_CARD_STATUSES as readonly string[]).includes(value.status) ||
+    !Array.isArray(value.steps) ||
+    value.steps.length > 12 ||
+    !Array.isArray(value.sources) ||
+    value.sources.length > 8 ||
+    !isTimestamp(value.createdAt)
+  ) {
+    return null;
+  }
+  const steps: QuantPlanStep[] = [];
+  for (const entry of value.steps) {
+    if (
+      !isRecord(entry) ||
+      !hasOnlyKeys(entry, [
+        "id",
+        "title",
+        "toolName",
+        "status",
+        "detail",
+      ]) ||
+      typeof entry.id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,64}$/.test(entry.id) ||
+      typeof entry.title !== "string" ||
+      entry.title.length === 0 ||
+      entry.title.length > 160 ||
+      !(
+        entry.toolName === null ||
+        (typeof entry.toolName === "string" &&
+          SAFE_TOOL_NAME_PATTERN.test(entry.toolName))
+      ) ||
+      typeof entry.status !== "string" ||
+      !(PLAN_STEP_STATUSES as readonly string[]).includes(entry.status) ||
+      !(
+        entry.detail === null ||
+        (typeof entry.detail === "string" &&
+          entry.detail.length > 0 &&
+          entry.detail.length <= 240)
+      )
+    ) {
+      return null;
+    }
+    steps.push({
+      id: entry.id,
+      title: entry.title,
+      toolName: entry.toolName,
+      status: entry.status as QuantPlanStepStatus,
+      detail: entry.detail,
+    });
+  }
+  const sources: QuantToolCitation[] = [];
+  for (const entry of value.sources) {
+    const parsed = parseQuantToolCitation(entry);
+    if (parsed === null) {
+      return null;
+    }
+    sources.push(parsed);
+  }
+  return {
+    schemaVersion: 1,
+    runId: value.runId,
+    planId: value.planId,
+    title: value.title,
+    summary: value.summary,
+    status: value.status as QuantPlanCardStatus,
+    steps,
+    sources,
+    createdAt: value.createdAt,
+  };
+}
 
 export function isModelId(value: unknown): value is string {
   return typeof value === "string" && MODEL_ID_PATTERN.test(value);
@@ -229,6 +726,7 @@ export function parseQuantMessageMetadata(
   const metadata: {
     createdAt: string;
     completedAt?: string | null;
+    runId?: string | null;
     status?: QuantMessageStatus;
     provider?: AiProviderId | null;
     providerLabel?: string | null;
@@ -244,6 +742,12 @@ export function parseQuantMessageMetadata(
       return null;
     }
     metadata.completedAt = value.completedAt;
+  }
+  if (value.runId !== undefined) {
+    if (value.runId !== null && !isUuid(value.runId)) {
+      return null;
+    }
+    metadata.runId = value.runId;
   }
   if (value.status !== undefined) {
     if (
@@ -329,6 +833,30 @@ function parseMessagePart(value: unknown): QuantMessagePart | null {
       return null;
     }
     return { type: "data-quant-provider", id: value.id, data };
+  }
+  if (
+    value.type === "data-quant-tool-receipt" &&
+    isString(value.id) &&
+    value.id.length > 0 &&
+    value.id.length <= 160
+  ) {
+    const data = parseQuantToolReceipt(value.data);
+    if (data === null) {
+      return null;
+    }
+    return { type: "data-quant-tool-receipt", id: value.id, data };
+  }
+  if (
+    value.type === "data-quant-plan-card" &&
+    isString(value.id) &&
+    value.id.length > 0 &&
+    value.id.length <= 160
+  ) {
+    const data = parseQuantPlanCard(value.data);
+    if (data === null) {
+      return null;
+    }
+    return { type: "data-quant-plan-card", id: value.id, data };
   }
   return null;
 }
@@ -578,6 +1106,32 @@ export function parseQuantStreamChunk(value: unknown): QuantStreamChunk | null {
         ? null
         : { type: "data-quant-provider", id: value.id, data };
     }
+    case "data-quant-tool-receipt": {
+      if (
+        !isString(value.id) ||
+        value.id.length === 0 ||
+        value.id.length > 160
+      ) {
+        return null;
+      }
+      const data = parseQuantToolReceipt(value.data);
+      return data === null
+        ? null
+        : { type: "data-quant-tool-receipt", id: value.id, data };
+    }
+    case "data-quant-plan-card": {
+      if (
+        !isString(value.id) ||
+        value.id.length === 0 ||
+        value.id.length > 160
+      ) {
+        return null;
+      }
+      const data = parseQuantPlanCard(value.data);
+      return data === null
+        ? null
+        : { type: "data-quant-plan-card", id: value.id, data };
+    }
     case "message-metadata": {
       const metadata = parseQuantMessageMetadata(value.messageMetadata);
       return metadata === null
@@ -697,6 +1251,29 @@ export function quantMessageText(message: QuantMessage): string {
     )
     .map((part) => part.text)
     .join("");
+}
+
+export function quantMessageToolReceipts(
+  message: QuantMessage,
+): readonly QuantToolReceipt[] {
+  const receipts: QuantToolReceipt[] = [];
+  for (const part of message.parts) {
+    if (part.type === "data-quant-tool-receipt") {
+      receipts.push(part.data);
+    }
+  }
+  return receipts;
+}
+
+export function quantMessagePlanCard(
+  message: QuantMessage,
+): QuantPlanCard | null {
+  for (const part of message.parts) {
+    if (part.type === "data-quant-plan-card") {
+      return part.data;
+    }
+  }
+  return null;
 }
 
 export function quantMessageProviderMeta(

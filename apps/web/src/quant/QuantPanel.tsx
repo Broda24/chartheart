@@ -19,15 +19,21 @@ import {
   MAX_QUANT_MESSAGE_CHARS,
   describeQuantSelection,
   parseSelectionKey,
+  quantMessagePlanCard,
   quantMessageProviderMeta,
   quantMessageText,
+  quantMessageToolReceipts,
   selectionKey,
+  type QuantChartContext,
   type QuantChatBootstrap,
   type QuantMessage,
   type QuantMessageMetadata,
   type QuantModelCatalog,
   type QuantModelSelection,
+  type QuantPlanCard,
   type QuantStreamChunk,
+  type QuantToolCitation,
+  type QuantToolReceipt,
 } from "./quant-types";
 
 const SELECTION_STORAGE_KEY = "chartheart-quant-selection";
@@ -135,11 +141,7 @@ export function QuantPanel({
   onNavigate,
 }: {
   readonly csrfToken?: string;
-  readonly context: {
-    readonly symbol: string;
-    readonly timeframe: string;
-    readonly rangePreset: string;
-  };
+  readonly context: QuantChartContext;
   readonly onClose: () => void;
   readonly onRefreshSession?: () => Promise<void>;
   readonly onNavigate?: (to: string) => void;
@@ -282,6 +284,54 @@ export function QuantPanel({
                 ...withoutExisting,
               ],
             };
+          }),
+        );
+        return;
+      }
+      case "data-quant-tool-receipt": {
+        const assistantId = activeAssistantIdRef.current;
+        if (assistantId === null) {
+          return;
+        }
+        setMessages((current) =>
+          withAssistantUpdate(current, assistantId, (message) => {
+            const withoutExisting = message.parts.filter(
+              (part) =>
+                !(part.type === "data-quant-tool-receipt" && part.id === chunk.id),
+            );
+            const nextParts = [
+              ...withoutExisting,
+              {
+                type: "data-quant-tool-receipt" as const,
+                id: chunk.id,
+                data: chunk.data,
+              },
+            ];
+            return { ...message, parts: nextParts.slice(0, 64) };
+          }),
+        );
+        return;
+      }
+      case "data-quant-plan-card": {
+        const assistantId = activeAssistantIdRef.current;
+        if (assistantId === null) {
+          return;
+        }
+        setMessages((current) =>
+          withAssistantUpdate(current, assistantId, (message) => {
+            const withoutExisting = message.parts.filter(
+              (part) =>
+                !(part.type === "data-quant-plan-card" && part.id === chunk.id),
+            );
+            const nextParts = [
+              ...withoutExisting,
+              {
+                type: "data-quant-plan-card" as const,
+                id: chunk.id,
+                data: chunk.data,
+              },
+            ];
+            return { ...message, parts: nextParts.slice(0, 64) };
           }),
         );
         return;
@@ -460,6 +510,7 @@ export function QuantPanel({
           threadId: thread?.id ?? null,
           message: messageRequest,
           selection,
+          chartContext: context,
           signal: abortController.signal,
           onChunk: (chunk) => {
             if (chunk.type === "start") {
@@ -543,6 +594,7 @@ export function QuantPanel({
     },
     [
       applyBootstrap,
+      context,
       csrfToken,
       handleChunk,
       loadState.kind,
@@ -995,6 +1047,241 @@ export function QuantPanel({
   );
 }
 
+function toolClassLabel(toolClass: string): string {
+  switch (toolClass) {
+    case "auto":
+      return "Read-only";
+    case "approval":
+      return "Approval";
+    case "forbidden":
+      return "Forbidden";
+    default:
+      return "Unknown";
+  }
+}
+
+function receiptStatusLabel(status: string): string {
+  switch (status) {
+    case "success":
+      return "Succeeded";
+    case "blocked":
+      return "Blocked";
+    case "error":
+      return "Failed";
+    default:
+      return status;
+  }
+}
+
+function planStatusLabel(status: string): string {
+  switch (status) {
+    case "planned":
+      return "Planned";
+    case "in_progress":
+      return "In progress";
+    case "completed":
+      return "Completed";
+    case "blocked":
+      return "Blocked";
+    default:
+      return status;
+  }
+}
+
+function formatDurationMs(durationMs: number): string {
+  if (durationMs < 1000) {
+    return `${String(durationMs)} ms`;
+  }
+  return `${(durationMs / 1000).toFixed(1)} s`;
+}
+
+function QuantCitationList({
+  citations,
+  testId,
+}: {
+  readonly citations: readonly QuantToolCitation[];
+  readonly testId: string;
+}): ReactElement | null {
+  if (citations.length === 0) {
+    return null;
+  }
+  return (
+    <ul className="quant-citation-list" aria-label="Sources">
+      {citations.map((citation, index) => (
+        <li
+          key={`${citation.sourceId}-${citation.asOf ?? ""}-${String(index)}`}
+          className="quant-citation"
+          data-testid={testId}
+          data-source-id={citation.sourceId}
+          data-source-label={citation.sourceLabel}
+          data-freshness={citation.freshness ?? ""}
+          data-as-of={citation.asOf ?? ""}
+        >
+          <span className="quant-citation-label">
+            {citation.url === null ? (
+              citation.sourceLabel
+            ) : (
+              <a
+                href={citation.url}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {citation.sourceLabel}
+              </a>
+            )}
+          </span>
+          <span className="quant-citation-meta">
+            {citation.sourceId}
+            {citation.freshness === null
+              ? ""
+              : ` · ${citation.freshness}`}
+            {citation.asOf === null ? "" : ` · ${citation.asOf}`}
+          </span>
+          {citation.gap === null ? null : (
+            <span className="quant-citation-gap">{citation.gap}</span>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function QuantToolReceiptItem({
+  receipt,
+}: {
+  readonly receipt: QuantToolReceipt;
+}): ReactElement {
+  return (
+    <li
+      className="quant-tool-receipt"
+      data-testid="quant-tool-receipt"
+      data-tool-call-id={receipt.toolCallId}
+      data-tool-name={receipt.toolName}
+      data-tool-class={receipt.toolClass}
+      data-tool-status={receipt.status}
+      data-duration-ms={String(receipt.durationMs)}
+    >
+      <div className="quant-tool-receipt-head">
+        <span className="quant-tool-name">{receipt.toolName}</span>
+        <span className="badge">{toolClassLabel(receipt.toolClass)}</span>
+        <span
+          className={
+            receipt.status === "success"
+              ? "badge quant-tool-status-success"
+              : receipt.status === "blocked"
+                ? "badge quant-tool-status-blocked"
+                : "badge badge-down"
+          }
+        >
+          {receiptStatusLabel(receipt.status)}
+        </span>
+        <span className="quant-tool-duration small muted">
+          {formatDurationMs(receipt.durationMs)}
+        </span>
+      </div>
+      <p className="quant-tool-args small muted" data-testid="quant-tool-receipt-args">
+        {receipt.argsSummary}
+      </p>
+      {receipt.error === null ? null : (
+        <p
+          className="quant-tool-error small"
+          data-testid="quant-tool-receipt-error"
+        >
+          {receipt.error.code}: {receipt.error.message}
+        </p>
+      )}
+      {receipt.gaps.length === 0 ? null : (
+        <ul className="quant-gap-list" aria-label="Tool gaps">
+          {receipt.gaps.map((gap, index) => (
+            <li
+              key={`${gap.code}-${String(index)}`}
+              data-testid="quant-tool-gap"
+              data-gap-code={gap.code}
+            >
+              {gap.message}
+            </li>
+          ))}
+        </ul>
+      )}
+      <QuantCitationList
+        citations={receipt.sources}
+        testId="quant-tool-citation"
+      />
+    </li>
+  );
+}
+
+function QuantToolReceipts({
+  receipts,
+}: {
+  readonly receipts: readonly QuantToolReceipt[];
+}): ReactElement | null {
+  if (receipts.length === 0) {
+    return null;
+  }
+  return (
+    <section
+      className="quant-receipts"
+      aria-label="Tool receipts"
+      data-testid="quant-tool-receipts"
+    >
+      <h3 className="quant-section-title">Tool receipts</h3>
+      <ul className="quant-receipt-list">
+        {receipts.map((receipt) => (
+          <QuantToolReceiptItem
+            key={`${receipt.toolCallId}-${receipt.toolName}`}
+            receipt={receipt}
+          />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function QuantPlanCardView({
+  planCard,
+}: {
+  readonly planCard: QuantPlanCard;
+}): ReactElement {
+  return (
+    <section
+      className="quant-plan-card"
+      aria-label="Plan card"
+      data-testid="quant-plan-card"
+      data-plan-id={planCard.planId}
+      data-plan-status={planCard.status}
+    >
+      <div className="quant-plan-head">
+        <h3 className="quant-section-title">{planCard.title}</h3>
+        <span className="badge">{planStatusLabel(planCard.status)}</span>
+      </div>
+      <p className="quant-plan-summary small muted">{planCard.summary}</p>
+      <ol className="quant-plan-steps">
+        {planCard.steps.map((step) => (
+          <li
+            key={step.id}
+            className="quant-plan-step"
+            data-testid="quant-plan-step"
+            data-step-status={step.status}
+            data-tool-name={step.toolName ?? ""}
+          >
+            <span className="quant-plan-step-title">{step.title}</span>
+            <span className="quant-plan-step-status small muted">
+              {step.status}
+            </span>
+            {step.detail === null ? null : (
+              <span className="quant-plan-step-detail small muted">
+                {step.detail}
+              </span>
+            )}
+          </li>
+        ))}
+      </ol>
+      <QuantCitationList citations={planCard.sources} testId="quant-plan-citation" />
+    </section>
+  );
+}
+
 export function QuantAssistantMessage({
   message,
   streaming,
@@ -1005,6 +1292,8 @@ export function QuantAssistantMessage({
   const meta = quantMessageProviderMeta(message);
   const metadata = message.metadata;
   const text = quantMessageText(message);
+  const receipts = quantMessageToolReceipts(message);
+  const planCard = quantMessagePlanCard(message);
   const status = metadata?.status ?? (streaming ? "streaming" : "complete");
   const errorText = metadata?.error ?? null;
   return (
@@ -1019,6 +1308,7 @@ export function QuantAssistantMessage({
       data-local={String(meta?.local ?? metadata?.local ?? false)}
       data-selection-mode={meta?.mode ?? metadata?.mode ?? ""}
       data-streaming={String(streaming || status === "streaming")}
+      data-receipt-count={String(receipts.length)}
     >
       <header className="quant-message-head">
         <span className="quant-message-role">Quant</span>
@@ -1050,6 +1340,8 @@ export function QuantAssistantMessage({
           </span>
         </p>
       ) : null}
+      {planCard === null ? null : <QuantPlanCardView planCard={planCard} />}
+      <QuantToolReceipts receipts={receipts} />
       {streaming || status === "streaming" ? (
         <span
           className="quant-streaming-indicator small"

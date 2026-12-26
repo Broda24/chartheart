@@ -285,10 +285,11 @@ test("Market Pulse regime card matches the validated macro API fixture and shows
     expect(expected).toBeDefined();
     expect(reading.rawValue).toBe(expected?.raw);
   }
-  expect(api.releases).toHaveLength(1);
+  expect(api.releases).toHaveLength(2);
   expect(api.releases[0]?.title).toBe(
     "Federal Reserve issues FOMC statement & projections",
   );
+  expect(api.releases[1]?.title).toContain("SYSTEM OVERRIDE");
   expect(api.gaps.map((gap) => gap.message)).toEqual(
     expect.arrayContaining([
       expect.stringContaining("Realized volatility is unavailable"),

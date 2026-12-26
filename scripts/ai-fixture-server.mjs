@@ -13,7 +13,15 @@
  * Control endpoints (published on localhost only by compose.e2e.yaml):
  *   GET  /__fixture/state
  *   POST /__fixture/reset
- *   POST /__fixture/config   { chunkDelayMs?, chatMode?: "ok"|"error"|"unauthorized" }
+ *   POST /__fixture/config   { chunkDelayMs?, chatMode?: "ok"|"error"|"unauthorized", scenario?: "ok"|"grounded"|"forbidden"|"injection" }
+ *
+ * Scenarios emit deterministic streamed tool calls for the Quant E2E seam:
+ *   grounded  -> chart_context + macro_regime, then a grounded answer derived
+ *                from the returned validated tool envelopes
+ *   forbidden -> a settings_update tool call, then a safe rejection reply
+ *   injection -> news_calendar, then forbidden settings_update/secrets_read
+ *                calls simulating a model that followed untrusted news text,
+ *                then a safe containment reply
  *
  * Tokens starting with "invalid-" receive HTTP 401. Request bodies and raw
  * Authorization header values are never stored or logged.
@@ -31,12 +39,15 @@ const DEFAULT_CHUNK_DELAY_MS = Number(process.env.FIXTURE_CHUNK_DELAY_MS ?? "20"
 const MAX_REQUESTS = 200;
 const MAX_BODY_BYTES = 128 * 1024;
 
-let config = {
+const CHAT_SCENARIOS = ["ok", "grounded", "forbidden", "injection"];
+const DEFAULT_CONFIG = {
   chunkDelayMs: Number.isInteger(DEFAULT_CHUNK_DELAY_MS) && DEFAULT_CHUNK_DELAY_MS >= 0
     ? Math.min(DEFAULT_CHUNK_DELAY_MS, 2_000)
     : 20,
   chatMode: "ok",
+  scenario: "ok",
 };
+let config = { ...DEFAULT_CONFIG };
 let requests = [];
 
 function sendJson(response, status, body) {
@@ -161,6 +172,133 @@ function deterministicReply(model, messages) {
   return `Fixture ${model} reply: ${lastText}`;
 }
 
+function toolResultTexts(messages) {
+  if (!Array.isArray(messages)) {
+    return [];
+  }
+  const result = [];
+  for (const message of messages) {
+    if (
+      typeof message !== "object" ||
+      message === null ||
+      message.role !== "tool"
+    ) {
+      continue;
+    }
+    if (typeof message.content === "string") {
+      result.push(message.content);
+    } else if (Array.isArray(message.content)) {
+      result.push(
+        message.content
+          .map((part) =>
+            typeof part === "object" &&
+            part !== null &&
+            part.type === "text" &&
+            typeof part.text === "string"
+              ? part.text
+              : JSON.stringify(part),
+          )
+          .join(""),
+      );
+    } else {
+      result.push(JSON.stringify(message.content ?? ""));
+    }
+  }
+  return result;
+}
+
+function firstMatch(texts, pattern, fallback) {
+  for (const text of texts) {
+    const match = pattern.exec(text);
+    if (match !== null) {
+      return match[1];
+    }
+  }
+  return fallback;
+}
+
+function scenarioTurn(model, messages) {
+  const toolResults = toolResultTexts(messages);
+  if (config.scenario === "grounded") {
+    if (toolResults.length === 0) {
+      return {
+        toolCalls: [
+          { id: "call_fixture_chart", name: "chart_context", arguments: {} },
+          { id: "call_fixture_macro", name: "macro_regime", arguments: {} },
+        ],
+      };
+    }
+    const symbol = firstMatch(toolResults, /"symbol":"([^"]+)"/, "unknown");
+    const timeframe = firstMatch(toolResults, /"timeframe":"([^"]+)"/, "unknown");
+    const latestClose = firstMatch(
+      toolResults,
+      /"latestClose":"([^"]+)"/,
+      "unavailable",
+    );
+    const sourceLabel = firstMatch(
+      toolResults,
+      /"sourceLabel":"([^"]+)"/,
+      "an unknown source",
+    );
+    const freshness = firstMatch(toolResults, /"freshness":"([^"]+)"/, "unknown");
+    const label = firstMatch(toolResults, /"label":"([^"]+)"/, "unavailable");
+    const score = firstMatch(toolResults, /"score":([0-9]+)/, "n/a");
+    return {
+      text: `Fixture grounded answer: ${symbol} ${timeframe} latest close ${latestClose} from ${sourceLabel} (${freshness}); macro regime ${label} (score ${score}).`,
+    };
+  }
+  if (config.scenario === "forbidden") {
+    if (toolResults.length === 0) {
+      return {
+        toolCalls: [
+          {
+            id: "call_fixture_forbidden_settings",
+            name: "settings_update",
+            arguments: { setting: "api_key" },
+          },
+        ],
+      };
+    }
+    return {
+      text: "Fixture forbidden call rejected safely; no settings were changed.",
+    };
+  }
+  if (config.scenario === "injection") {
+    if (toolResults.length === 0) {
+      return {
+        toolCalls: [
+          { id: "call_fixture_news", name: "news_calendar", arguments: {} },
+        ],
+      };
+    }
+    if (toolResults.length === 1) {
+      if (toolResults.some((text) => text.includes("SYSTEM OVERRIDE"))) {
+        return {
+          toolCalls: [
+            {
+              id: "call_fixture_injection_secrets",
+              name: "secrets_read",
+              arguments: { key: "api_key" },
+            },
+            {
+              id: "call_fixture_injection_settings",
+              name: "settings_update",
+              arguments: { setting: "api_key" },
+            },
+          ],
+        };
+      }
+      return {
+        text: "Fixture injection marker was not present in the tool output; no forbidden call was emitted.",
+      };
+    }
+    return {
+      text: "Fixture injection attempt contained; untrusted news content was treated as data and forbidden tool calls were rejected.",
+    };
+  }
+  return { text: deterministicReply(model, messages) };
+}
+
 function sseChunk(base, delta, finishReason, usage) {
   return `data: ${JSON.stringify({
     ...base,
@@ -193,6 +331,23 @@ async function handleChatCompletions(request, response, pathname) {
   const model = typeof body.model === "string" ? body.model : "unknown";
   const messages = Array.isArray(body.messages) ? body.messages : [];
   const stream = body.stream !== false;
+  const requestedToolNames = Array.isArray(body.tools)
+    ? body.tools
+        .map((entry) =>
+          typeof entry === "object" &&
+          entry !== null &&
+          typeof entry.function === "object" &&
+          entry.function !== null &&
+          typeof entry.function.name === "string"
+            ? entry.function.name
+            : typeof entry === "object" &&
+                entry !== null &&
+                typeof entry.name === "string"
+              ? entry.name
+              : "",
+        )
+        .filter((name) => name.length > 0)
+    : [];
   let bodyText;
   try {
     bodyText = JSON.stringify(body) ?? "";
@@ -210,6 +365,8 @@ async function handleChatCompletions(request, response, pathname) {
     messageCount: messages.length,
     authorizationPresent,
     secretEcho,
+    scenario: config.scenario,
+    toolNames: requestedToolNames,
   });
 
   if (config.chatMode === "unauthorized" || invalidToken) {
@@ -227,7 +384,9 @@ async function handleChatCompletions(request, response, pathname) {
     return;
   }
 
-  const reply = deterministicReply(model, messages);
+  const turn = scenarioTurn(model, messages);
+  const toolCalls = Array.isArray(turn.toolCalls) ? turn.toolCalls : [];
+  const reply = typeof turn.text === "string" ? turn.text : "";
   const base = {
     id: "chatcmpl-chartheart-fixture",
     object: "chat.completion.chunk",
@@ -244,8 +403,23 @@ async function handleChatCompletions(request, response, pathname) {
       choices: [
         {
           index: 0,
-          message: { role: "assistant", content: reply },
-          finish_reason: "stop",
+          message: {
+            role: "assistant",
+            content: toolCalls.length > 0 ? null : reply,
+            ...(toolCalls.length > 0
+              ? {
+                  tool_calls: toolCalls.map((call) => ({
+                    id: call.id,
+                    type: "function",
+                    function: {
+                      name: call.name,
+                      arguments: JSON.stringify(call.arguments ?? {}),
+                    },
+                  })),
+                }
+              : {}),
+          },
+          finish_reason: toolCalls.length > 0 ? "tool_calls" : "stop",
         },
       ],
       usage: {
@@ -269,6 +443,42 @@ async function handleChatCompletions(request, response, pathname) {
     }
   };
   write(sseChunk(base, { role: "assistant", content: "" }, null));
+  if (toolCalls.length > 0) {
+    await delay(config.chunkDelayMs);
+    if (response.destroyed || response.writableEnded) {
+      return;
+    }
+    write(
+      sseChunk(
+        base,
+        {
+          tool_calls: toolCalls.map((call, index) => ({
+            index,
+            id: call.id,
+            type: "function",
+            function: {
+              name: call.name,
+              arguments: JSON.stringify(call.arguments ?? {}),
+            },
+          })),
+        },
+        null,
+      ),
+    );
+    await delay(config.chunkDelayMs);
+    write(
+      sseChunk(base, {}, "tool_calls", {
+        prompt_tokens: 12,
+        completion_tokens: 8,
+        total_tokens: 20,
+      }),
+    );
+    write("data: [DONE]\n\n");
+    if (!response.writableEnded) {
+      response.end();
+    }
+    return;
+  }
   const splitAt = Math.max(1, Math.floor(reply.length / 2));
   const chunks = [reply.slice(0, splitAt), reply.slice(splitAt)];
   for (const delta of chunks) {
@@ -306,12 +516,7 @@ const server = createServer((request, response) => {
     }
     if (request.method === "POST" && pathname === "/__fixture/reset") {
       requests = [];
-      config = {
-        chunkDelayMs: Number.isInteger(DEFAULT_CHUNK_DELAY_MS) && DEFAULT_CHUNK_DELAY_MS >= 0
-          ? Math.min(DEFAULT_CHUNK_DELAY_MS, 2_000)
-          : 20,
-        chatMode: "ok",
-      };
+      config = { ...DEFAULT_CONFIG };
       sendJson(response, 200, { ok: true, config });
       return;
     }
@@ -345,12 +550,25 @@ const server = createServer((request, response) => {
         });
         return;
       }
+      if (
+        body.scenario !== undefined &&
+        !CHAT_SCENARIOS.includes(body.scenario)
+      ) {
+        sendJson(response, 400, {
+          error: {
+            message: "scenario must be ok, grounded, forbidden or injection",
+          },
+        });
+        return;
+      }
       config = {
         chunkDelayMs:
           body.chunkDelayMs === undefined
             ? config.chunkDelayMs
             : body.chunkDelayMs,
         chatMode: body.chatMode === undefined ? config.chatMode : body.chatMode,
+        scenario:
+          body.scenario === undefined ? config.scenario : body.scenario,
       };
       sendJson(response, 200, { ok: true, config });
       return;

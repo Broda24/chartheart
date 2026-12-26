@@ -1,5 +1,11 @@
 import { z } from "zod";
 import {
+  CHART_HISTORY_SUPPORTED_TIMEFRAMES,
+  CHART_RANGE_PRESETS,
+  CHART_SYMBOL_PATTERN,
+} from "./chart.js";
+import { DATA_FRESHNESS_STATES } from "./freshness.js";
+import {
   PROVIDER_STATES,
   modelIdSchema,
   providerIdSchema,
@@ -13,6 +19,195 @@ export const QUANT_CHAT_SCHEMA_VERSION = 1;
 export const MAX_QUANT_MESSAGE_CHARS = 8_000;
 export const MAX_QUANT_MESSAGES_PER_THREAD = 500;
 export const MAX_QUANT_DISCOVERED_MODELS = 256;
+
+export const QUANT_TOOL_CLASSES = ["auto", "approval", "forbidden"] as const;
+export type QuantToolClass = (typeof QUANT_TOOL_CLASSES)[number];
+
+export const QUANT_TOOL_CLASSES_WITH_UNKNOWN = [
+  ...QUANT_TOOL_CLASSES,
+  "unknown",
+] as const;
+export type QuantToolClassWithUnknown =
+  (typeof QUANT_TOOL_CLASSES_WITH_UNKNOWN)[number];
+
+export const QUANT_TOOL_RECEIPT_STATUSES = [
+  "success",
+  "error",
+  "blocked",
+] as const;
+export type QuantToolReceiptStatus =
+  (typeof QUANT_TOOL_RECEIPT_STATUSES)[number];
+
+export const QUANT_TOOL_ERROR_CODES = [
+  "invalid_arguments",
+  "invalid_output",
+  "unknown_tool",
+  "forbidden_tool",
+  "approval_required",
+  "tool_unavailable",
+  "tool_failed",
+  "dependency_unavailable",
+  "data_unavailable",
+  "chart_context_unavailable",
+  "unsupported_symbol",
+  "timeout",
+  "aborted",
+] as const;
+export type QuantToolErrorCode = (typeof QUANT_TOOL_ERROR_CODES)[number];
+
+export const QUANT_PLAN_CARD_STATUSES = [
+  "planned",
+  "in_progress",
+  "completed",
+  "blocked",
+] as const;
+export type QuantPlanCardStatus = (typeof QUANT_PLAN_CARD_STATUSES)[number];
+
+export const QUANT_PLAN_STEP_STATUSES = [
+  "pending",
+  "completed",
+  "failed",
+  "blocked",
+] as const;
+export type QuantPlanStepStatus = (typeof QUANT_PLAN_STEP_STATUSES)[number];
+
+const quantToolNameSchema = z
+  .string()
+  .min(1)
+  .max(80)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/, "Expected a safe tool name");
+
+const quantToolCallIdSchema = z
+  .string()
+  .min(1)
+  .max(160)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/, "Expected a safe tool call id");
+
+const quantToolGapCodeSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[a-z][a-z0-9_]*$/, "Expected a lowercase gap code");
+
+const quantSourceIdSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/, "Expected a safe source id");
+
+const quantArgsHashSchema = z.string().regex(/^[0-9a-f]{64}$/);
+
+const quantCitationUrlSchema = z
+  .string()
+  .min(1)
+  .max(2_048)
+  .refine((value) => {
+    try {
+      const url = new URL(value);
+      return (
+        (url.protocol === "https:" || url.protocol === "http:") &&
+        url.username === "" &&
+        url.password === ""
+      );
+    } catch {
+      return false;
+    }
+  }, "Expected an http(s) URL");
+
+export const quantToolCitationSchema = z
+  .object({
+    sourceId: quantSourceIdSchema,
+    sourceLabel: z.string().min(1).max(160),
+    url: quantCitationUrlSchema.nullable(),
+    asOf: z.iso.datetime().nullable(),
+    freshness: z.enum(DATA_FRESHNESS_STATES).nullable(),
+    gap: z.string().min(1).max(280).nullable(),
+  })
+  .strict();
+export type QuantToolCitation = z.infer<typeof quantToolCitationSchema>;
+
+export const quantToolGapSchema = z
+  .object({
+    code: quantToolGapCodeSchema,
+    sourceId: quantSourceIdSchema.nullable(),
+    message: z.string().min(1).max(400),
+  })
+  .strict();
+export type QuantToolGap = z.infer<typeof quantToolGapSchema>;
+
+export const quantToolErrorSchema = z
+  .object({
+    code: z.enum(QUANT_TOOL_ERROR_CODES),
+    message: z.string().min(1).max(300),
+  })
+  .strict();
+export type QuantToolError = z.infer<typeof quantToolErrorSchema>;
+
+export const quantToolReceiptSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    runId: z.uuid(),
+    step: z.number().int().min(0).max(64).nullable(),
+    toolCallId: quantToolCallIdSchema,
+    toolName: quantToolNameSchema,
+    toolClass: z.enum(QUANT_TOOL_CLASSES_WITH_UNKNOWN),
+    status: z.enum(QUANT_TOOL_RECEIPT_STATUSES),
+    argsHash: quantArgsHashSchema,
+    argsSummary: z.string().max(200),
+    durationMs: z.number().int().min(0).max(3_600_000),
+    sources: z.array(quantToolCitationSchema).max(8),
+    gaps: z.array(quantToolGapSchema).max(8),
+    error: quantToolErrorSchema.nullable(),
+  })
+  .strict();
+export type QuantToolReceipt = z.infer<typeof quantToolReceiptSchema>;
+
+export const quantPlanStepSchema = z
+  .object({
+    id: z
+      .string()
+      .min(1)
+      .max(64)
+      .regex(/^[A-Za-z0-9_-]+$/, "Expected a safe plan step id"),
+    title: z.string().min(1).max(160),
+    toolName: quantToolNameSchema.nullable(),
+    status: z.enum(QUANT_PLAN_STEP_STATUSES),
+    detail: z.string().min(1).max(240).nullable(),
+  })
+  .strict();
+export type QuantPlanStep = z.infer<typeof quantPlanStepSchema>;
+
+export const quantPlanCardSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    runId: z.uuid(),
+    planId: z
+      .string()
+      .min(1)
+      .max(120)
+      .regex(/^[A-Za-z0-9_-]+$/, "Expected a safe plan id"),
+    title: z.string().min(1).max(120),
+    summary: z.string().max(600),
+    status: z.enum(QUANT_PLAN_CARD_STATUSES),
+    steps: z.array(quantPlanStepSchema).max(12),
+    sources: z.array(quantToolCitationSchema).max(8),
+    createdAt: z.iso.datetime(),
+  })
+  .strict();
+export type QuantPlanCard = z.infer<typeof quantPlanCardSchema>;
+
+export const quantChartContextSchema = z
+  .object({
+    symbol: z
+      .string()
+      .min(2)
+      .max(32)
+      .regex(CHART_SYMBOL_PATTERN, "Expected a canonical market symbol"),
+    timeframe: z.enum(CHART_HISTORY_SUPPORTED_TIMEFRAMES),
+    rangePreset: z.enum(CHART_RANGE_PRESETS),
+  })
+  .strict();
+export type QuantChartContext = z.infer<typeof quantChartContextSchema>;
 
 export const AI_PROVIDER_IDS = [
   "deepseek",
@@ -157,9 +352,27 @@ export const quantProviderDataPartSchema = z
   })
   .strict();
 
+export const quantToolReceiptDataPartSchema = z
+  .object({
+    type: z.literal("data-quant-tool-receipt"),
+    id: z.string().min(1).max(160),
+    data: quantToolReceiptSchema,
+  })
+  .strict();
+
+export const quantPlanCardDataPartSchema = z
+  .object({
+    type: z.literal("data-quant-plan-card"),
+    id: z.string().min(1).max(160),
+    data: quantPlanCardSchema,
+  })
+  .strict();
+
 export const quantMessagePartSchema = z.union([
   quantTextPartSchema,
   quantProviderDataPartSchema,
+  quantToolReceiptDataPartSchema,
+  quantPlanCardDataPartSchema,
 ]);
 
 export const QUANT_MESSAGE_STATUSES = [
@@ -182,6 +395,7 @@ export const quantMessageMetadataSchema = z
   .object({
     createdAt: z.iso.datetime(),
     completedAt: z.iso.datetime().nullable().optional(),
+    runId: z.uuid().nullable().optional(),
     status: z.enum(QUANT_MESSAGE_STATUSES).optional(),
     provider: aiProviderIdSchema.nullable().optional(),
     providerLabel: z.string().min(1).max(80).nullable().optional(),
@@ -230,6 +444,7 @@ export const quantChatRequestSchema = z
     threadId: z.uuid().nullable().optional(),
     message: quantUserMessageInputSchema,
     selection: quantModelSelectionSchema,
+    chartContext: quantChartContextSchema.optional(),
   })
   .strict();
 export type QuantChatRequest = z.infer<typeof quantChatRequestSchema>;
@@ -316,6 +531,8 @@ export const QUANT_STREAM_CHUNK_TYPES = [
   "text-delta",
   "text-end",
   "data-quant-provider",
+  "data-quant-tool-receipt",
+  "data-quant-plan-card",
   "message-metadata",
 ] as const;
 
@@ -381,6 +598,22 @@ export const quantStreamChunkSchema = z.discriminatedUnion("type", [
     .strict(),
   z
     .object({
+      type: z.literal("data-quant-tool-receipt"),
+      id: z.string().min(1).max(160),
+      data: quantToolReceiptSchema,
+      transient: z.boolean().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("data-quant-plan-card"),
+      id: z.string().min(1).max(160),
+      data: quantPlanCardSchema,
+      transient: z.boolean().optional(),
+    })
+    .strict(),
+  z
+    .object({
       type: z.literal("message-metadata"),
       messageMetadata: quantMessageMetadataSchema,
     })
@@ -409,6 +642,8 @@ export type QuantStreamChunk = z.infer<typeof quantStreamChunkSchema>;
 
 export const QUANT_MESSAGE_DATA_SCHEMAS = {
   "quant-provider": quantProviderMetaSchema,
+  "quant-tool-receipt": quantToolReceiptSchema,
+  "quant-plan-card": quantPlanCardSchema,
 } as const;
 
 export { providerIdSchema };
