@@ -226,6 +226,34 @@ function stripFetchedAt(
   };
 }
 
+function canonicalizeMarketTile(
+  tile: DailyBriefMarketData["tiles"][number],
+): Record<string, unknown> {
+  const {
+    fetchedAt: tileFetchedAt,
+    asOf: tileAsOf,
+    components,
+    ...tileRest
+  } = tile;
+  void tileFetchedAt;
+  void tileAsOf;
+  return {
+    ...tileRest,
+    components: components.map((component) => {
+      const {
+        fetchedAt: componentFetchedAt,
+        asOf: componentAsOf,
+        snapshotId: componentSnapshotId,
+        ...componentRest
+      } = component;
+      void componentFetchedAt;
+      void componentAsOf;
+      void componentSnapshotId;
+      return componentRest;
+    }),
+  };
+}
+
 export class QuantDailyBriefService {
   readonly #store: QuantDailyBriefStore;
   readonly #settingsService: ProviderSettingsService;
@@ -433,7 +461,7 @@ export class QuantDailyBriefService {
     }
     const macroData: DailyBriefMacroData = macroParsed.data;
     const marketData: DailyBriefMarketData = marketParsed.data;
-    const marketCanonicalTiles = marketData.tiles.map(stripFetchedAt);
+    const marketCanonicalTiles = marketData.tiles.map(canonicalizeMarketTile);
     const marketCounts = {
       total: marketData.tiles.length,
       ready: marketData.tiles.filter((tile) => tile.state === "ready").length,

@@ -91,6 +91,7 @@ interface ServiceHarnessOptions {
   readonly configureProvider?: boolean;
   readonly withServices?: boolean;
   readonly lockedVault?: boolean;
+  readonly marketTransport?: ProviderTransport;
 }
 
 interface ServiceHarness {
@@ -140,7 +141,9 @@ async function createServiceHarness(
       : new MarketDataService({
           clock,
           logger,
-          transport: createMarketFixtureTransport().transport,
+          transport:
+            options.marketTransport ??
+            createMarketFixtureTransport().transport,
           vaultStore,
           vaultKeyFile: "/run/secrets/test_keyring",
           readKeyFile: keyringReader(keyringJson),
@@ -319,6 +322,9 @@ describe("AI Daily Brief deterministic validation and service", () => {
       ...created.brief,
       run: { ...created.brief.run, runId: GOLDEN_RUN_ID },
     }).toEqual(golden);
+    expect(created.brief.snapshot.snapshotHash).toBe(
+      empty.snapshot.snapshotHash,
+    );
     expect(harness.store.saveCount()).toBe(1);
 
     const current = dailyBriefCurrentResponseSchema.parse(
@@ -535,6 +541,63 @@ describe("AI Daily Brief deterministic validation and service", () => {
     for (const [caseIndex, candidate] of cases.entries()) {
       const result = validateDailyBriefModelOutput(candidate, grounding);
       expect(result.ok, `case ${String(caseIndex)}`).toBe(false);
+    }
+  });
+
+  it("keeps the snapshot hash and persisted brief stable when only provider quote timestamps advance", async () => {
+    const baseTransport = createMarketFixtureTransport().transport;
+    let quoteTick = 0;
+    const advancingQuoteTransport: ProviderTransport = {
+      async request(input) {
+        const response = await baseTransport.request(input);
+        if (input.url.includes("/v2/stocks/snapshots")) {
+          quoteTick += 1;
+          const body = structuredClone(response.body) as Record<
+            string,
+            { latestTrade?: { t?: string } }
+          >;
+          for (const entry of Object.values(body)) {
+            if (entry.latestTrade !== undefined) {
+              entry.latestTrade.t = new Date(
+                Date.parse(NOW) + quoteTick * 1_000,
+              ).toISOString();
+            }
+          }
+          return { ...response, body };
+        }
+        return response;
+      },
+    };
+    const harness = await createServiceHarness({
+      configureProvider: true,
+      marketTransport: advancingQuoteTransport,
+    });
+    const initial = dailyBriefCurrentResponseSchema.parse(
+      await harness.service.getCurrent(),
+    );
+    expect(initial.status).toBe("empty");
+    if (initial.status !== "empty") {
+      throw new Error("expected empty brief state");
+    }
+    const generated = dailyBriefGenerateResponseSchema.parse(
+      await harness.service.generateBrief({
+        actor: ADMIN_ACTOR,
+        request: { action: "generate" },
+      }),
+    );
+    expect(generated.brief.snapshot.snapshotHash).toBe(
+      initial.snapshot.snapshotHash,
+    );
+    const current = dailyBriefCurrentResponseSchema.parse(
+      await harness.service.getCurrent(),
+    );
+    expect(current.status).toBe("ready");
+    if (current.status === "ready") {
+      expect(current.snapshot.snapshotHash).toBe(
+        initial.snapshot.snapshotHash,
+      );
+      expect(current.brief.run.runId).toBe(generated.brief.run.runId);
+      expect(current.brief.revision).toBe(1);
     }
   });
 
