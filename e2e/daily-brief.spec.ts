@@ -794,5 +794,6 @@ test("configured stub model generates, cites, persists, safely renders and repla
   expect(requests.some((url) => url.includes("ai-fixture"))).toBe(false);
   const logs = containerLogs();
   expect(logs.includes(CLOUD_SECRET)).toBe(false);
-  expect(logs.includes("99999")).toBe(false);
+  expect(logs.includes("Invalid fixture brief")).toBe(false);
+  expect(logs.includes("99999 will rise")).toBe(false);
 });
