@@ -33,6 +33,7 @@ import {
   type ChartWorkspacePersistenceNotice,
 } from "./ChartWorkspaceSurface";
 import type { ChartWorkspaceSaveState } from "./ChartWorkspaceToolbar";
+import type { QuantChartAnnotations } from "../quant/quant-types";
 import {
   applyCellWorkspaceViewToState,
   buildCellWorkspaceView,
@@ -164,6 +165,7 @@ export interface ChartCellProps {
   readonly active: boolean;
   readonly workspaceReady: boolean;
   readonly workspace: ChartWorkspaceState;
+  readonly chartAnnotations?: QuantChartAnnotations | null;
   readonly theme: ChartTheme;
   readonly feedHub: ChartFeedHub;
   readonly quantOpen?: boolean;
@@ -192,6 +194,7 @@ export function ChartCell({
   active,
   workspaceReady,
   workspace,
+  chartAnnotations = null,
   theme,
   feedHub,
   quantOpen = false,
@@ -539,6 +542,7 @@ export function ChartCell({
       streamState={streamState}
       controls={controlsFor(display)}
       workspace={workspaceForCell}
+      chartAnnotations={chartAnnotations}
       quantOpen={quantOpen}
       {...(onToggleQuant === undefined ? {} : { onToggleQuant })}
       saveState={saveState}

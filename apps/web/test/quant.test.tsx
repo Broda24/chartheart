@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { QuantPanel, QuantAssistantMessage } from "../src/quant/QuantPanel";
 import { streamQuantChat } from "../src/quant/quant-api";
 import {
+  parseQuantChartAnnotations,
   parseQuantChatBootstrap,
   parseQuantChartContext,
   parseQuantMessage,
@@ -11,6 +12,7 @@ import {
   parseQuantStreamChunk,
   parseQuantToolReceipt,
   parseSelectionKey,
+  quantMessageChartAnnotations,
   quantMessagePlanCard,
   quantMessageProviderMeta,
   quantMessageText,
@@ -50,6 +52,51 @@ function sampleReceipt() {
     sources: [sampleCitation()],
     gaps: [],
     error: null,
+  };
+}
+
+function sampleAnnotationDocument() {
+  return {
+    schemaVersion: 1 as const,
+    generatedAt: "2026-12-26T10:00:00.000Z",
+    symbol: "BTC-USD",
+    timeframe: "1h" as const,
+    rangePreset: "1M" as const,
+    precision: 2,
+    currency: "USD",
+    preset: "structure" as const,
+    barCount: 15,
+    annotations: [
+      {
+        id: "qann-range_high-0123456789ab",
+        kind: "range_high" as const,
+        label: "Range high 120.00",
+        direction: null,
+        points: [{ timestampMs: 1_798_000_000_000, price: "120.00" }],
+        zone: null,
+        style: {
+          color: "#ef5350",
+          lineWidth: 1,
+          lineStyle: "dashed" as const,
+          fillColor: null,
+          fillOpacity: null,
+        },
+        facts: [
+          {
+            label: "Bar high",
+            value: "120.00",
+            barTimestampMs: 1_798_000_000_000,
+          },
+        ],
+        source: {
+          sourceId: "coinbase",
+          sourceLabel: "Coinbase",
+          asOf: "2026-12-26T10:00:00.000Z",
+          freshness: "live",
+        },
+      },
+    ],
+    limits: { maxAnnotations: 10 as const, maxPointsPerAnnotation: 4 as const },
   };
 }
 
@@ -526,6 +573,99 @@ describe("Quant panel markup and client contracts", () => {
         symbol: "BTC-USD",
         timeframe: "3m",
         rangePreset: "1M",
+      }),
+    ).toBeNull();
+  });
+
+  it("parses and renders typed chart annotation data parts and stream chunks strictly", () => {
+    const document = sampleAnnotationDocument();
+    expect(parseQuantChartAnnotations(document)).toEqual(document);
+    expect(
+      parseQuantChartAnnotations({ ...document, annotations: "bad" }),
+    ).toBeNull();
+    expect(
+      parseQuantChartAnnotations({
+        ...document,
+        annotations: [
+          { ...document.annotations[0], id: "not-stable" },
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      parseQuantChartAnnotations({
+        ...document,
+        annotations: [
+          {
+            ...document.annotations[0],
+            style: {
+              ...document.annotations[0]?.style,
+              fillColor: "#26a69a",
+              fillOpacity: null,
+            },
+          },
+        ],
+      }),
+    ).toBeNull();
+
+    const part = {
+      type: "data-quant-chart-annotations" as const,
+      id: "quant-annotations-call_1",
+      data: document,
+    };
+    expect(
+      parseQuantStreamChunk({
+        ...part,
+        transient: true,
+      }),
+    ).toMatchObject({ type: "data-quant-chart-annotations", id: part.id });
+    expect(
+      parseQuantStreamChunk({
+        ...part,
+        data: { ...document, annotations: [{ ...document.annotations[0], label: "" }] },
+      }),
+    ).toBeNull();
+    expect(
+      parseQuantSseData(
+        `data: ${JSON.stringify({ type: "data-quant-chart-annotations", id: part.id, data: document })}`,
+      ),
+    ).toMatchObject({ type: "data-quant-chart-annotations" });
+
+    const message = assistantMessage({
+      parts: [
+        {
+          type: "data-quant-provider",
+          id: `quant-provider-${ASSISTANT_ID}`,
+          data: {
+            provider: "deepseek",
+            providerLabel: "DeepSeek",
+            model: "deepseek-flash",
+            mode: "auto",
+            local: false,
+          },
+        },
+        part,
+        { type: "text", text: "Chart structure answered." },
+      ],
+    });
+    expect(parseQuantMessage(message)).toEqual(message);
+    expect(quantMessageChartAnnotations(message)).toEqual([document]);
+    const html = renderToStaticMarkup(
+      <QuantAssistantMessage message={message} streaming={false} />,
+    );
+    expect(html).toContain('data-testid="quant-chart-annotations"');
+    expect(html).toContain('data-annotation-count="1"');
+    expect(html).toContain("Chart overlays (ephemeral)");
+    expect(html).toContain("Range high 120.00");
+    expect(html).toContain("not saved to the workspace");
+    expect(
+      parseQuantMessage({
+        ...message,
+        parts: [
+          {
+            ...part,
+            data: { ...document, schemaVersion: 2 },
+          },
+        ],
       }),
     ).toBeNull();
   });

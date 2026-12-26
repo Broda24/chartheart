@@ -392,4 +392,114 @@ describe("deterministic AI fixture server contract", () => {
     ).toBe(true);
     expect(JSON.stringify(state)).not.toContain("synthetic-cloud-key");
   });
+
+  it("emits chart annotation scenarios deterministically from tool results", async () => {
+    const baseUrl = await startFixtureServer();
+    const headers = {
+      authorization: "Bearer synthetic-cloud-key",
+      "content-type": "application/json",
+    };
+    const configure = async (scenario: string) => {
+      const response = await fetch(`${baseUrl}/__fixture/config`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scenario, chunkDelayMs: 0 }),
+      });
+      expect(response.status).toBe(200);
+    };
+    const call = async (messages: unknown[]) => {
+      const response = await fetch(`${baseUrl}/v1/chat/completions`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model: "chartheart-cloud-model",
+          stream: true,
+          tools: [{ type: "function", function: { name: "chart_annotate" } }],
+          messages,
+        }),
+      });
+      expect(response.status).toBe(200);
+      return await response.text();
+    };
+
+    await configure("annotations-explain");
+    const explainFirstText = await call([
+      { role: "user", content: "Explain this chart's structure" },
+    ]);
+    expect(streamedToolNames(explainFirstText)).toEqual([
+      "chart_context",
+      "chart_annotate",
+    ]);
+    expect(explainFirstText).toContain('\\"preset\\":\\"structure\\"');
+    const explainSecondText = await call([
+      { role: "user", content: "Explain this chart's structure" },
+      { role: "assistant", content: "" },
+      {
+        role: "tool",
+        content:
+          '{"trust":"untrusted_data","tool":"chart_annotate","data":{"annotations":[{"label":"Range high 120.00"},{"label":"Higher low trendline"}]}}',
+      },
+    ]);
+    expect(streamedText(explainSecondText)).toBe(
+      "Fixture chart structure: Range high 120.00; Higher low trendline.",
+    );
+
+    await configure("annotations-mark");
+    const markFirstText = await call([
+      { role: "user", content: "Mark liquidity zones and order blocks" },
+    ]);
+    expect(streamedToolNames(markFirstText)).toEqual([
+      "chart_context",
+      "chart_annotate",
+    ]);
+    expect(markFirstText).toContain('\\"preset\\":\\"zones\\"');
+    const markSecondText = await call([
+      { role: "user", content: "Mark liquidity zones and order blocks" },
+      { role: "assistant", content: "" },
+      {
+        role: "tool",
+        content:
+          '{"trust":"untrusted_data","tool":"chart_annotate","data":{"annotations":[{"label":"Demand zone 100.00-102.00"},{"label":"Unfilled bullish FVG 104.00-105.00"}]}}',
+      },
+    ]);
+    expect(streamedText(markSecondText)).toBe(
+      "Fixture chart zones: Demand zone 100.00-102.00; Unfilled bullish FVG 104.00-105.00.",
+    );
+
+    await configure("annotations-invalid");
+    const invalidFirstText = await call([
+      { role: "user", content: "Explain an unsupported symbol" },
+    ]);
+    expect(streamedToolNames(invalidFirstText)).toEqual([
+      "chart_context",
+      "chart_annotate",
+    ]);
+    expect(invalidFirstText).toContain("NOPE-USD");
+    const invalidSecondText = await call([
+      { role: "user", content: "Explain an unsupported symbol" },
+      { role: "assistant", content: "" },
+      {
+        role: "tool",
+        content:
+          '{"trust":"untrusted_data","tool":"chart_annotate","data":null,"error":{"code":"unsupported_symbol","message":"Unsupported symbol NOPE-USD."}}',
+      },
+    ]);
+    expect(streamedText(invalidSecondText)).toBe(
+      "Fixture chart annotation error (unsupported_symbol): Unsupported symbol NOPE-USD.",
+    );
+
+    const state = (await (
+      await fetch(`${baseUrl}/__fixture/state`)
+    ).json()) as {
+      requests: Array<{ scenario?: string; toolNames?: string[] }>;
+    };
+    expect(
+      state.requests.some(
+        (request) =>
+          request.scenario === "annotations-mark" &&
+          request.toolNames?.includes("chart_annotate") === true,
+      ),
+    ).toBe(true);
+    expect(JSON.stringify(state)).not.toContain("synthetic-cloud-key");
+  });
 });

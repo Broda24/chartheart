@@ -126,6 +126,8 @@ async function getFixtureState(): Promise<AiFixtureState> {
 function cleanupProviderAndChatState(): void {
   psql("TRUNCATE quant_messages, quant_threads, vault_secrets, provider_configs CASCADE");
   psql("DELETE FROM login_throttles");
+  psql("DELETE FROM chart_layouts");
+  psql("DELETE FROM chart_workspaces");
 }
 
 async function loginThroughUi(page: Page): Promise<void> {
@@ -256,6 +258,8 @@ test.beforeAll(async () => {
 
 test.beforeEach(async () => {
   psql("DELETE FROM login_throttles");
+  psql("DELETE FROM chart_layouts");
+  psql("DELETE FROM chart_workspaces");
   await resetFixture();
 });
 
@@ -788,6 +792,261 @@ async function waitForNewRunId(previousRunId: string): Promise<string> {
   return latestRunId();
 }
 
+interface ValidatedBar {
+  readonly timestampMs: number;
+  readonly open: string;
+  readonly high: string;
+  readonly low: string;
+  readonly close: string;
+}
+
+interface ChartWorkspaceSnapshot {
+  readonly state: unknown;
+  readonly raw: string;
+}
+
+async function fetchChartBars(
+  page: Page,
+  symbol: string,
+  timeframe: string,
+  rangePreset: string,
+): Promise<readonly ValidatedBar[]> {
+  const response = await page.request.get(
+    `${baseURL}/api/market/chart/bars?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}&range=${rangePreset}`,
+  );
+  expect(response.status()).toBe(200);
+  const body = (await response.json()) as { readonly bars: readonly ValidatedBar[] };
+  expect(body.bars.length).toBeGreaterThan(0);
+  return body.bars;
+}
+
+async function fetchChartWorkspace(page: Page): Promise<ChartWorkspaceSnapshot> {
+  const response = await page.request.get(
+    `${baseURL}/api/market/chart/workspace`,
+  );
+  expect(response.status()).toBe(200);
+  const raw = await response.text();
+  const body = JSON.parse(raw) as { readonly state?: unknown };
+  return { state: body.state ?? null, raw };
+}
+
+interface DomAnnotationPoint {
+  readonly timestampMs: number;
+  readonly price: string;
+}
+
+interface DomAnnotationRow {
+  readonly kind: string;
+  readonly label: string;
+  readonly direction: string;
+  readonly prices: readonly string[];
+  readonly points: readonly DomAnnotationPoint[];
+  readonly zone: string;
+  readonly zoneTimestamps: string;
+  readonly source: string;
+}
+
+async function readAnnotationRows(
+  page: Page,
+): Promise<readonly DomAnnotationRow[]> {
+  const rows = page.getByTestId("chart-annotation");
+  const count = await rows.count();
+  const result: DomAnnotationRow[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const row = rows.nth(index);
+    const zone = (await row.getAttribute("data-annotation-zone")) ?? "";
+    const points = ((await row.getAttribute("data-annotation-points")) ?? "")
+      .split(",")
+      .filter((entry) => entry.length > 0)
+      .map((entry) => {
+        const [timestamp, price = ""] = entry.split(":");
+        return { timestampMs: Number(timestamp), price };
+      });
+    result.push({
+      kind: (await row.getAttribute("data-annotation-kind")) ?? "",
+      label:
+        (await row.getByTestId("chart-annotation-label").textContent()) ?? "",
+      direction: (await row.getAttribute("data-annotation-direction")) ?? "",
+      prices: ((await row.getAttribute("data-annotation-prices")) ?? "")
+        .split(",")
+        .filter((price) => price.length > 0),
+      points,
+      zone,
+      zoneTimestamps:
+        (await row.getAttribute("data-annotation-zone-timestamps")) ?? "",
+      source: (await row.getAttribute("data-annotation-source")) ?? "",
+    });
+  }
+  return result;
+}
+
+function maxHighOf(bars: readonly ValidatedBar[]): string {
+  let max = bars[0]?.high ?? "0";
+  for (const bar of bars) {
+    if (Number(bar.high) > Number(max)) {
+      max = bar.high;
+    }
+  }
+  return max;
+}
+
+function minLowOf(bars: readonly ValidatedBar[]): string {
+  let min = bars[0]?.low ?? "0";
+  for (const bar of bars) {
+    if (Number(bar.low) < Number(min)) {
+      min = bar.low;
+    }
+  }
+  return min;
+}
+
+async function expectAnnotationsMatchBars(
+  page: Page,
+  bars: readonly ValidatedBar[],
+  kinds?: readonly string[],
+): Promise<readonly DomAnnotationRow[]> {
+  const annotationCount = await page.getByTestId("chart-annotation").count();
+  expect(annotationCount).toBeGreaterThan(0);
+  expect(annotationCount).toBeLessThanOrEqual(10);
+  await expect(page.getByTestId("chart-workspace")).toHaveAttribute(
+    "data-quant-annotation-count",
+    String(annotationCount),
+  );
+  await expect(page.getByTestId("vela-workspace")).toHaveAttribute(
+    "data-drawing-count",
+    String(annotationCount),
+    { timeout: 15_000 },
+  );
+  const rows = await readAnnotationRows(page);
+  const barByTimestamp = new Map(
+    bars.map((bar) => [bar.timestampMs, bar] as const),
+  );
+  const highSet = new Set(bars.map((bar) => bar.high));
+  const lowSet = new Set(bars.map((bar) => bar.low));
+  const maxHigh = maxHighOf(bars);
+  const minLow = minLowOf(bars);
+  const seenKinds = new Set(rows.map((row) => row.kind));
+  for (const expectedKind of kinds ?? []) {
+    expect(seenKinds.has(expectedKind)).toBe(true);
+  }
+  for (const row of rows) {
+    expect(row.source).toBe("coinbase");
+    expect(row.prices.length).toBeGreaterThan(0);
+    expect(row.points.length).toBeGreaterThan(0);
+    for (const price of row.prices) {
+      expect(price).toMatch(/^\d+\.\d{2}$/);
+      expect(highSet.has(price) || lowSet.has(price)).toBe(true);
+    }
+    for (const point of row.points) {
+      expect(point.price).toMatch(/^\d+\.\d{2}$/);
+      expect(highSet.has(point.price) || lowSet.has(point.price)).toBe(true);
+      expect(barByTimestamp.has(point.timestampMs)).toBe(true);
+    }
+    if (row.zone.length > 0) {
+      const [low, high] = row.zone.split(":");
+      expect(low).toBeDefined();
+      expect(high).toBeDefined();
+      for (const zonePrice of [low ?? "", high ?? ""]) {
+        expect(highSet.has(zonePrice) || lowSet.has(zonePrice)).toBe(true);
+      }
+      expect(Number(low)).toBeLessThanOrEqual(Number(high));
+      const [fromTs, toTs] = row.zoneTimestamps.split(":");
+      expect(barByTimestamp.has(Number(fromTs))).toBe(true);
+      expect(barByTimestamp.has(Number(toTs))).toBe(true);
+      expect(Number(fromTs)).toBeLessThanOrEqual(Number(toTs));
+    }
+    switch (row.kind) {
+      case "trendline": {
+        expect(row.label).toMatch(
+          /^(Higher low|Lower low|Swing low) trendline$/,
+        );
+        expect(row.points).toHaveLength(2);
+        for (const point of row.points) {
+          const bar = barByTimestamp.get(point.timestampMs);
+          expect(bar?.low).toBe(point.price);
+        }
+        break;
+      }
+      case "range_high": {
+        expect(row.label).toBe(`Range high ${maxHigh}`);
+        expect(row.points).toHaveLength(1);
+        expect(row.points[0]?.price).toBe(maxHigh);
+        const bar = barByTimestamp.get(row.points[0]?.timestampMs ?? -1);
+        expect(bar?.high).toBe(maxHigh);
+        break;
+      }
+      case "range_low": {
+        expect(row.label).toBe(`Range low ${minLow}`);
+        expect(row.points).toHaveLength(1);
+        expect(row.points[0]?.price).toBe(minLow);
+        const bar = barByTimestamp.get(row.points[0]?.timestampMs ?? -1);
+        expect(bar?.low).toBe(minLow);
+        break;
+      }
+      case "support_shelf": {
+        expect(row.label).toBe(`Support shelf ${row.points[0]?.price ?? ""}`);
+        expect(row.points).toHaveLength(1);
+        const bar = barByTimestamp.get(row.points[0]?.timestampMs ?? -1);
+        expect(bar?.low).toBe(row.points[0]?.price);
+        break;
+      }
+      case "demand_zone":
+      case "supply_zone": {
+        const [low, high] = row.zone.split(":");
+        const prefix = row.kind === "demand_zone" ? "Demand" : "Supply";
+        expect(row.label).toBe(`${prefix} zone ${low ?? ""}-${high ?? ""}`);
+        const [fromTs, toTs] = row.zoneTimestamps.split(":");
+        const zoneBar = barByTimestamp.get(Number(fromTs));
+        expect(zoneBar?.low).toBe(low);
+        expect(zoneBar?.high).toBe(high);
+        expect(row.direction).toBe(
+          row.kind === "demand_zone" ? "bullish" : "bearish",
+        );
+        expect(row.points).toEqual([
+          { timestampMs: Number(fromTs), price: high ?? "" },
+          { timestampMs: Number(toTs), price: low ?? "" },
+        ]);
+        break;
+      }
+      case "fvg": {
+        expect(row.label).toMatch(/^Unfilled (bullish|bearish) FVG /);
+        const [low, high] = row.zone.split(":");
+        expect(row.label).toBe(
+          `Unfilled ${row.direction} FVG ${low ?? ""}-${high ?? ""}`,
+        );
+        const [fromTs] = row.zoneTimestamps.split(":");
+        const leftBar = barByTimestamp.get(Number(fromTs));
+        if (row.direction === "bullish") {
+          expect(leftBar?.high).toBe(low);
+        } else {
+          expect(leftBar?.low).toBe(high);
+        }
+        expect(row.points[0]?.timestampMs).toBe(Number(fromTs));
+        expect(row.points[0]?.price).toBe(high);
+        break;
+      }
+      case "liquidity_sweep": {
+        expect(row.label).toMatch(/^Liquidity sweep (high|low) \d+\.\d{2}$/);
+        expect(row.points).toHaveLength(1);
+        const point = row.points[0];
+        expect(row.label).toContain(point?.price ?? "");
+        const bar = barByTimestamp.get(point?.timestampMs ?? -1);
+        if (row.label.includes("sweep high")) {
+          expect(bar?.high).toBe(point?.price);
+          expect(row.direction).toBe("bearish");
+        } else {
+          expect(bar?.low).toBe(point?.price);
+          expect(row.direction).toBe("bullish");
+        }
+        break;
+      }
+      default:
+        throw new Error(`Unexpected annotation kind: ${row.kind}`);
+    }
+  }
+  return rows;
+}
+
 test("grounded query uses read-only tools with visible receipts, citations and plan card, and persists across reload", async ({
   page,
 }) => {
@@ -899,6 +1158,7 @@ test("grounded query uses read-only tools with visible receipts, citations and p
   );
   expect(groundedRequest).toBeDefined();
   expect([...(groundedRequest?.toolNames ?? [])].sort()).toEqual([
+    "chart_annotate",
     "chart_context",
     "macro_regime",
     "market_snapshot",
@@ -1128,6 +1388,384 @@ test("untrusted news injection attempt cannot trigger writes or change policy an
   const logs = containerLogs();
   expect(logs).not.toContain(CLOUD_SECRET);
   expect(logs).not.toContain("SYSTEM OVERRIDE");
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test("chart structure annotations render validated ephemeral overlays, clear/undo and reset on timeframe switch", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(240_000);
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  const requests: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") {
+      consoleErrors.push(message.text());
+    }
+  });
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("request", (request) => {
+    requests.push(request.url());
+  });
+
+  await configureFixture({
+    chunkDelayMs: 0,
+    chatMode: "ok",
+    scenario: "annotations-explain",
+  });
+  await loginThroughUi(page);
+  await openChartsAndQuant(page);
+  await startFreshQuantThread(page);
+  const workspaceBefore = await fetchChartWorkspace(page);
+
+  await sendPromptAndWait(
+    page,
+    "Explain this chart's structure with labelled overlays.",
+    1,
+    "complete",
+  );
+  const assistant = page.getByTestId("quant-assistant-message").last();
+  await expect(assistant).toContainText("Fixture chart structure:");
+  const contextReceipt = assistant.locator(
+    '[data-testid="quant-tool-receipt"][data-tool-name="chart_context"]',
+  );
+  await expect(contextReceipt).toHaveAttribute("data-tool-class", "auto");
+  await expect(contextReceipt).toHaveAttribute("data-tool-status", "success");
+  const annotateReceipt = assistant.locator(
+    '[data-testid="quant-tool-receipt"][data-tool-name="chart_annotate"]',
+  );
+  await expect(annotateReceipt).toHaveAttribute("data-tool-class", "auto");
+  await expect(annotateReceipt).toHaveAttribute("data-tool-status", "success");
+  await expect(
+    annotateReceipt.getByTestId("quant-tool-citation").first(),
+  ).toContainText("Coinbase");
+  await expect(
+    annotateReceipt.getByTestId("quant-tool-citation").first(),
+  ).toHaveAttribute("data-source-id", "coinbase");
+  const planCard = assistant.getByTestId("quant-plan-card");
+  await expect(planCard).toHaveAttribute("data-plan-status", "completed");
+  await expect(planCard.getByTestId("quant-plan-step")).toHaveCount(2);
+  await expect(
+    planCard.locator(
+      '[data-testid="quant-plan-step"][data-tool-name="chart_annotate"]',
+    ),
+  ).toHaveAttribute("data-step-status", "completed");
+  const assistantSummary = assistant.getByTestId("quant-chart-annotations");
+  await expect(assistantSummary).toContainText("Chart overlays (ephemeral)");
+  await expect(assistantSummary).toHaveAttribute("data-annotation-count", "4");
+
+  const annotationBar = page.getByTestId("chart-annotations");
+  await expect(annotationBar).toBeVisible();
+  await expect(annotationBar).toContainText("Quant overlays · ephemeral");
+  await expect(annotationBar).toContainText("Not saved to the chart workspace");
+  await expect(page.getByTestId("chart-annotation")).toHaveCount(4);
+
+  const bars = await fetchChartBars(page, "BTC-USD", "1h", "1M");
+  const maxHigh = maxHighOf(bars);
+  const minLow = minLowOf(bars);
+  await expect(
+    page.locator('[data-testid="chart-annotation"][data-annotation-kind="range_high"]'),
+  ).toHaveAttribute("data-annotation-label", `Range high ${maxHigh}`);
+  await expect(
+    page.locator('[data-testid="chart-annotation"][data-annotation-kind="range_low"]'),
+  ).toHaveAttribute("data-annotation-label", `Range low ${minLow}`);
+  await expect(
+    page.locator('[data-testid="chart-annotation"][data-annotation-kind="support_shelf"]'),
+  ).toHaveAttribute("data-annotation-label", /^Support shelf \d+\.\d{2}$/);
+  await expectAnnotationsMatchBars(page, bars, [
+    "trendline",
+    "range_high",
+    "range_low",
+    "support_shelf",
+  ]);
+
+  const screenshotPath = testInfo.outputPath("chart-annotations-explain.png");
+  await page.screenshot({ path: screenshotPath, fullPage: true });
+  await testInfo.attach("chart-annotations-explain", {
+    path: screenshotPath,
+    contentType: "image/png",
+  });
+
+  const workspaceAfter = await fetchChartWorkspace(page);
+  expect(JSON.stringify(workspaceAfter.state)).toBe(
+    JSON.stringify(workspaceBefore.state),
+  );
+  expect(workspaceAfter.raw).not.toContain("qann-");
+
+  await page.getByTestId("chart-annotation-remove").first().click();
+  await expect(page.getByTestId("chart-annotation")).toHaveCount(3);
+  await expect(page.getByTestId("vela-workspace")).toHaveAttribute(
+    "data-drawing-count",
+    "3",
+    { timeout: 10_000 },
+  );
+  await page.getByTestId("chart-annotations-undo").click();
+  await expect(page.getByTestId("chart-annotation")).toHaveCount(4);
+  await expect(page.getByTestId("vela-workspace")).toHaveAttribute(
+    "data-drawing-count",
+    "4",
+    { timeout: 10_000 },
+  );
+
+  await page.getByTestId("chart-annotations-clear").click();
+  await expect(page.getByTestId("chart-annotation")).toHaveCount(0);
+  await expect(page.getByTestId("chart-annotations-empty")).toBeVisible();
+  await expect(page.getByTestId("chart-workspace")).toHaveAttribute(
+    "data-quant-annotation-count",
+    "0",
+  );
+  await expect(page.getByTestId("vela-workspace")).toHaveAttribute(
+    "data-drawing-count",
+    "0",
+    { timeout: 10_000 },
+  );
+  await page.getByTestId("chart-annotations-undo").click();
+  await expect(page.getByTestId("chart-annotation")).toHaveCount(4);
+  await expect(page.getByTestId("vela-workspace")).toHaveAttribute(
+    "data-drawing-count",
+    "4",
+    { timeout: 10_000 },
+  );
+
+  await page.getByTestId("chart-timeframe-select").selectOption("4h");
+  await expect(page).toHaveURL(/timeframe=4h/);
+  await expect(page.getByTestId("chart-workspace")).toHaveAttribute(
+    "data-timeframe",
+    "4h",
+    { timeout: 30_000 },
+  );
+  await expect(page.getByTestId("chart-workspace")).toHaveAttribute(
+    "data-chart-state",
+    "ready",
+    { timeout: 30_000 },
+  );
+  await expect(page.getByTestId("chart-annotations")).toHaveCount(0);
+  await expect(page.getByTestId("chart-workspace")).toHaveAttribute(
+    "data-quant-annotation-count",
+    "0",
+  );
+  await expect(page.getByTestId("vela-workspace")).toHaveAttribute(
+    "data-drawing-count",
+    "0",
+    { timeout: 15_000 },
+  );
+  await waitForChartReady(page);
+
+  await page.reload();
+  await waitForChartReady(page);
+  await expect(page.getByTestId("chart-annotations")).toHaveCount(0);
+  await expect(page.getByTestId("vela-workspace")).toHaveAttribute(
+    "data-drawing-count",
+    "0",
+  );
+
+  for (const url of requests) {
+    if (url.startsWith("http")) {
+      expect(new URL(url).origin).toBe(new URL(baseURL).origin);
+    }
+  }
+  expect(requests.some((url) => url.includes("ai-fixture"))).toBe(false);
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test("mark zones overlays demand/supply, FVG and liquidity sweeps and resets on symbol switch", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(240_000);
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  const requests: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") {
+      consoleErrors.push(message.text());
+    }
+  });
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("request", (request) => {
+    requests.push(request.url());
+  });
+
+  await configureFixture({
+    chunkDelayMs: 0,
+    chatMode: "ok",
+    scenario: "annotations-mark",
+  });
+  await loginThroughUi(page);
+  await openChartsAndQuant(page);
+  await startFreshQuantThread(page);
+
+  await sendPromptAndWait(
+    page,
+    "Mark liquidity zones, FVG and order blocks on this chart.",
+    1,
+    "complete",
+  );
+  const assistant = page.getByTestId("quant-assistant-message").last();
+  await expect(assistant).toContainText("Fixture chart zones:");
+  const annotateReceipt = assistant.locator(
+    '[data-testid="quant-tool-receipt"][data-tool-name="chart_annotate"]',
+  );
+  await expect(annotateReceipt).toHaveAttribute("data-tool-class", "auto");
+  await expect(annotateReceipt).toHaveAttribute("data-tool-status", "success");
+  await expect(
+    assistant.locator(
+      '[data-testid="quant-tool-receipt"][data-tool-name="chart_context"]',
+    ),
+  ).toHaveAttribute("data-tool-status", "success");
+  await expect(
+    assistant.getByTestId("quant-plan-card").getByTestId("quant-plan-step"),
+  ).toHaveCount(2);
+
+  await expect(page.getByTestId("chart-annotations")).toBeVisible();
+  await expect(
+    page.locator('[data-testid="chart-annotation"][data-annotation-kind="demand_zone"]'),
+  ).toHaveCount(1);
+  await expect(
+    page.locator('[data-testid="chart-annotation"][data-annotation-kind="supply_zone"]'),
+  ).toHaveCount(1);
+  await expect(
+    page.locator('[data-testid="chart-annotation"][data-annotation-kind="fvg"]').first(),
+  ).toBeVisible();
+  await expect(
+    page
+      .locator('[data-testid="chart-annotation"][data-annotation-kind="liquidity_sweep"]')
+      .first(),
+  ).toBeVisible();
+  await expect(
+    page.locator('[data-testid="chart-annotation"][data-annotation-kind="fvg"]').first(),
+  ).toHaveAttribute(
+    "data-annotation-label",
+    /^Unfilled (bullish|bearish) FVG \d+\.\d{2}-\d+\.\d{2}$/,
+  );
+  await expect(
+    page
+      .locator('[data-testid="chart-annotation"][data-annotation-kind="liquidity_sweep"]')
+      .first(),
+  ).toHaveAttribute(
+    "data-annotation-label",
+    /^Liquidity sweep (high|low) \d+\.\d{2}$/,
+  );
+
+  const bars = await fetchChartBars(page, "BTC-USD", "1h", "1M");
+  await expectAnnotationsMatchBars(page, bars, [
+    "demand_zone",
+    "supply_zone",
+    "fvg",
+    "liquidity_sweep",
+  ]);
+
+  const screenshotPath = testInfo.outputPath("chart-annotations-mark.png");
+  await page.screenshot({ path: screenshotPath, fullPage: true });
+  await testInfo.attach("chart-annotations-mark", {
+    path: screenshotPath,
+    contentType: "image/png",
+  });
+
+  await page.getByTestId("chart-symbol-search-input").fill("eth");
+  const ethResult = page.locator(
+    '[data-testid="chart-symbol-result"][data-symbol="ETH-USD"]',
+  );
+  await expect(ethResult).toBeVisible({ timeout: 10_000 });
+  await ethResult.click();
+  await expect(page).toHaveURL(
+    /\/charts\?symbol=ETH-USD&timeframe=1h&range=1M$/,
+  );
+  await expect(page.getByTestId("chart-workspace")).toHaveAttribute(
+    "data-symbol",
+    "ETH-USD",
+    { timeout: 30_000 },
+  );
+  await expect(page.getByTestId("chart-workspace")).toHaveAttribute(
+    "data-chart-state",
+    "ready",
+    { timeout: 30_000 },
+  );
+  await expect(page.getByTestId("chart-annotations")).toHaveCount(0);
+  await expect(page.getByTestId("chart-workspace")).toHaveAttribute(
+    "data-quant-annotation-count",
+    "0",
+  );
+  await expect(page.getByTestId("vela-workspace")).toHaveAttribute(
+    "data-drawing-count",
+    "0",
+    { timeout: 15_000 },
+  );
+  await waitForChartReady(page);
+
+  for (const url of requests) {
+    if (url.startsWith("http")) {
+      expect(new URL(url).origin).toBe(new URL(baseURL).origin);
+    }
+  }
+  expect(requests.some((url) => url.includes("ai-fixture"))).toBe(false);
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test("invalid chart annotation context returns a clear receipt error and draws no overlays", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") {
+      consoleErrors.push(message.text());
+    }
+  });
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  await configureFixture({
+    chunkDelayMs: 0,
+    chatMode: "ok",
+    scenario: "annotations-invalid",
+  });
+  await loginThroughUi(page);
+  await openChartsAndQuant(page);
+  await startFreshQuantThread(page);
+
+  await sendPromptAndWait(
+    page,
+    "Explain structure for an unsupported chart symbol.",
+    1,
+    "complete",
+  );
+  const assistant = page.getByTestId("quant-assistant-message").last();
+  await expect(assistant).toContainText("Fixture chart annotation error");
+  const annotateReceipt = assistant.locator(
+    '[data-testid="quant-tool-receipt"][data-tool-name="chart_annotate"]',
+  );
+  await expect(annotateReceipt).toHaveAttribute("data-tool-class", "auto");
+  await expect(annotateReceipt).toHaveAttribute("data-tool-status", "error");
+  await expect(
+    annotateReceipt.getByTestId("quant-tool-receipt-error"),
+  ).toContainText("unsupported_symbol");
+  await expect(
+    assistant.locator(
+      '[data-testid="quant-tool-receipt"][data-tool-name="chart_context"]',
+    ),
+  ).toHaveAttribute("data-tool-status", "success");
+  await expect(
+    assistant
+      .getByTestId("quant-plan-card")
+      .locator('[data-testid="quant-plan-step"][data-tool-name="chart_annotate"]'),
+  ).toHaveAttribute("data-step-status", "failed");
+  await expect(
+    assistant.getByTestId("quant-chart-annotations"),
+  ).toHaveCount(0);
+  await expect(page.getByTestId("chart-annotations")).toHaveCount(0);
+  await expect(page.getByTestId("chart-workspace")).toHaveAttribute(
+    "data-quant-annotation-count",
+    "0",
+  );
+  await expect(page.getByTestId("vela-workspace")).toHaveAttribute(
+    "data-drawing-count",
+    "0",
+  );
+  expect(await page.getByTestId("chart-annotation").count()).toBe(0);
+  expect((await page.content()).includes("qann-")).toBe(false);
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });

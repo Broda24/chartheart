@@ -600,7 +600,7 @@ green on the main PRs.
   rate-limiting and linear trailing-slash fixes; Cosign/SBOM verified in
   release run `51783063318`.
 
-## M3 Quant foundation (tickets 40–41, pre-v0.4.0)
+## M3 Quant foundation (tickets 40–41, 43, pre-v0.4.0)
 
 Ticket 40 lands the BYOK AI provider registry (DeepSeek direct, optional
 OpenCode Go, OpenAI-compatible, local-only Ollama/vLLM) on AI SDK 7, explicit
@@ -609,14 +609,17 @@ persistent `UIMessage`/data-part chat storage (`quant_threads`,
 `quant_messages`), SSE streaming with disconnect/error handling, the Charts
 toolbar Quant panel and deterministic stub/local-fixture tests. Ticket 41 adds
 the server-enforced tool registry, read-only grounded tools, typed tool
-receipts/plan cards and append-only run/step/tool audit records. These tickets
-do not bump the package version or publish v0.4.0 release notes; those belong
-to the M3 release ticket 45.
+receipts/plan cards and append-only run/step/tool audit records. Ticket 43 adds
+read-only Quant chart annotations: validated ephemeral overlay specs derived
+from real active-chart bars, labelled Vela overlays with clear/undo and safe
+chart-change reset, and additive stub-model E2E coverage. These tickets do not
+bump the package version or publish v0.4.0 release notes; those belong to the
+M3 release ticket 45.
 
 - [x] Local gates: `pnpm verify` (typecheck, lint, full Vitest suite, build,
-  bundle budget, license boundary, secret scan). Latest measurements: shell +
-  Market Pulse **98,154 B** gzip (budget 300,000 B); lazy Chart route incl.
-  Quant panel **544,755 B** gzip (budget 650,000 B).
+  bundle budget, license boundary, secret scan). Latest measurements:
+  shell + Market Pulse **98,156 B** gzip (budget 300,000 B); lazy Chart route
+  incl. Quant panel/annotations **550,619 B** gzip (budget 650,000 B).
 - [x] Provider routing/security tests: catalog/Auto/Local-only/explicit
   routing, no cloud fallback, failures stop without switching, missing/
   invalid/vault-locked errors, secret-free responses/logs/audit/persisted chat,
@@ -664,11 +667,36 @@ to the M3 release ticket 45.
     tests cover the same contracts; production Compose remains fixture-free.
   - [x] Local gates: `pnpm verify` (typecheck, lint, full Vitest suite, build,
     bundle budget, license boundary, secret scan). Latest measurements: shell +
-    Market Pulse **98,154 B** gzip (budget 300,000 B); lazy Chart route incl.
-    Quant tool receipts/plan cards **547,092 B** gzip (budget 650,000 B).
-    Docker Postgres/E2E jobs run in CI.
+    Market Pulse **98,156 B** gzip (budget 300,000 B); lazy Chart route incl.
+    Quant tool receipts/plan cards/annotations **550,619 B** gzip (budget
+    650,000 B). Docker Postgres/E2E jobs run in CI.
+- [x] **Ticket 43 — Quant chart annotations (ephemeral)**:
+  - [x] `chart_annotate` reconciled as allowlisted read-only `auto` tool (no
+    approval required for ephemeral overlays; no persistent write executed by
+    the model; approval/forbidden/unknown policy remains server-enforced).
+  - [x] Deterministic overlay computation from validated active-chart bars
+    (trendline/higher-low line, range high/low, support shelf, demand/supply
+    zones, unfilled FVG, liquidity sweep markers) with strict Zod schemas,
+    stable IDs, canonical precision, zone bounds/style facts/source metadata,
+    limits (10 overlays / 4 points), typed errors/gaps for missing/empty/
+    insufficient context and no overlays on error.
+  - [x] Quant panel applies streamed typed `data-quant-chart-annotations` parts
+    to the active chart cell as labelled Vela drawings plus an accessible
+    ephemeral overlay list (labels, prices, source/freshness, Remove, Clear
+    annotations, Undo); overlays stay out of persisted workspace drawings and
+    reset on symbol/timeframe/range, cell/layout/saved-layout change or reload.
+  - [x] Additive fixture scenarios `annotations-explain`, `annotations-mark`,
+    `annotations-invalid`; `e2e/charts-quant.spec.ts` stub-model E2E covers
+    explain, mark-zones, clear/undo, symbol/timeframe reset, invalid-context
+    error without overlays, DOM/screenshot label+price verification against
+    validated chart API bars, no console errors and no external requests.
+    Production Compose remains fixture-free.
+  - [x] Local `pnpm verify` PASS (74 test files / 537 tests passed, 27 skipped
+    locally; Postgres/E2E jobs in CI): shell + Market Pulse **98,156 B** gzip;
+    lazy Chart route **550,619 B** gzip (budgets 300,000 B / 650,000 B).
 - [ ] M3 exit gates (Daily Brief, tools/audit, chart annotations, strategy/
-  approval/backtest, audit viewer/kill switch, v0.4.0 release): later tickets.
+  approval/backtest, audit viewer/kill switch, v0.4.0 release): ticket 45 owns
+  v0.4.0 version/release notes; remaining M3 tickets still open.
 
 ## Operations
 

@@ -4,6 +4,10 @@ import {
   CHART_RANGE_PRESETS,
   CHART_SYMBOL_PATTERN,
 } from "./chart.js";
+import {
+  compareDecimalStrings,
+  isValidPositiveDecimalString,
+} from "./decimal.js";
 import { DATA_FRESHNESS_STATES } from "./freshness.js";
 import {
   PROVIDER_STATES,
@@ -209,6 +213,192 @@ export const quantChartContextSchema = z
   .strict();
 export type QuantChartContext = z.infer<typeof quantChartContextSchema>;
 
+export const QUANT_CHART_ANNOTATION_KINDS = [
+  "trendline",
+  "range_high",
+  "range_low",
+  "support_shelf",
+  "demand_zone",
+  "supply_zone",
+  "fvg",
+  "liquidity_sweep",
+] as const;
+export type QuantChartAnnotationKind =
+  (typeof QUANT_CHART_ANNOTATION_KINDS)[number];
+
+export const QUANT_CHART_ANNOTATION_PRESETS = [
+  "structure",
+  "zones",
+  "all",
+] as const;
+export type QuantChartAnnotationPreset =
+  (typeof QUANT_CHART_ANNOTATION_PRESETS)[number];
+
+export const QUANT_CHART_ANNOTATION_DIRECTIONS = [
+  "bullish",
+  "bearish",
+] as const;
+export type QuantChartAnnotationDirection =
+  (typeof QUANT_CHART_ANNOTATION_DIRECTIONS)[number];
+
+export const QUANT_CHART_ANNOTATION_MAX_COUNT = 10;
+export const QUANT_CHART_ANNOTATION_MAX_POINTS = 4;
+
+const quantAnnotationPriceSchema = z
+  .string()
+  .min(1)
+  .max(40)
+  .refine(
+    (value) => isValidPositiveDecimalString(value),
+    "Expected a positive decimal price string",
+  );
+
+const quantAnnotationTimestampSchema = z
+  .number()
+  .int()
+  .min(0)
+  .max(8_640_000_000_000_000);
+
+const quantAnnotationColorSchema = z
+  .string()
+  .regex(/^#[0-9a-fA-F]{6}$/, "Expected a 6-digit hex color");
+
+export const quantChartAnnotationPointSchema = z
+  .object({
+    timestampMs: quantAnnotationTimestampSchema,
+    price: quantAnnotationPriceSchema,
+  })
+  .strict();
+export type QuantChartAnnotationPoint = z.infer<
+  typeof quantChartAnnotationPointSchema
+>;
+
+export const quantChartAnnotationZoneSchema = z
+  .object({
+    low: quantAnnotationPriceSchema,
+    high: quantAnnotationPriceSchema,
+    fromTimestampMs: quantAnnotationTimestampSchema,
+    toTimestampMs: quantAnnotationTimestampSchema,
+  })
+  .strict()
+  .superRefine((zone, context) => {
+    if (compareDecimalStrings(zone.low, zone.high) > 0) {
+      context.addIssue({
+        code: "custom",
+        path: ["high"],
+        message: "Zone high must be at least zone low",
+      });
+    }
+    if (zone.fromTimestampMs > zone.toTimestampMs) {
+      context.addIssue({
+        code: "custom",
+        path: ["toTimestampMs"],
+        message: "Zone start timestamp must not exceed end timestamp",
+      });
+    }
+  });
+export type QuantChartAnnotationZone = z.infer<
+  typeof quantChartAnnotationZoneSchema
+>;
+
+export const quantChartAnnotationStyleSchema = z
+  .object({
+    color: quantAnnotationColorSchema,
+    lineWidth: z.number().int().min(1).max(6),
+    lineStyle: z.enum(["solid", "dashed", "dotted"]),
+    fillColor: quantAnnotationColorSchema.nullable(),
+    fillOpacity: z.number().min(0).max(0.6).nullable(),
+  })
+  .strict()
+  .superRefine((style, context) => {
+    if ((style.fillColor === null) !== (style.fillOpacity === null)) {
+      context.addIssue({
+        code: "custom",
+        path: ["fillOpacity"],
+        message: "Zone fill color and opacity must be provided together",
+      });
+    }
+  });
+export type QuantChartAnnotationStyle = z.infer<
+  typeof quantChartAnnotationStyleSchema
+>;
+
+export const quantChartAnnotationFactSchema = z
+  .object({
+    label: z.string().min(1).max(80),
+    value: z.string().min(1).max(80),
+    barTimestampMs: quantAnnotationTimestampSchema.nullable(),
+  })
+  .strict();
+export type QuantChartAnnotationFact = z.infer<
+  typeof quantChartAnnotationFactSchema
+>;
+
+export const quantChartAnnotationSourceSchema = z
+  .object({
+    sourceId: quantSourceIdSchema,
+    sourceLabel: z.string().min(1).max(160),
+    asOf: z.iso.datetime().nullable(),
+    freshness: z.enum(DATA_FRESHNESS_STATES),
+  })
+  .strict();
+export type QuantChartAnnotationSource = z.infer<
+  typeof quantChartAnnotationSourceSchema
+>;
+
+export const quantChartAnnotationSchema = z
+  .object({
+    id: z
+      .string()
+      .min(1)
+      .max(80)
+      .regex(
+        /^qann-[a-z0-9_]+-[0-9a-f]{12}$/,
+        "Expected a stable Quant annotation id",
+      ),
+    kind: z.enum(QUANT_CHART_ANNOTATION_KINDS),
+    label: z.string().min(1).max(120),
+    direction: z.enum(QUANT_CHART_ANNOTATION_DIRECTIONS).nullable(),
+    points: z
+      .array(quantChartAnnotationPointSchema)
+      .min(1)
+      .max(QUANT_CHART_ANNOTATION_MAX_POINTS),
+    zone: quantChartAnnotationZoneSchema.nullable(),
+    style: quantChartAnnotationStyleSchema,
+    facts: z.array(quantChartAnnotationFactSchema).max(6),
+    source: quantChartAnnotationSourceSchema,
+  })
+  .strict();
+export type QuantChartAnnotation = z.infer<typeof quantChartAnnotationSchema>;
+
+export const quantChartAnnotationsSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    generatedAt: z.iso.datetime(),
+    symbol: z
+      .string()
+      .min(2)
+      .max(32)
+      .regex(CHART_SYMBOL_PATTERN, "Expected a canonical market symbol"),
+    timeframe: z.enum(CHART_HISTORY_SUPPORTED_TIMEFRAMES),
+    rangePreset: z.enum(CHART_RANGE_PRESETS),
+    precision: z.number().int().min(0).max(18),
+    currency: z.string().min(1).max(16),
+    preset: z.enum(QUANT_CHART_ANNOTATION_PRESETS),
+    barCount: z.number().int().min(0).max(5_000),
+    annotations: z
+      .array(quantChartAnnotationSchema)
+      .max(QUANT_CHART_ANNOTATION_MAX_COUNT),
+    limits: z
+      .object({
+        maxAnnotations: z.literal(QUANT_CHART_ANNOTATION_MAX_COUNT),
+        maxPointsPerAnnotation: z.literal(QUANT_CHART_ANNOTATION_MAX_POINTS),
+      })
+      .strict(),
+  })
+  .strict();
+export type QuantChartAnnotations = z.infer<typeof quantChartAnnotationsSchema>;
+
 export const AI_PROVIDER_IDS = [
   "deepseek",
   "opencode_go",
@@ -368,11 +558,20 @@ export const quantPlanCardDataPartSchema = z
   })
   .strict();
 
+export const quantChartAnnotationsDataPartSchema = z
+  .object({
+    type: z.literal("data-quant-chart-annotations"),
+    id: z.string().min(1).max(160),
+    data: quantChartAnnotationsSchema,
+  })
+  .strict();
+
 export const quantMessagePartSchema = z.union([
   quantTextPartSchema,
   quantProviderDataPartSchema,
   quantToolReceiptDataPartSchema,
   quantPlanCardDataPartSchema,
+  quantChartAnnotationsDataPartSchema,
 ]);
 
 export const QUANT_MESSAGE_STATUSES = [
@@ -533,6 +732,7 @@ export const QUANT_STREAM_CHUNK_TYPES = [
   "data-quant-provider",
   "data-quant-tool-receipt",
   "data-quant-plan-card",
+  "data-quant-chart-annotations",
   "message-metadata",
 ] as const;
 
@@ -614,6 +814,14 @@ export const quantStreamChunkSchema = z.discriminatedUnion("type", [
     .strict(),
   z
     .object({
+      type: z.literal("data-quant-chart-annotations"),
+      id: z.string().min(1).max(160),
+      data: quantChartAnnotationsSchema,
+      transient: z.boolean().optional(),
+    })
+    .strict(),
+  z
+    .object({
       type: z.literal("message-metadata"),
       messageMetadata: quantMessageMetadataSchema,
     })
@@ -644,6 +852,7 @@ export const QUANT_MESSAGE_DATA_SCHEMAS = {
   "quant-provider": quantProviderMetaSchema,
   "quant-tool-receipt": quantToolReceiptSchema,
   "quant-plan-card": quantPlanCardSchema,
+  "quant-chart-annotations": quantChartAnnotationsSchema,
 } as const;
 
 export { providerIdSchema };

@@ -36,6 +36,18 @@ import {
   formatQuotePrice,
   formatUtcTimestamp,
 } from "@chartheart/shared/display";
+import { ChartAnnotationsBar } from "./ChartAnnotationsBar";
+import {
+  EMPTY_CHART_ANNOTATION_UI_STATE,
+  clearChartAnnotations,
+  removeChartAnnotation,
+  synchronizeAnnotationState,
+  toVelaAnnotationDrawing,
+  undoChartAnnotationRemoval,
+  visibleChartAnnotations,
+  type ChartAnnotationUiState,
+} from "./chart-annotations";
+import type { QuantChartAnnotations } from "../quant/quant-types";
 import { ChartIndicatorPanel, type IndicatorDiagnostic } from "./ChartIndicatorPanel";
 import { ChartDataWindowPanel } from "./ChartDataWindowPanel";
 import { ChartNewsPanel } from "./ChartNewsPanel";
@@ -330,6 +342,7 @@ export interface ChartWorkspaceSurfaceProps {
   readonly streamState: ChartStreamUiState;
   readonly controls: ReactNode;
   readonly workspace: ChartWorkspaceState;
+  readonly chartAnnotations?: QuantChartAnnotations | null;
   readonly quantOpen?: boolean;
   readonly onToggleQuant?: () => void;
   readonly saveState: ChartWorkspaceSaveState;
@@ -359,6 +372,7 @@ export function ChartWorkspaceSurface({
   streamState,
   controls,
   workspace,
+  chartAnnotations = null,
   quantOpen = false,
   onToggleQuant,
   saveState,
@@ -381,6 +395,9 @@ export function ChartWorkspaceSurface({
   const handleByConfigIdRef = useRef(new Map<string, IndicatorHandle>());
   const configIdByHandleIdRef = useRef(new Map<string, string>());
   const restoringRef = useRef(false);
+  const applyingAnnotationsRef = useRef(false);
+  const annotationDrawingIdsRef = useRef(new Map<string, string>());
+  const knownAnnotationDrawingIdsRef = useRef(new Set<string>());
   const lastDrawingsJsonRef = useRef<string | null>(null);
   const selectedIdsRef = useRef<readonly string[]>([]);
   const refreshAllRef = useRef<() => void>(() => undefined);
@@ -408,6 +425,9 @@ export function ChartWorkspaceSurface({
   const [indicatorType, setIndicatorType] =
     useState<ChartWorkspaceIndicatorType>("sma");
   const [indicatorNotice, setIndicatorNotice] = useState<string | null>(null);
+  const [annotationUi, setAnnotationUi] = useState<ChartAnnotationUiState>(
+    EMPTY_CHART_ANNOTATION_UI_STATE,
+  );
 
   const scheduleRefresh = useCallback((delayMs = 0): void => {
     const timer = window.setTimeout(() => {
@@ -528,12 +548,21 @@ export function ChartWorkspaceSurface({
 
       const persistDrawings = (): void => {
         const currentChart = workspaceRef.current?.chart;
-        if (currentChart === undefined || restoringRef.current) {
+        if (
+          currentChart === undefined ||
+          restoringRef.current ||
+          applyingAnnotationsRef.current
+        ) {
           return;
         }
-        const document = toWorkspaceDrawingsDocument(
-          currentChart.drawings.toJSON(),
-        );
+        const raw = currentChart.drawings.toJSON();
+        const document = toWorkspaceDrawingsDocument({
+          version: 1,
+          drawings: raw.drawings.filter(
+            (drawing) => !knownAnnotationDrawingIdsRef.current.has(drawing.id),
+          ),
+          ...(raw.groups === undefined ? {} : { groups: raw.groups }),
+        });
         const serialized = JSON.stringify(document);
         if (serialized === lastDrawingsJsonRef.current) {
           return;
@@ -793,6 +822,9 @@ export function ChartWorkspaceSurface({
       handleByConfigIdRef.current.clear();
       configIdByHandleIdRef.current.clear();
       restoringRef.current = false;
+      applyingAnnotationsRef.current = false;
+      annotationDrawingIdsRef.current.clear();
+      knownAnnotationDrawingIdsRef.current.clear();
       try {
         workspace?.destroy();
       } catch {
@@ -813,6 +845,100 @@ export function ChartWorkspaceSurface({
       setFailure("The Vela chart theme could not be applied.");
     }
   }, [theme]);
+
+  useEffect(() => {
+    setAnnotationUi((previous) =>
+      synchronizeAnnotationState(previous, chartAnnotations, {
+        symbol: snapshot.symbol,
+        timeframe: snapshot.timeframe,
+        rangePreset: snapshot.coverage.rangePreset ?? rangePreset,
+      }),
+    );
+  }, [
+    chartAnnotations,
+    snapshot.symbol,
+    snapshot.timeframe,
+    snapshot.coverage.rangePreset,
+    rangePreset,
+  ]);
+
+  useEffect(() => {
+    const workspaceInstance = workspaceRef.current;
+    if (workspaceInstance === null || surfaceState !== "ready") {
+      return;
+    }
+    const chart = workspaceInstance.chart;
+    const visible = visibleChartAnnotations(annotationUi);
+    applyingAnnotationsRef.current = true;
+    try {
+      let existingDrawingIds = new Set<string>();
+      try {
+        existingDrawingIds = new Set(
+          chart.drawings.all().map((drawing) => drawing.id),
+        );
+      } catch {
+        existingDrawingIds = new Set<string>();
+      }
+      for (const [annotationId, drawingId] of [
+        ...annotationDrawingIdsRef.current.entries(),
+      ]) {
+        if (!existingDrawingIds.has(drawingId)) {
+          annotationDrawingIdsRef.current.delete(annotationId);
+          continue;
+        }
+        if (!visible.some((annotation) => annotation.id === annotationId)) {
+          try {
+            chart.drawings.remove(drawingId);
+          } catch {
+            // Annotation overlay was already removed.
+          }
+          annotationDrawingIdsRef.current.delete(annotationId);
+        }
+      }
+      const activeDrawingIds = new Set(
+        annotationDrawingIdsRef.current.values(),
+      );
+      for (const drawingId of knownAnnotationDrawingIdsRef.current) {
+        if (!activeDrawingIds.has(drawingId) && existingDrawingIds.has(drawingId)) {
+          try {
+            chart.drawings.remove(drawingId);
+          } catch {
+            // Restored stale annotation overlay was already removed.
+          }
+        }
+      }
+      for (const annotation of visible) {
+        if (annotationDrawingIdsRef.current.has(annotation.id)) {
+          continue;
+        }
+        const spec = toVelaAnnotationDrawing(annotation);
+        if (spec === null) {
+          continue;
+        }
+        try {
+          const drawing = chart.drawings.add(spec.type, {
+            anchors: spec.anchors.map((anchor) => ({
+              time: anchor.time,
+              price: anchor.price,
+            })),
+            style: spec.style,
+            text: spec.text,
+            ...(spec.props === undefined ? {} : { props: { ...spec.props } }),
+          });
+          if (drawing !== null) {
+            annotationDrawingIdsRef.current.set(annotation.id, drawing.id);
+            knownAnnotationDrawingIdsRef.current.add(drawing.id);
+          }
+        } catch {
+          // The renderer drawing surface is unavailable; the accessible list
+          // still shows the validated overlay specs.
+        }
+      }
+    } finally {
+      applyingAnnotationsRef.current = false;
+    }
+    scheduleRefresh(0);
+  }, [annotationUi, surfaceState, scheduleRefresh]);
 
   const getReadyChart = (): VelaWorkspace["chart"] | null => {
     const workspaceInstance = workspaceRef.current;
@@ -1255,6 +1381,16 @@ export function ChartWorkspaceSurface({
       ? undefined
       : snapshot.bars.find((bar) => bar.timestampMs === crosshairTime);
   const activeBar: ChartBar | null = selectedBar ?? latest ?? null;
+  const visibleAnnotations = visibleChartAnnotations(annotationUi);
+  const handleRemoveAnnotation = (annotationId: string): void => {
+    setAnnotationUi((previous) => removeChartAnnotation(previous, annotationId));
+  };
+  const handleClearAnnotations = (): void => {
+    setAnnotationUi((previous) => clearChartAnnotations(previous));
+  };
+  const handleUndoAnnotation = (): void => {
+    setAnnotationUi((previous) => undoChartAnnotationRemoval(previous));
+  };
   const drawingSummaries: ChartDrawingSummary[] =
     drawingUi.drawings.map(toDrawingSummary);
   const activePanel = workspace.panel;
@@ -1451,6 +1587,10 @@ export function ChartWorkspaceSurface({
       data-workspace-drawing-count={String(
         workspace.drawingsBySymbol[snapshot.symbol]?.drawings.length ?? 0,
       )}
+      data-quant-annotation-count={String(visibleAnnotations.length)}
+      data-quant-annotation-total={String(
+        annotationUi.document?.annotations.length ?? 0,
+      )}
       onPointerDownCapture={onActivate}
       onFocusCapture={onActivate}
     >
@@ -1612,6 +1752,12 @@ export function ChartWorkspaceSurface({
               {failure}
             </p>
           )}
+          <ChartAnnotationsBar
+            state={annotationUi}
+            onRemove={handleRemoveAnnotation}
+            onClear={handleClearAnnotations}
+            onUndo={handleUndoAnnotation}
+          />
           <div
             ref={containerRef}
             className="charts-vela-host"

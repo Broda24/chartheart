@@ -12,6 +12,8 @@ import {
   isAiProviderId,
   isLocalAiProvider,
   normalizeModelIds,
+  quantChartAnnotationSchema,
+  quantChartAnnotationsSchema,
   quantChatBootstrapSchema,
   quantChatRequestSchema,
   quantChartContextSchema,
@@ -23,6 +25,7 @@ import {
   quantPlanCardSchema,
   quantStreamChunkSchema,
   quantToolReceiptSchema,
+  type QuantChartAnnotations,
   type QuantMessage,
   type QuantPlanCard,
   type QuantToolCitation,
@@ -470,6 +473,200 @@ describe("Quant provider and model registry contracts", () => {
       quantChatRequestSchema.safeParse({
         ...withChartContext,
         chartContext: { ...chartContext, extra: true },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("validates chart annotation documents, data parts and stream chunks strictly", () => {
+    const document: QuantChartAnnotations = {
+      schemaVersion: 1 as const,
+      generatedAt: "2026-12-26T10:00:00.000Z",
+      symbol: "BTC-USD",
+      timeframe: "1h" as const,
+      rangePreset: "1M" as const,
+      precision: 2,
+      currency: "USD",
+      preset: "structure" as const,
+      barCount: 15,
+      annotations: [
+        {
+          id: "qann-range_high-0123456789ab",
+          kind: "range_high" as const,
+          label: "Range high 120.00",
+          direction: null,
+          points: [{ timestampMs: 1_798_000_000_000, price: "120.00" }],
+          zone: null,
+          style: {
+            color: "#ef5350",
+            lineWidth: 1,
+            lineStyle: "dashed" as const,
+            fillColor: null,
+            fillOpacity: null,
+          },
+          facts: [
+            {
+              label: "Bar high",
+              value: "120.00",
+              barTimestampMs: 1_798_000_000_000,
+            },
+          ],
+          source: {
+            sourceId: "coinbase",
+            sourceLabel: "Coinbase",
+            asOf: "2026-12-26T10:00:00.000Z",
+            freshness: "live",
+          },
+        },
+        {
+          id: "qann-fvg-0123456789ab",
+          kind: "fvg" as const,
+          label: "Unfilled bullish FVG 100.00-101.00",
+          direction: "bullish",
+          points: [
+            { timestampMs: 1_798_000_000_000, price: "101.00" },
+            { timestampMs: 1_798_360_000_000, price: "100.00" },
+          ],
+          zone: {
+            low: "100.00",
+            high: "101.00",
+            fromTimestampMs: 1_798_000_000_000,
+            toTimestampMs: 1_798_360_000_000,
+          },
+          style: {
+            color: "#26a69a",
+            lineWidth: 1,
+            lineStyle: "solid",
+            fillColor: "#26a69a",
+            fillOpacity: 0.2,
+          },
+          facts: [],
+          source: {
+            sourceId: "coinbase",
+            sourceLabel: "Coinbase",
+            asOf: null,
+            freshness: "live",
+          },
+        },
+      ],
+      limits: { maxAnnotations: 10, maxPointsPerAnnotation: 4 },
+    };
+    expect(quantChartAnnotationsSchema.parse(document)).toEqual(document);
+    expect(quantChartAnnotationSchema.parse(document.annotations[0])).toEqual(
+      document.annotations[0],
+    );
+    for (const invalid of [
+      { ...document, extra: true },
+      { ...document, schemaVersion: 2 },
+      { ...document, preset: "unknown" },
+      { ...document, limits: { maxAnnotations: 12, maxPointsPerAnnotation: 4 } },
+      {
+        ...document,
+        annotations: [
+          { ...document.annotations[0], id: "unstable-id" },
+        ],
+      },
+      {
+        ...document,
+        annotations: [
+          { ...document.annotations[0], label: "" },
+        ],
+      },
+      {
+        ...document,
+        annotations: [
+          {
+            ...document.annotations[0],
+            points: [{ timestampMs: -1, price: "120.00" }],
+          },
+        ],
+      },
+      {
+        ...document,
+        annotations: [
+          {
+            ...document.annotations[0],
+            style: {
+              ...document.annotations[0]?.style,
+              fillColor: "#26a69a",
+              fillOpacity: null,
+            },
+          },
+        ],
+      },
+      {
+        ...document,
+        annotations: [
+          {
+            ...document.annotations[1],
+            zone: {
+              low: "102.00",
+              high: "101.00",
+              fromTimestampMs: 1,
+              toTimestampMs: 2,
+            },
+          },
+        ],
+      },
+    ]) {
+      expect(quantChartAnnotationsSchema.safeParse(invalid).success).toBe(false);
+    }
+
+    const part = {
+      type: "data-quant-chart-annotations" as const,
+      id: "quant-annotations-call_1",
+      data: document,
+    };
+    const message: QuantMessage = {
+      id: ASSISTANT_ID,
+      role: "assistant",
+      metadata: {
+        createdAt: "2026-12-26T10:00:00.000Z",
+        status: "complete",
+      },
+      parts: [
+        {
+          type: "data-quant-provider",
+          id: `quant-provider-${ASSISTANT_ID}`,
+          data: {
+            provider: "deepseek",
+            providerLabel: "DeepSeek",
+            model: "deepseek-flash",
+            mode: "explicit",
+            local: false,
+          },
+        },
+        part,
+        { type: "text", text: "Chart structure explained." },
+      ],
+    };
+    expect(quantMessageSchema.parse(message)).toEqual(message);
+    expect(
+      quantMessageSchema.safeParse({
+        ...message,
+        parts: [
+          {
+            ...part,
+            data: {
+              ...document,
+              annotations: [{ ...document.annotations[0], id: "bad" }],
+            },
+          },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(QUANT_MESSAGE_DATA_SCHEMAS["quant-chart-annotations"]).toBe(
+      quantChartAnnotationsSchema,
+    );
+    expect(
+      quantStreamChunkSchema.safeParse({
+        ...part,
+        transient: true,
+      }).success,
+    ).toBe(true);
+    expect(
+      quantStreamChunkSchema.safeParse({
+        ...part,
+        data: { ...document, annotations: "bad" },
       }).success,
     ).toBe(false);
   });

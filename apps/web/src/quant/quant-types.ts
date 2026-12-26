@@ -77,6 +77,91 @@ export interface QuantChartContext {
   readonly rangePreset: QuantChartRangePreset;
 }
 
+export const QUANT_CHART_ANNOTATION_KINDS = [
+  "trendline",
+  "range_high",
+  "range_low",
+  "support_shelf",
+  "demand_zone",
+  "supply_zone",
+  "fvg",
+  "liquidity_sweep",
+] as const;
+export type QuantChartAnnotationKind =
+  (typeof QUANT_CHART_ANNOTATION_KINDS)[number];
+
+export const QUANT_CHART_ANNOTATION_PRESETS = [
+  "structure",
+  "zones",
+  "all",
+] as const;
+export type QuantChartAnnotationPreset =
+  (typeof QUANT_CHART_ANNOTATION_PRESETS)[number];
+
+export type QuantChartAnnotationDirection = "bullish" | "bearish";
+
+export interface QuantChartAnnotationPoint {
+  readonly timestampMs: number;
+  readonly price: string;
+}
+
+export interface QuantChartAnnotationZone {
+  readonly low: string;
+  readonly high: string;
+  readonly fromTimestampMs: number;
+  readonly toTimestampMs: number;
+}
+
+export interface QuantChartAnnotationStyle {
+  readonly color: string;
+  readonly lineWidth: number;
+  readonly lineStyle: "solid" | "dashed" | "dotted";
+  readonly fillColor: string | null;
+  readonly fillOpacity: number | null;
+}
+
+export interface QuantChartAnnotationFact {
+  readonly label: string;
+  readonly value: string;
+  readonly barTimestampMs: number | null;
+}
+
+export interface QuantChartAnnotationSource {
+  readonly sourceId: string;
+  readonly sourceLabel: string;
+  readonly asOf: string | null;
+  readonly freshness: string;
+}
+
+export interface QuantChartAnnotation {
+  readonly id: string;
+  readonly kind: QuantChartAnnotationKind;
+  readonly label: string;
+  readonly direction: QuantChartAnnotationDirection | null;
+  readonly points: readonly QuantChartAnnotationPoint[];
+  readonly zone: QuantChartAnnotationZone | null;
+  readonly style: QuantChartAnnotationStyle;
+  readonly facts: readonly QuantChartAnnotationFact[];
+  readonly source: QuantChartAnnotationSource;
+}
+
+export interface QuantChartAnnotations {
+  readonly schemaVersion: 1;
+  readonly generatedAt: string;
+  readonly symbol: string;
+  readonly timeframe: QuantChartTimeframe;
+  readonly rangePreset: QuantChartRangePreset;
+  readonly precision: number;
+  readonly currency: string;
+  readonly preset: QuantChartAnnotationPreset;
+  readonly barCount: number;
+  readonly annotations: readonly QuantChartAnnotation[];
+  readonly limits: {
+    readonly maxAnnotations: 10;
+    readonly maxPointsPerAnnotation: 4;
+  };
+}
+
 export type QuantToolClass = "auto" | "approval" | "forbidden";
 export type QuantToolClassWithUnknown = QuantToolClass | "unknown";
 export type QuantToolReceiptStatus = "success" | "error" | "blocked";
@@ -177,6 +262,11 @@ export type QuantMessagePart =
       readonly type: "data-quant-plan-card";
       readonly id: string;
       readonly data: QuantPlanCard;
+    }
+  | {
+      readonly type: "data-quant-chart-annotations";
+      readonly id: string;
+      readonly data: QuantChartAnnotations;
     };
 
 export interface QuantMessage {
@@ -258,6 +348,11 @@ export type QuantStreamChunk =
       readonly data: QuantPlanCard;
     }
   | {
+      readonly type: "data-quant-chart-annotations";
+      readonly id: string;
+      readonly data: QuantChartAnnotations;
+    }
+  | {
       readonly type: "message-metadata";
       readonly messageMetadata: QuantMessageMetadata;
     }
@@ -295,6 +390,22 @@ const SAFE_SOURCE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$/;
 const SAFE_TOOL_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/;
 const SAFE_TOOL_CALL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/;
 const SAFE_GAP_CODE_PATTERN = /^[a-z0-9_]{1,64}$/;
+const POSITIVE_DECIMAL_PATTERN =
+  /^(?:0|[1-9]\d{0,17})(?:\.\d{1,18})?$/;
+const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
+const ANNOTATION_ID_PATTERN = /^qann-[a-z0-9_]+-[0-9a-f]{12}$/;
+const ANNOTATION_KINDS = [
+  "trendline",
+  "range_high",
+  "range_low",
+  "support_shelf",
+  "demand_zone",
+  "supply_zone",
+  "fvg",
+  "liquidity_sweep",
+] as const;
+const ANNOTATION_PRESETS = ["structure", "zones", "all"] as const;
+const MAX_ANNOTATION_TIMESTAMP = 8_640_000_000_000_000;
 const FRESHNESS_STATES = [
   "live",
   "stale",
@@ -659,6 +770,319 @@ export function parseQuantPlanCard(value: unknown): QuantPlanCard | null {
   };
 }
 
+function isPositiveDecimalString(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length >= 1 &&
+    value.length <= 40 &&
+    POSITIVE_DECIMAL_PATTERN.test(value) &&
+    /[1-9]/.test(value)
+  );
+}
+
+function isAnnotationTimestamp(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= MAX_ANNOTATION_TIMESTAMP
+  );
+}
+
+function parseAnnotationPoint(
+  value: unknown,
+): QuantChartAnnotationPoint | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ["timestampMs", "price"]) ||
+    !isAnnotationTimestamp(value.timestampMs) ||
+    !isPositiveDecimalString(value.price)
+  ) {
+    return null;
+  }
+  return { timestampMs: value.timestampMs, price: value.price };
+}
+
+function parseAnnotationZone(
+  value: unknown,
+): QuantChartAnnotationZone | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, [
+      "low",
+      "high",
+      "fromTimestampMs",
+      "toTimestampMs",
+    ]) ||
+    !isPositiveDecimalString(value.low) ||
+    !isPositiveDecimalString(value.high) ||
+    !isAnnotationTimestamp(value.fromTimestampMs) ||
+    !isAnnotationTimestamp(value.toTimestampMs) ||
+    Number(value.low) > Number(value.high) ||
+    value.fromTimestampMs > value.toTimestampMs
+  ) {
+    return null;
+  }
+  return {
+    low: value.low,
+    high: value.high,
+    fromTimestampMs: value.fromTimestampMs,
+    toTimestampMs: value.toTimestampMs,
+  };
+}
+
+function parseAnnotationStyle(
+  value: unknown,
+): QuantChartAnnotationStyle | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, [
+      "color",
+      "lineWidth",
+      "lineStyle",
+      "fillColor",
+      "fillOpacity",
+    ]) ||
+    typeof value.color !== "string" ||
+    !HEX_COLOR_PATTERN.test(value.color) ||
+    typeof value.lineWidth !== "number" ||
+    !Number.isInteger(value.lineWidth) ||
+    value.lineWidth < 1 ||
+    value.lineWidth > 6 ||
+    (value.lineStyle !== "solid" &&
+      value.lineStyle !== "dashed" &&
+      value.lineStyle !== "dotted") ||
+    !(
+      value.fillColor === null ||
+      (typeof value.fillColor === "string" &&
+        HEX_COLOR_PATTERN.test(value.fillColor))
+    ) ||
+    !(
+      value.fillOpacity === null ||
+      (typeof value.fillOpacity === "number" &&
+        Number.isFinite(value.fillOpacity) &&
+        value.fillOpacity >= 0 &&
+        value.fillOpacity <= 0.6)
+    ) ||
+    (value.fillColor === null) !== (value.fillOpacity === null)
+  ) {
+    return null;
+  }
+  return {
+    color: value.color,
+    lineWidth: value.lineWidth,
+    lineStyle: value.lineStyle,
+    fillColor: value.fillColor,
+    fillOpacity: value.fillOpacity,
+  };
+}
+
+function parseAnnotationFact(
+  value: unknown,
+): QuantChartAnnotationFact | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ["label", "value", "barTimestampMs"]) ||
+    typeof value.label !== "string" ||
+    value.label.length === 0 ||
+    value.label.length > 80 ||
+    typeof value.value !== "string" ||
+    value.value.length === 0 ||
+    value.value.length > 80 ||
+    !(
+      value.barTimestampMs === null ||
+      isAnnotationTimestamp(value.barTimestampMs)
+    )
+  ) {
+    return null;
+  }
+  return {
+    label: value.label,
+    value: value.value,
+    barTimestampMs: value.barTimestampMs,
+  };
+}
+
+function parseAnnotationSource(
+  value: unknown,
+): QuantChartAnnotationSource | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ["sourceId", "sourceLabel", "asOf", "freshness"]) ||
+    typeof value.sourceId !== "string" ||
+    !SAFE_SOURCE_ID_PATTERN.test(value.sourceId) ||
+    typeof value.sourceLabel !== "string" ||
+    value.sourceLabel.length === 0 ||
+    value.sourceLabel.length > 160 ||
+    !(value.asOf === null || isTimestamp(value.asOf)) ||
+    typeof value.freshness !== "string" ||
+    !(FRESHNESS_STATES as readonly string[]).includes(value.freshness)
+  ) {
+    return null;
+  }
+  return {
+    sourceId: value.sourceId,
+    sourceLabel: value.sourceLabel,
+    asOf: value.asOf,
+    freshness: value.freshness,
+  };
+}
+
+function parseQuantChartAnnotation(
+  value: unknown,
+): QuantChartAnnotation | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, [
+      "id",
+      "kind",
+      "label",
+      "direction",
+      "points",
+      "zone",
+      "style",
+      "facts",
+      "source",
+    ]) ||
+    typeof value.id !== "string" ||
+    !ANNOTATION_ID_PATTERN.test(value.id) ||
+    typeof value.kind !== "string" ||
+    !(ANNOTATION_KINDS as readonly string[]).includes(value.kind) ||
+    typeof value.label !== "string" ||
+    value.label.length === 0 ||
+    value.label.length > 120 ||
+    !(
+      value.direction === null ||
+      value.direction === "bullish" ||
+      value.direction === "bearish"
+    ) ||
+    !Array.isArray(value.points) ||
+    value.points.length < 1 ||
+    value.points.length > 4 ||
+    !Array.isArray(value.facts) ||
+    value.facts.length > 6
+  ) {
+    return null;
+  }
+  const points: QuantChartAnnotationPoint[] = [];
+  for (const entry of value.points) {
+    const parsed = parseAnnotationPoint(entry);
+    if (parsed === null) {
+      return null;
+    }
+    points.push(parsed);
+  }
+  const zone =
+    value.zone === null ? null : parseAnnotationZone(value.zone);
+  if (value.zone !== null && zone === null) {
+    return null;
+  }
+  const style = parseAnnotationStyle(value.style);
+  if (style === null) {
+    return null;
+  }
+  const facts: QuantChartAnnotationFact[] = [];
+  for (const entry of value.facts) {
+    const parsed = parseAnnotationFact(entry);
+    if (parsed === null) {
+      return null;
+    }
+    facts.push(parsed);
+  }
+  const source = parseAnnotationSource(value.source);
+  if (source === null) {
+    return null;
+  }
+  return {
+    id: value.id,
+    kind: value.kind as QuantChartAnnotationKind,
+    label: value.label,
+    direction: value.direction,
+    points,
+    zone,
+    style,
+    facts,
+    source,
+  };
+}
+
+export function parseQuantChartAnnotations(
+  value: unknown,
+): QuantChartAnnotations | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, [
+      "schemaVersion",
+      "generatedAt",
+      "symbol",
+      "timeframe",
+      "rangePreset",
+      "precision",
+      "currency",
+      "preset",
+      "barCount",
+      "annotations",
+      "limits",
+    ]) ||
+    value.schemaVersion !== 1 ||
+    !isTimestamp(value.generatedAt) ||
+    typeof value.symbol !== "string" ||
+    !SYMBOL_PATTERN.test(value.symbol) ||
+    typeof value.timeframe !== "string" ||
+    !(QUANT_CHART_TIMEFRAMES as readonly string[]).includes(value.timeframe) ||
+    typeof value.rangePreset !== "string" ||
+    !(QUANT_CHART_RANGES as readonly string[]).includes(value.rangePreset) ||
+    typeof value.precision !== "number" ||
+    !Number.isInteger(value.precision) ||
+    value.precision < 0 ||
+    value.precision > 18 ||
+    typeof value.currency !== "string" ||
+    value.currency.length === 0 ||
+    value.currency.length > 16 ||
+    typeof value.preset !== "string" ||
+    !(ANNOTATION_PRESETS as readonly string[]).includes(value.preset) ||
+    typeof value.barCount !== "number" ||
+    !Number.isInteger(value.barCount) ||
+    value.barCount < 0 ||
+    value.barCount > 5_000 ||
+    !Array.isArray(value.annotations) ||
+    value.annotations.length > 10 ||
+    !isRecord(value.limits) ||
+    !hasOnlyKeys(value.limits, [
+      "maxAnnotations",
+      "maxPointsPerAnnotation",
+    ]) ||
+    value.limits.maxAnnotations !== 10 ||
+    value.limits.maxPointsPerAnnotation !== 4
+  ) {
+    return null;
+  }
+  const annotations: QuantChartAnnotation[] = [];
+  for (const entry of value.annotations) {
+    const parsed = parseQuantChartAnnotation(entry);
+    if (parsed === null) {
+      return null;
+    }
+    annotations.push(parsed);
+  }
+  return {
+    schemaVersion: 1,
+    generatedAt: value.generatedAt,
+    symbol: value.symbol,
+    timeframe: value.timeframe as QuantChartTimeframe,
+    rangePreset: value.rangePreset as QuantChartRangePreset,
+    precision: value.precision,
+    currency: value.currency,
+    preset: value.preset as QuantChartAnnotationPreset,
+    barCount: value.barCount,
+    annotations,
+    limits: {
+      maxAnnotations: 10,
+      maxPointsPerAnnotation: 4,
+    },
+  };
+}
+
 export function isModelId(value: unknown): value is string {
   return typeof value === "string" && MODEL_ID_PATTERN.test(value);
 }
@@ -857,6 +1281,18 @@ function parseMessagePart(value: unknown): QuantMessagePart | null {
       return null;
     }
     return { type: "data-quant-plan-card", id: value.id, data };
+  }
+  if (
+    value.type === "data-quant-chart-annotations" &&
+    isString(value.id) &&
+    value.id.length > 0 &&
+    value.id.length <= 160
+  ) {
+    const data = parseQuantChartAnnotations(value.data);
+    if (data === null) {
+      return null;
+    }
+    return { type: "data-quant-chart-annotations", id: value.id, data };
   }
   return null;
 }
@@ -1132,6 +1568,19 @@ export function parseQuantStreamChunk(value: unknown): QuantStreamChunk | null {
         ? null
         : { type: "data-quant-plan-card", id: value.id, data };
     }
+    case "data-quant-chart-annotations": {
+      if (
+        !isString(value.id) ||
+        value.id.length === 0 ||
+        value.id.length > 160
+      ) {
+        return null;
+      }
+      const data = parseQuantChartAnnotations(value.data);
+      return data === null
+        ? null
+        : { type: "data-quant-chart-annotations", id: value.id, data };
+    }
     case "message-metadata": {
       const metadata = parseQuantMessageMetadata(value.messageMetadata);
       return metadata === null
@@ -1274,6 +1723,18 @@ export function quantMessagePlanCard(
     }
   }
   return null;
+}
+
+export function quantMessageChartAnnotations(
+  message: QuantMessage,
+): readonly QuantChartAnnotations[] {
+  const documents: QuantChartAnnotations[] = [];
+  for (const part of message.parts) {
+    if (part.type === "data-quant-chart-annotations") {
+      documents.push(part.data);
+    }
+  }
+  return documents;
 }
 
 export function quantMessageProviderMeta(

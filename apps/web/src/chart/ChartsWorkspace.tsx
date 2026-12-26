@@ -24,6 +24,7 @@ import {
 } from "./ChartsLayoutBar";
 import { PineAddonPanel } from "./PineAddonPanel";
 import { QuantPanel } from "../quant/QuantPanel";
+import type { QuantChartAnnotations } from "../quant/quant-types";
 import type { ChartWorkspacePersistenceNotice } from "./ChartWorkspaceSurface";
 import type { ChartWorkspaceSaveState } from "./ChartWorkspaceToolbar";
 import {
@@ -166,6 +167,13 @@ export default function ChartsWorkspace({
   const [gridPanelHost, setGridPanelHost] =
     useState<HTMLDivElement | null>(null);
   const [quantOpen, setQuantOpen] = useState(false);
+  const [chartAnnotations, setChartAnnotations] = useState<{
+    readonly cellId: ChartWorkspaceCellId;
+    readonly document: QuantChartAnnotations;
+  } | null>(null);
+  const clearChartAnnotations = useCallback((): void => {
+    setChartAnnotations(null);
+  }, []);
 
   const updateWorkspace = useCallback(
     (mutator: (current: ChartWorkspaceState) => ChartWorkspaceState): void => {
@@ -261,6 +269,7 @@ export default function ChartsWorkspace({
     }
     const next = { symbol, timeframe, rangePreset, layout: initialLayout };
     urlStateRef.current = next;
+    clearChartAnnotations();
     updateWorkspace((current) =>
       applyUrlStateToWorkspace(
         current,
@@ -279,6 +288,7 @@ export default function ChartsWorkspace({
     initialLayout,
     workspaceReady,
     updateWorkspace,
+    clearChartAnnotations,
   ]);
 
   useEffect(() => {
@@ -360,6 +370,7 @@ export default function ChartsWorkspace({
       if (current.activeCellId === cellId) {
         return;
       }
+      clearChartAnnotations();
       const next = syncChartWorkspaceMirrors({
         ...current,
         activeCellId: cellId,
@@ -367,11 +378,12 @@ export default function ChartsWorkspace({
       updateWorkspace(() => next);
       navigateToWorkspace(next);
     },
-    [navigateToWorkspace, updateWorkspace],
+    [clearChartAnnotations, navigateToWorkspace, updateWorkspace],
   );
 
   const handleSelectionChange = useCallback(
     (cellId: ChartWorkspaceCellId, selection: ChartWorkspaceSelection): void => {
+      clearChartAnnotations();
       const current = workspaceRef.current;
       const withActive = syncChartWorkspaceMirrors({
         ...current,
@@ -381,7 +393,7 @@ export default function ChartsWorkspace({
       updateWorkspace(() => next);
       navigateToWorkspace(next);
     },
-    [navigateToWorkspace, updateWorkspace],
+    [clearChartAnnotations, navigateToWorkspace, updateWorkspace],
   );
 
   const handleLayoutChange = useCallback(
@@ -390,6 +402,7 @@ export default function ChartsWorkspace({
       if (current.layout === nextLayout) {
         return;
       }
+      clearChartAnnotations();
       const next = syncChartWorkspaceMirrors({
         ...current,
         layout: nextLayout,
@@ -397,7 +410,7 @@ export default function ChartsWorkspace({
       updateWorkspace(() => next);
       navigateToWorkspace(next);
     },
-    [navigateToWorkspace, updateWorkspace],
+    [clearChartAnnotations, navigateToWorkspace, updateWorkspace],
   );
 
   const handleSaveLayout = useCallback((): void => {
@@ -463,6 +476,7 @@ export default function ChartsWorkspace({
       });
       return;
     }
+    clearChartAnnotations();
     const applied = applySavedLayoutToWorkspace(workspaceRef.current, saved);
     updateWorkspace(() => applied.state);
     navigateToWorkspace(applied.state);
@@ -473,7 +487,13 @@ export default function ChartsWorkspace({
           ? `Loaded layout "${saved.name}" with safe fallbacks: ${applied.warnings.join(" ")}`
           : `Loaded layout "${saved.name}" (${saved.layout === "grid" ? "2×2 grid" : "single chart"}).`,
     });
-  }, [navigateToWorkspace, savedLayouts, selectedSavedLayoutId, updateWorkspace]);
+  }, [
+    clearChartAnnotations,
+    navigateToWorkspace,
+    savedLayouts,
+    selectedSavedLayoutId,
+    updateWorkspace,
+  ]);
 
   const handleDeleteLayout = useCallback((): void => {
     const saved = savedLayouts.find(
@@ -525,6 +545,14 @@ export default function ChartsWorkspace({
   const activeCellNumber =
     workspace.cells.findIndex((cell) => cell.id === activeCell.id) + 1;
   const canPersist = csrfToken !== undefined && csrfToken.length > 0;
+  const activeChartAnnotations: QuantChartAnnotations | null =
+    chartAnnotations !== null &&
+    chartAnnotations.cellId === activeCell.id &&
+    chartAnnotations.document.symbol === activeCell.selection.symbol &&
+    chartAnnotations.document.timeframe === activeCell.selection.timeframe &&
+    chartAnnotations.document.rangePreset === activeCell.selection.rangePreset
+      ? chartAnnotations.document
+      : null;
 
   const renderCell = (
     cell: ChartWorkspaceCell,
@@ -540,6 +568,7 @@ export default function ChartsWorkspace({
       active={active}
       workspaceReady={workspaceReady}
       workspace={workspace}
+      chartAnnotations={active ? activeChartAnnotations : null}
       theme={theme}
       feedHub={feedHub}
       quantOpen={quantOpen}
@@ -604,6 +633,19 @@ export default function ChartsWorkspace({
               symbol: activeCell.selection.symbol,
               timeframe: activeCell.selection.timeframe,
               rangePreset: activeCell.selection.rangePreset,
+            }}
+            onChartAnnotations={(document) => {
+              const current = activeCellForState(workspaceRef.current);
+              if (
+                document.symbol === current.selection.symbol &&
+                document.timeframe === current.selection.timeframe &&
+                document.rangePreset === current.selection.rangePreset
+              ) {
+                setChartAnnotations({
+                  cellId: current.id,
+                  document,
+                });
+              }
             }}
             onClose={() => setQuantOpen(false)}
             {...(onRefreshSession === undefined ? {} : { onRefreshSession })}

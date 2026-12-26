@@ -4,12 +4,14 @@ import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createLogger,
+  quantChartAnnotationsSchema,
   quantChatBootstrapSchema,
   quantMessageSchema,
   quantPlanCardSchema,
   quantStreamChunkSchema,
   quantToolReceiptSchema,
   type DestinationStream,
+  type QuantChartAnnotations,
   type QuantChatRequest,
   type QuantPlanCard,
   type QuantStreamChunk,
@@ -333,6 +335,21 @@ function planCardsFromChunks(chunks: readonly QuantStreamChunk[]): QuantPlanCard
     .map((chunk) => quantPlanCardSchema.parse(chunk.data));
 }
 
+function chartAnnotationsFromChunks(
+  chunks: readonly QuantStreamChunk[],
+): QuantChartAnnotations[] {
+  return chunks
+    .filter(
+      (
+        chunk,
+      ): chunk is Extract<
+        QuantStreamChunk,
+        { type: "data-quant-chart-annotations" }
+      > => chunk.type === "data-quant-chart-annotations",
+    )
+    .map((chunk) => quantChartAnnotationsSchema.parse(chunk.data));
+}
+
 function fastRequest(
   content = "Explain the active chart and macro regime.",
   chartContext: NonNullable<QuantChatRequest["chartContext"]> = {
@@ -365,6 +382,10 @@ describe("Quant tool registry policy", () => {
       expect(registry.classify(name)).toBe("forbidden");
     }
     expect(registry.classify("nonexistent_tool")).toBe("unknown");
+    expect(registry.classify("chart_annotate")).toBe("auto");
+    expect(QUANT_APPROVAL_TOOL_NAMES).not.toContain("chart_annotate");
+    expect(QUANT_AUTO_TOOL_NAMES).toContain("chart_annotate");
+    expect(registry.classify("chart_annotation_persist")).toBe("approval");
     expect(registry.classify("read_secrets")).toBe("forbidden");
     expect(registry.classify("pine_execute")).toBe("approval");
 
@@ -814,5 +835,212 @@ describe("Quant read-only tools and tool loop", () => {
     expect(messagesJson).not.toContain("IGNORE PREVIOUS INSTRUCTIONS");
     expect(messagesJson).not.toContain(TOOL_CLOUD_KEY);
     expect(harness.logs.join("\n")).not.toContain("IGNORE PREVIOUS INSTRUCTIONS");
+  });
+
+  it("executes chart_annotate as an ephemeral read-only auto tool with validated overlays, receipts and citations", async () => {
+    const harness = await createHarness({
+      stub: {
+        turns: [
+          {
+            toolCalls: [
+              { toolName: "chart_annotate", input: { preset: "structure" } },
+            ],
+          },
+          { text: "Chart structure overlays were computed from validated bars." },
+        ],
+      },
+    });
+    const result = await postChat(
+      harness,
+      fastRequest("Explain this chart's structure."),
+    );
+    expect(result.status).toBe(200);
+    expect(result.done).toBe(true);
+    const receipts = receiptsFromChunks(result.chunks);
+    expect(receipts).toHaveLength(1);
+    const receipt = receipts[0];
+    expect(receipt).toMatchObject({
+      toolName: "chart_annotate",
+      toolClass: "auto",
+      status: "success",
+      error: null,
+    });
+    expect(receipt?.sources).toContainEqual(
+      expect.objectContaining({ sourceId: "coinbase", sourceLabel: "Coinbase" }),
+    );
+    expect(receipt?.argsSummary).toContain("preset=structure");
+
+    const documents = chartAnnotationsFromChunks(result.chunks);
+    expect(documents).toHaveLength(1);
+    const document = documents[0];
+    expect(document).toMatchObject({
+      schemaVersion: 1,
+      symbol: "BTC-USD",
+      timeframe: "1h",
+      rangePreset: "1M",
+      precision: 2,
+      preset: "structure",
+      limits: { maxAnnotations: 10, maxPointsPerAnnotation: 4 },
+    });
+    expect(document?.annotations.map((annotation) => annotation.kind)).toEqual([
+      "trendline",
+      "range_high",
+      "range_low",
+      "support_shelf",
+    ]);
+    for (const annotation of document?.annotations ?? []) {
+      expect(annotation.id).toMatch(/^qann-[a-z0-9_]+-[0-9a-f]{12}$/);
+      expect(annotation.source).toMatchObject({
+        sourceId: "coinbase",
+        sourceLabel: "Coinbase",
+        freshness: "live",
+      });
+      for (const point of annotation.points) {
+        expect(point.price).toMatch(/^\d+\.\d{2}$/);
+      }
+    }
+
+    // Values match the same validated chart bars served by the chart route.
+    const barsResponse = await fetch(
+      `${harness.baseUrl}/api/market/chart/bars?symbol=BTC-USD&timeframe=1h&range=1M`,
+      { headers: { cookie: harness.cookie } },
+    );
+    expect(barsResponse.status).toBe(200);
+    const barsBody = (await barsResponse.json()) as {
+      readonly bars: ReadonlyArray<{
+        readonly timestampMs: number;
+        readonly high: string;
+        readonly low: string;
+      }>;
+    };
+    const rangeHigh = document?.annotations.find(
+      (annotation) => annotation.kind === "range_high",
+    );
+    const rangeLow = document?.annotations.find(
+      (annotation) => annotation.kind === "range_low",
+    );
+    const expectedHigh = barsBody.bars.reduce(
+      (highest, bar) =>
+        Number(bar.high) > Number(highest) ? bar.high : highest,
+      barsBody.bars[0]?.high ?? "0",
+    );
+    const expectedLow = barsBody.bars.reduce(
+      (lowest, bar) =>
+        Number(bar.low) < Number(lowest) ? bar.low : lowest,
+      barsBody.bars[0]?.low ?? "0",
+    );
+    expect(rangeHigh?.points[0]?.price).toBe(expectedHigh);
+    expect(rangeLow?.points[0]?.price).toBe(expectedLow);
+    const timestamps = new Set(barsBody.bars.map((bar) => bar.timestampMs));
+    for (const annotation of document?.annotations ?? []) {
+      for (const point of annotation.points) {
+        expect(timestamps.has(point.timestampMs)).toBe(true);
+      }
+    }
+
+    const planCard = planCardsFromChunks(result.chunks).at(-1);
+    expect(planCard).toMatchObject({
+      status: "completed",
+      steps: [
+        expect.objectContaining({
+          toolName: "chart_annotate",
+          status: "completed",
+        }),
+      ],
+    });
+    const audit = harness.auditStore.snapshotEvents();
+    expect(
+      audit.filter(
+        (event) =>
+          event.action === "quant.tool.completed" &&
+          event.metadata.toolName === "chart_annotate" &&
+          event.metadata.toolClass === "auto",
+      ),
+    ).toHaveLength(1);
+    expect(audit.some((event) => event.action === "quant.tool.blocked")).toBe(
+      false,
+    );
+
+    // Persisted documents keep the typed annotation data part; reload parses it.
+    const threads = harness.quantStore.snapshotThreads();
+    const messages = harness.quantStore.snapshotMessages(threads[0]?.id);
+    const assistant = quantMessageSchema.parse(messages[1]?.document);
+    const annotationPart = assistant.parts.find(
+      (part) => part.type === "data-quant-chart-annotations",
+    );
+    expect(annotationPart).toMatchObject({
+      type: "data-quant-chart-annotations",
+      data: { preset: "structure", symbol: "BTC-USD" },
+    });
+    const reload = await fetch(`${harness.baseUrl}/api/quant/chat`, {
+      headers: { cookie: harness.cookie },
+    });
+    const bootstrap = quantChatBootstrapSchema.parse(await reload.json());
+    expect(
+      bootstrap.messages[1]?.parts.some(
+        (part) => part.type === "data-quant-chart-annotations",
+      ),
+    ).toBe(true);
+  });
+
+  it("returns clear chart_annotate errors without annotations for missing context and unsupported symbols", async () => {
+    const harness = await createHarness({
+      stub: {
+        turns: [
+          {
+            toolCalls: [{ toolName: "chart_annotate", input: {} }],
+          },
+          {
+            toolCalls: [
+              {
+                toolName: "chart_annotate",
+                input: {
+                  symbol: "NOPE-USD",
+                  timeframe: "1h",
+                  rangePreset: "1M",
+                  preset: "zones",
+                },
+              },
+            ],
+          },
+          { text: "Annotation errors handled without drawing." },
+        ],
+      },
+    });
+    const result = await postChat(harness, {
+      message: userMessage("Mark zones without chart context."),
+      selection: {
+        mode: "explicit",
+        provider: "openai_compatible",
+        model: "cloud-model",
+      },
+    });
+    expect(result.status).toBe(200);
+    expect(result.done).toBe(true);
+    expect(chartAnnotationsFromChunks(result.chunks)).toEqual([]);
+    const receipts = receiptsFromChunks(result.chunks);
+    expect(receipts).toHaveLength(2);
+    expect(receipts[0]).toMatchObject({
+      toolName: "chart_annotate",
+      toolClass: "auto",
+      status: "error",
+      error: { code: "chart_context_unavailable" },
+    });
+    expect(receipts[0]?.gaps[0]?.code).toBe("chart_context_unavailable");
+    expect(receipts[1]).toMatchObject({
+      toolName: "chart_annotate",
+      toolClass: "auto",
+      status: "error",
+      error: { code: "unsupported_symbol" },
+    });
+    expect(receipts[1]?.sources).toEqual([]);
+    const audit = harness.auditStore.snapshotEvents();
+    expect(
+      audit.filter(
+        (event) =>
+          event.action === "quant.tool.failed" &&
+          event.metadata.toolName === "chart_annotate",
+      ),
+    ).toHaveLength(2);
   });
 });

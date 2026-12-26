@@ -90,6 +90,8 @@ export {
   QUANT_TOOL_MAX_STEPS,
   QuantToolRegistry,
   buildDefaultQuantToolRegistry,
+  chartAnnotateToolInputSchema,
+  chartAnnotateToolOutputSchema,
   chartContextToolDataSchema,
   chartContextToolInputSchema,
   chartContextToolOutputSchema,
@@ -109,12 +111,20 @@ export {
   watchlistGetToolInputSchema,
   watchlistToolDataSchema,
   watchlistToolOutputSchema,
+  type QuantChartAnnotationsEvent,
   type QuantToolDefinition,
   type QuantToolEnvelope,
   type QuantToolRuntimeContext,
   type QuantToolSession,
   type QuantToolSessionRuntime,
 } from "./quant/tools.js";
+export {
+  MAX_CHART_ANNOTATION_BARS,
+  MIN_CHART_ANNOTATION_BARS,
+  buildChartAnnotationDocument,
+  computeChartAnnotations,
+  type ChartAnnotationComputationResult,
+} from "./quant/annotations.js";
 export {
   QuantModelSetupError,
   buildQuantModelCatalog,

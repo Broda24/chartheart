@@ -11,6 +11,7 @@ import {
   MACRO_FREQUENCIES,
   MACRO_INPUT_IDS,
   MACRO_UNITS,
+  QUANT_CHART_ANNOTATION_PRESETS,
   QUOTE_DELAY_TIERS,
   SNAPSHOT_TILE_IDS,
   WATCHLIST_ASSET_CLASSES,
@@ -25,6 +26,7 @@ import {
   newsCalendarReleaseItemSchema,
   newsCalendarSourceStatusSchema,
   percentChangeDecimalString,
+  quantChartAnnotationsSchema,
   quantChartContextSchema,
   quantToolCitationSchema,
   quantToolErrorSchema,
@@ -38,6 +40,7 @@ import {
   type MacroRegimeSnapshot,
   type MarketSnapshotResponse,
   type NewsCalendarSnapshot,
+  type QuantChartAnnotations,
   type QuantChartContext,
   type QuantToolCitation,
   type QuantToolClass,
@@ -49,6 +52,11 @@ import {
 } from "@chartheart/shared";
 import type { MacroRegimeService } from "../macro/service.js";
 import type { MarketDataService } from "../marketdata/service.js";
+import {
+  MAX_CHART_ANNOTATION_BARS,
+  buildChartAnnotationDocument,
+  computeChartAnnotations,
+} from "./annotations.js";
 
 export const QUANT_AUTO_TOOL_NAMES = [
   "market_snapshot",
@@ -56,11 +64,11 @@ export const QUANT_AUTO_TOOL_NAMES = [
   "watchlist_get",
   "news_calendar",
   "chart_context",
+  "chart_annotate",
 ] as const;
 export type QuantAutoToolName = (typeof QUANT_AUTO_TOOL_NAMES)[number];
 
 export const QUANT_APPROVAL_TOOL_NAMES = [
-  "chart_annotate",
   "pine_draft",
   "backtest_run",
   "watchlist_add",
@@ -274,7 +282,7 @@ export function classifyQuantToolName(name: string): QuantToolClass | "unknown" 
     return "forbidden";
   }
   if (
-    /(^|[._:/-])(chart_annotate|draw|annotation|pine|backtest|backtests|external|watchlist_add|persist)([._:/-]|$)/.test(
+    /(^|[._:/-])(draw|annotation|pine|backtest|backtests|external|watchlist_add|persist)([._:/-]|$)/.test(
       normalized,
     )
   ) {
@@ -358,6 +366,11 @@ export interface QuantToolRuntimeContext {
   readonly marketDataService?: MarketDataService;
   readonly macroRegimeService?: MacroRegimeService;
   readonly watchlistStore?: WatchlistStore;
+}
+
+export interface QuantChartAnnotationsEvent {
+  readonly toolCallId: string;
+  readonly document: QuantChartAnnotations;
 }
 
 function okEnvelope<T>(input: {
@@ -1495,6 +1508,232 @@ async function executeChartContext(
   });
 }
 
+// ---- chart_annotate --------------------------------------------------------
+
+export const chartAnnotateToolInputSchema = z
+  .object({
+    symbol: chartToolInputSymbolSchema.optional(),
+    timeframe: z.enum(CHART_HISTORY_SUPPORTED_TIMEFRAMES).optional(),
+    rangePreset: z.enum(CHART_RANGE_PRESETS).optional(),
+    preset: z.enum(QUANT_CHART_ANNOTATION_PRESETS).optional(),
+  })
+  .strict();
+
+export const chartAnnotateToolOutputSchema = createToolOutputSchema(
+  quantChartAnnotationsSchema,
+);
+
+async function executeChartAnnotate(
+  input: z.infer<typeof chartAnnotateToolInputSchema>,
+  context: QuantToolRuntimeContext,
+): Promise<QuantToolEnvelope<z.infer<typeof quantChartAnnotationsSchema>>> {
+  const active = context.chartContext;
+  const symbol = input.symbol ?? active?.symbol;
+  const timeframe = input.timeframe ?? active?.timeframe;
+  const rangePreset = input.rangePreset ?? active?.rangePreset;
+  if (symbol === undefined || timeframe === undefined || rangePreset === undefined) {
+    return errorEnvelope(
+      "chart_annotate",
+      context.clock,
+      "chart_context_unavailable",
+      "No active chart context is available; open a chart or pass symbol, timeframe and rangePreset before requesting chart annotations.",
+      [
+        gapFrom(
+          "chart_context_unavailable",
+          "chart",
+          "No active chart selection was supplied with this request, so no chart annotations were drawn.",
+        ),
+      ],
+    );
+  }
+  if (context.marketDataService === undefined) {
+    return errorEnvelope(
+      "chart_annotate",
+      context.clock,
+      "dependency_unavailable",
+      "Chart annotations are unavailable because the market data service is not configured.",
+      [
+        gapFrom(
+          "dependency_unavailable",
+          "chart",
+          "Market data service is not configured.",
+        ),
+      ],
+    );
+  }
+  const selectionResult = quantChartContextSchema.safeParse({
+    symbol,
+    timeframe,
+    rangePreset,
+  });
+  if (!selectionResult.success) {
+    return errorEnvelope(
+      "chart_annotate",
+      context.clock,
+      "invalid_arguments",
+      "The requested chart selection is not valid; no chart annotations were drawn.",
+      [
+        gapFrom(
+          "invalid_arguments",
+          "chart",
+          "The chart selection did not pass symbol/timeframe/range validation.",
+        ),
+      ],
+    );
+  }
+  const selection = selectionResult.data;
+  let resolved;
+  try {
+    resolved = await context.marketDataService.resolveChartInstrument(
+      selection.symbol,
+    );
+  } catch {
+    return errorEnvelope(
+      "chart_annotate",
+      context.clock,
+      "data_unavailable",
+      "The chart symbol could not be resolved; no chart annotations were drawn.",
+      [
+        gapFrom(
+          "data_unavailable",
+          "chart",
+          "The chart symbol resolution request failed.",
+        ),
+      ],
+    );
+  }
+  if (!resolved.ok) {
+    const unsupported = resolved.error.reason === "unsupported_symbol";
+    return errorEnvelope(
+      "chart_annotate",
+      context.clock,
+      unsupported ? "unsupported_symbol" : "data_unavailable",
+      resolved.error.message,
+      [
+        gapFrom(
+          resolved.error.reason,
+          "chart",
+          resolved.error.message,
+        ),
+      ],
+    );
+  }
+  const instrument = resolved.instrument;
+  let lookup;
+  try {
+    lookup = await context.marketDataService.getChartHistory(
+      instrument,
+      selection.timeframe,
+      { rangePreset: selection.rangePreset },
+    );
+  } catch {
+    return errorEnvelope(
+      "chart_annotate",
+      context.clock,
+      "data_unavailable",
+      "The validated chart history could not be loaded; no chart annotations were drawn.",
+      [
+        gapFrom(
+          "data_unavailable",
+          instrument.source,
+          "The chart history request failed and no fabricated bars were returned.",
+        ),
+      ],
+    );
+  }
+  if (!lookup.ok) {
+    const unsupported = lookup.error.reason === "unsupported_symbol";
+    return errorEnvelope(
+      "chart_annotate",
+      context.clock,
+      unsupported ? "unsupported_symbol" : "data_unavailable",
+      lookup.error.message,
+      [
+        gapFrom(
+          lookup.error.reason,
+          instrument.source,
+          lookup.error.message,
+        ),
+      ],
+    );
+  }
+  const history: ChartHistoryResponse = lookup.history;
+  const preset = input.preset ?? "all";
+  const computed = computeChartAnnotations({
+    history,
+    preset,
+    rangePreset: selection.rangePreset,
+  });
+  if (!computed.ok) {
+    return errorEnvelope(
+      "chart_annotate",
+      context.clock,
+      "data_unavailable",
+      computed.message,
+      [
+        gapFrom(
+          computed.reason,
+          history.source,
+          computed.message,
+        ),
+      ],
+    );
+  }
+  if (computed.annotations.length === 0) {
+    return errorEnvelope(
+      "chart_annotate",
+      context.clock,
+      "data_unavailable",
+      `No validated chart annotations could be derived from the ${history.timeframe} bars for ${history.symbol}; no overlays were drawn.`,
+      [
+        gapFrom(
+          "no_chart_annotations",
+          history.source,
+          "The validated bar series did not contain enough structure for the requested annotation preset.",
+        ),
+      ],
+    );
+  }
+  const generatedAt = safeIso(context.clock);
+  const document = buildChartAnnotationDocument({
+    history,
+    preset,
+    annotations: computed.annotations,
+    generatedAt,
+    rangePreset: selection.rangePreset,
+  });
+  const citation = makeCitation({
+    sourceId: history.source,
+    sourceLabel: history.sourceLabel,
+    url: null,
+    asOf: history.asOf,
+    freshness: history.freshness,
+    gap: null,
+  });
+  const citations = citation === null ? [] : [citation];
+  const gaps: QuantToolGap[] = [];
+  if (history.error !== null) {
+    gaps.push(
+      gapFrom(
+        history.error.reason,
+        history.source,
+        history.error.message,
+      ),
+    );
+  }
+  const truncated =
+    history.bars.length > MAX_CHART_ANNOTATION_BARS ||
+    history.coverage.truncated;
+  return okEnvelope({
+    tool: "chart_annotate",
+    clock: context.clock,
+    data: document,
+    citations,
+    gaps,
+    truncated,
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Registry definitions and AI SDK session
 // ---------------------------------------------------------------------------
@@ -1599,6 +1838,20 @@ const AUTO_TOOL_DEFINITIONS: {
         context,
       ),
   },
+  chart_annotate: {
+    name: "chart_annotate",
+    class: "auto",
+    title: "Ephemeral chart annotations",
+    description:
+      "Compute validated ephemeral chart overlays from the active chart's real validated OHLC bars: trendline/higher-low line, range high/low, support shelf, demand/supply zones, unfilled FVG and liquidity sweep markers. Use preset 'structure' to explain chart structure, 'zones' to mark zones/FVG/liquidity, or omit for all. Overlays are ephemeral UI state and are not persisted to the chart workspace unless the user explicitly saves them.",
+    inputSchema: chartAnnotateToolInputSchema,
+    outputSchema: chartAnnotateToolOutputSchema,
+    execute: (input, context) =>
+      executeChartAnnotate(
+        input,
+        context,
+      ),
+  },
 };
 
 const APPROVAL_TOOL_DEFINITIONS: readonly QuantToolDefinition[] =
@@ -1638,6 +1891,9 @@ export interface QuantToolSessionRuntime {
   readonly chartContext: QuantChartContext | null;
   readonly getStep: () => number | null;
   readonly onReceipt: (receipt: QuantToolReceipt) => void | Promise<void>;
+  readonly onChartAnnotations?: (
+    event: QuantChartAnnotationsEvent,
+  ) => void | Promise<void>;
 }
 
 export interface QuantToolSession {
@@ -1990,6 +2246,28 @@ export class QuantToolRegistry {
         receipt,
         auditStatus: status === "success" ? "completed" : "failed",
       });
+      if (
+        name === "chart_annotate" &&
+        status === "success" &&
+        envelope.error === null
+      ) {
+        try {
+          const document = quantChartAnnotationsSchema.parse(envelope.data);
+          await runtime.onChartAnnotations?.({
+            toolCallId: sanitizeQuantToolCallId(toolCallId),
+            document,
+          });
+        } catch (error) {
+          runtime.logger.warn(
+            {
+              service: "app",
+              event: "quant.chart_annotations.emit_failed",
+              errorName: error instanceof Error ? error.name : "Error",
+            },
+            "could not emit Quant chart annotations",
+          );
+        }
+      }
       return envelope;
     };
 
