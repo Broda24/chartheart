@@ -40,6 +40,7 @@ export const QUOTE_ERROR_CODES = [
   "invalid_payload",
   "timestamp_regression",
   "duplicate_quote",
+  "provider_disabled",
 ] as const;
 export type QuoteErrorCode = (typeof QUOTE_ERROR_CODES)[number];
 
@@ -58,6 +59,7 @@ export const QUOTE_ERROR_REASONS = [
   "invalid_clock",
   "duplicate_timestamp",
   "timestamp_regression",
+  "provider_disabled",
 ] as const;
 export type QuoteErrorReason = (typeof QUOTE_ERROR_REASONS)[number];
 

@@ -4,7 +4,7 @@
  * add-on from its own pinned `package-lock.json`.
  *
  * Usage:
- *   node scripts/generate-pinets-sbom.mjs --output chartheart-pinets-0.3.0.spdx.json
+ *   node scripts/generate-pinets-sbom.mjs --output chartheart-pinets-0.4.0.spdx.json
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";

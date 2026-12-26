@@ -44,6 +44,7 @@ describe("environment config parsing", () => {
       auth: defaultAuth,
       coinbase: defaultCoinbase,
       ...defaultChartStream,
+      auditRetentionDays: 90,
     });
 
     const explicit = parseServerConfig({
@@ -66,11 +67,20 @@ describe("environment config parsing", () => {
       coinbase: defaultCoinbase,
       chartStreamPollIntervalMs: 250,
       chartStreamLookaheadMs: 3_600_000,
+      auditRetentionDays: 90,
     });
+
+    const retention = parseServerConfig({
+      DATABASE_URL: validDatabaseUrl,
+      CHARTHEART_AUDIT_RETENTION_DAYS: "30",
+    });
+    expect(retention.auditRetentionDays).toBe(30);
 
     for (const env of [
       { CHARTHEART_CHART_STREAM_POLL_INTERVAL_MS: "10" },
       { CHARTHEART_CHART_STREAM_LOOKAHEAD_MS: "-1" },
+      { CHARTHEART_AUDIT_RETENTION_DAYS: "29" },
+      { CHARTHEART_AUDIT_RETENTION_DAYS: "not-a-number" },
     ]) {
       expect(() =>
         parseServerConfig({ DATABASE_URL: validDatabaseUrl, ...env }),
@@ -321,6 +331,8 @@ describe("environment config parsing", () => {
       logLevel: "info",
       backtestSpoolDir: "/var/lib/chartheart/backtest-spool",
       backtestTimeoutMs: 60_000,
+      auditRetentionDays: 90,
+      auditRetentionIntervalMs: 21_600_000,
     });
 
     expect(
@@ -344,6 +356,8 @@ describe("environment config parsing", () => {
       logLevel: "warn",
       backtestSpoolDir: "/var/lib/chartheart/backtest-spool",
       backtestTimeoutMs: 60_000,
+      auditRetentionDays: 90,
+      auditRetentionIntervalMs: 21_600_000,
     });
 
     expect(

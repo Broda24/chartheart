@@ -126,6 +126,7 @@ async function createHarness(options: { readonly withAlpaca?: boolean } = {}): P
   expect(login.statusCode).toBe(200);
   const cookie = String(login.headers["set-cookie"] ?? "").split(";")[0] ?? "";
   const csrf = login.json<{ csrfToken: string }>().csrfToken;
+  auditStore.clear();
   const harness: RouteHarness = {
     app,
     watchlistStore,

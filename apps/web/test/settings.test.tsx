@@ -16,6 +16,7 @@ function providerStatus(
     testable: false,
     state: "missing_credentials",
     configured: false,
+    disabled: false,
     stored: { fields: [], keyVersions: [], updatedAt: null },
     config: { baseUrl: null },
     models: [],
@@ -156,6 +157,7 @@ describe("Provider settings view", () => {
         onSave={noop}
         onDelete={noop}
         onTest={noop}
+        onToggleDisabled={noop}
       />,
     );
 
@@ -192,6 +194,57 @@ describe("Provider settings view", () => {
     expect(html).toContain("Alpaca API key ID and API secret are not configured.");
     expect(html).not.toContain("masked");
     expect(html).not.toContain("•••");
+  });
+
+  it("renders disabled provider state with retained credentials, disabled Test and Enable control", () => {
+    const settings = readySettings();
+    const html = renderToStaticMarkup(
+      <SettingsPanel
+        settings={{
+          ...settings,
+          providers: settings.providers.map((provider) =>
+            provider.id === "openai_compatible"
+              ? {
+                  ...provider,
+                  disabled: true,
+                  gaps: ["OpenAI-compatible is disabled in Settings. Re-enable it to use this provider."],
+                }
+              : provider,
+          ),
+        }}
+        drafts={{
+          coinbase: {},
+          alpaca: { api_key: "", api_secret: "" },
+          openai_compatible: {
+            api_key: "",
+            base_url: "https://llm.example.test/v1",
+          },
+        }}
+        pending={null}
+        notice="OpenAI-compatible disabled. Stored credentials are retained."
+        error={null}
+        onDraftChange={noop}
+        onSave={noop}
+        onDelete={noop}
+        onTest={noop}
+        onToggleDisabled={noop}
+      />,
+    );
+    const card =
+      html.match(/<article[^>]*data-provider="openai_compatible"[\s\S]*?<\/article>/)?.[0] ??
+      "";
+    expect(card).toContain('data-provider-disabled="true"');
+    expect(card).toContain("Disabled");
+    expect(card).toContain("Enable provider");
+    expect(card).toContain("Stored credentials");
+    expect(card).toContain("Enable provider");
+    expect(card).toContain("Replace credentials");
+    expect(card).toContain("Delete credentials");
+    const testButton = card.match(/<button[^>]*>Test connection<\/button>/)?.[0] ?? "";
+    expect(testButton).toContain("disabled");
+    expect(card).toContain("Provider is disabled in Settings");
+    expect(html).toContain("Stored credentials are retained.");
+    expect(html).not.toContain("masked");
   });
 
   it("shows explicit last-test gaps and replace/delete metadata without stored key values", () => {
@@ -238,6 +291,7 @@ describe("Provider settings view", () => {
         onSave={noop}
         onDelete={noop}
         onTest={noop}
+        onToggleDisabled={noop}
       />,
     );
 
@@ -344,6 +398,7 @@ describe("Provider settings view", () => {
         onSave={noop}
         onDelete={noop}
         onTest={noop}
+        onToggleDisabled={noop}
       />,
     );
     expect(html).toContain('data-provider="bls"');
@@ -403,6 +458,7 @@ describe("Provider settings view", () => {
         onSave={noop}
         onDelete={noop}
         onTest={noop}
+        onToggleDisabled={noop}
       />,
     );
 
@@ -466,6 +522,7 @@ describe("Provider settings view", () => {
         onSave={noop}
         onDelete={noop}
         onTest={noop}
+        onToggleDisabled={noop}
       />,
     );
     expect(html).toContain('data-provider="ollama"');

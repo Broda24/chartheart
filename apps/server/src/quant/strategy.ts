@@ -7,6 +7,8 @@ import type {
   QuantStrategyStore,
 } from "@chartheart/db";
 import {
+  KILL_SWITCH_ACTIVE_CODE,
+  KILL_SWITCH_ACTIVE_MESSAGE,
   MAX_BACKTEST_BARS,
   QUANT_APPROVAL_TTL_MS,
   QUANT_STRATEGY_DRAFT_TOOL_NAME,
@@ -38,6 +40,7 @@ import {
   type QuantStrategyPlan,
 } from "@chartheart/shared";
 import type { MarketDataService } from "../marketdata/service.js";
+import type { RunControl } from "../control.js";
 import { QuantHttpError } from "./errors.js";
 
 export const DEFAULT_STRATEGY_COST_MODEL = {
@@ -62,6 +65,7 @@ export interface QuantStrategyServiceOptions {
   readonly logger: Logger;
   readonly marketDataService?: MarketDataService;
   readonly enqueueBacktestJob?: QuantBacktestJobEnqueuer;
+  readonly control?: RunControl;
 }
 
 export interface QuantStrategyDraftResult {
@@ -209,6 +213,7 @@ export class QuantStrategyService {
   readonly #logger: Logger;
   readonly #marketDataService: MarketDataService | undefined;
   readonly #enqueueBacktestJob: QuantBacktestJobEnqueuer | undefined;
+  readonly #control: RunControl | undefined;
 
   constructor(options: QuantStrategyServiceOptions) {
     this.#store = options.store;
@@ -217,6 +222,7 @@ export class QuantStrategyService {
     this.#logger = options.logger;
     this.#marketDataService = options.marketDataService;
     this.#enqueueBacktestJob = options.enqueueBacktestJob;
+    this.#control = options.control;
   }
 
   async #appendAudit(
@@ -297,6 +303,13 @@ export class QuantStrategyService {
     readonly rawInput: QuantStrategyDraftInput;
     readonly chartContext: QuantChartContext | null;
   }): Promise<QuantStrategyDraftResult> {
+    if (this.#control !== undefined && (await this.#control.isKillSwitchPaused())) {
+      return {
+        ok: false,
+        code: "dependency_unavailable",
+        message: KILL_SWITCH_ACTIVE_MESSAGE,
+      };
+    }
     const parsedInput = quantStrategyDraftInputSchema.safeParse(input.rawInput);
     if (!parsedInput.success) {
       return {
@@ -924,6 +937,34 @@ export class QuantStrategyService {
         },
       });
       return { approval: mapApproval(denied), backtest: null };
+    }
+    if (this.#control !== undefined && (await this.#control.isKillSwitchPaused())) {
+      await this.#appendAudit({
+        actor: input.actor,
+        action: "quant.backtest.blocked",
+        provider: null,
+        outcome: "denied",
+        occurredAt: nowIso,
+        metadata: {
+          approvalId: current.id,
+          planId: current.planId,
+          ...(current.backtestId === null
+            ? {}
+            : { backtestId: current.backtestId }),
+          runId: current.runId,
+          planHash: current.planHash,
+          argsHash: current.argsHash,
+          toolCallId: current.toolCallId,
+          toolName: current.toolName,
+          failureCode: KILL_SWITCH_ACTIVE_CODE,
+          status: "denied",
+        },
+      });
+      throw new QuantHttpError(
+        423,
+        KILL_SWITCH_ACTIVE_CODE,
+        "The global Kill Switch is active. Backtests are paused; re-enable it manually and request a fresh approval.",
+      );
     }
     if (this.#enqueueBacktestJob === undefined) {
       await this.#auditRejected({

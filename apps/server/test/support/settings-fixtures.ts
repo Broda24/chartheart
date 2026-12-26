@@ -3,11 +3,13 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type {
   AuditEventInput,
   AuditEventRecord,
+  AuditQueryFilters,
+  AuditQueryStore,
   AuditStore,
   ProviderTestOutcome,
   ProviderTestReason,
 } from "@chartheart/shared";
-import { auditEventInputSchema } from "@chartheart/shared";
+import { auditCategoryForAction, auditEventInputSchema } from "@chartheart/shared";
 import type {
   ProviderConfigRecord as DbProviderConfigRecord,
   RecordProviderTestInput,
@@ -20,8 +22,50 @@ import type {
 
 type ProviderConfigRecord = DbProviderConfigRecord;
 
-export interface MemoryAuditStore extends AuditStore {
+export interface MemoryAuditStore extends AuditStore, AuditQueryStore {
   snapshotEvents(): readonly AuditEventRecord[];
+  clear(): void;
+}
+
+function filterAuditEvents(
+  events: readonly AuditEventRecord[],
+  filters: AuditQueryFilters,
+): AuditEventRecord[] {
+  return events
+    .filter((event) => {
+      if (
+        filters.category !== undefined &&
+        auditCategoryForAction(event.action) !== filters.category
+      ) {
+        return false;
+      }
+      if (filters.action !== undefined && event.action !== filters.action) {
+        return false;
+      }
+      if (filters.provider !== undefined && event.provider !== filters.provider) {
+        return false;
+      }
+      if (filters.outcome !== undefined && event.outcome !== filters.outcome) {
+        return false;
+      }
+      if (
+        filters.from !== undefined &&
+        Date.parse(event.occurredAt) < Date.parse(filters.from)
+      ) {
+        return false;
+      }
+      if (
+        filters.to !== undefined &&
+        Date.parse(event.occurredAt) > Date.parse(filters.to)
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .sort((left, right) => {
+      const byTime = Date.parse(right.occurredAt) - Date.parse(left.occurredAt);
+      return byTime !== 0 ? byTime : right.id.localeCompare(left.id);
+    });
 }
 
 export function createMemoryAuditStore(): MemoryAuditStore {
@@ -40,6 +84,23 @@ export function createMemoryAuditStore(): MemoryAuditStore {
         ...event,
         metadata: { ...event.metadata },
       }));
+    },
+    clear(): void {
+      events.length = 0;
+    },
+    async list(filters, limit, offset) {
+      const filtered = filterAuditEvents(events, filters);
+      return {
+        events: filtered.slice(offset, offset + limit),
+        total: filtered.length,
+      };
+    },
+    async exportEvents(filters, limit) {
+      const filtered = filterAuditEvents(events, filters);
+      return {
+        events: filtered.slice(0, limit),
+        truncated: filtered.length > limit,
+      };
     },
   };
 }

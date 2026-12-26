@@ -600,7 +600,7 @@ green on the main PRs.
   rate-limiting and linear trailing-slash fixes; Cosign/SBOM verified in
   release run `51783063318`.
 
-## M3 Quant foundation (tickets 40–44, pre-v0.4.0)
+## M3 Quant Workspace (tickets 40–45, v0.4.0)
 
 Ticket 40 lands the BYOK AI provider registry (DeepSeek direct, optional
 OpenCode Go, OpenAI-compatible, local-only Ollama/vLLM) on AI SDK 7, explicit
@@ -618,9 +618,94 @@ active-chart bars, labelled Vela overlays with clear/undo and safe chart-change
 reset, and additive stub-model E2E coverage. Ticket 44 adds the Pine strategy
 draft/plan card, server-side one-time Approval Gate, isolated network-none
 `pinets-worker` backtest sandbox, authoritative `BacktestRequest`/
-`BacktestResult` contract with golden backtest and chart trade markers. These
-tickets do not bump the package version or publish v0.4.0 release notes; those
-belong to the M3 release ticket 45.
+`BacktestResult` contract with golden backtest and chart trade markers. Ticket
+45 owns Audit viewer/export/retention, the persistent global + per-provider
+Kill Switch, CLI support, E2E coverage and the v0.4.0 release gate
+preparation/version bump.
+
+### Ticket 45 — Audit Log viewer/export/retention, Kill Switch & v0.4.0 gate
+
+- [x] **Audit Log viewer/export**: Admin-only `/audit` page with category
+  (`auth`, `admin`, `provider`, `agent`, `approval`, `backtest`,
+  `kill_switch`, `retention`), action, provider, outcome and ISO date-range
+  filters, bounded pagination, dark/light responsive layouts, loading/empty/
+  error states and escaped fixed-shape metadata rendering (no raw HTML,
+  secrets or raw chat). `GET /api/audit/events` and `GET /api/audit/export`
+  are Admin/no-store protected and honor filters; export is bounded JSON with
+  `application/json; charset=utf-8`, `Content-Disposition: attachment` and
+  `Cache-Control: no-store`. No update/delete Audit HTTP APIs exist; the
+  repository stays insert-only and the Postgres trigger still rejects ordinary
+  UPDATE/DELETE.
+- [x] **Audit coverage and retention**: shared fixed-shape actions/outcomes/
+  metadata extended for auth (setup/login succeeded/failed/throttled/logout/
+  logout_all without passwords/tokens), Kill Switch/provider control,
+  retention and blocked/cancelled Quant/backtest actions. Retention
+  `CHARTHEART_AUDIT_RETENTION_DAYS` defaults to **90** and validates a minimum
+  of **30** (`CHARTHEART_AUDIT_RETENTION_DAYS` wired in app/worker Compose).
+  Workers run a periodic retention job (testable/injected clock) and DB CLI
+  adds `prune-audit [--days N]`; both prune through the controlled
+  `chartheart_prune_audit_events(cutoff)` DB function (migrations `0022`/
+  `0023`, delete-flag only inside the function) and record
+  `audit.retention.pruned` with retentionDays/cutoff/prunedCount metadata.
+- [x] **Persistent global + per-provider Kill Switch**: expand/contract
+  migrations `0020_expand_control_state` / `0021_contract_control_state` add
+  default-off `kill_switch_state` and default-empty `provider_controls`
+  (credentials retained separately in the vault). Admin API
+  `GET /api/control/state`, `POST /api/control/kill-switch`,
+  `POST /api/control/providers/:provider` (session + Origin + Sec-Fetch-Site +
+  CSRF), topbar control/status and paused banner visible across pages,
+  Settings provider Disable/Enable controls. DB CLI adds validated
+  `kill-switch status|enable|disable` and `provider status|disable|enable`
+  with fixed `cli` actor and audit transitions; every transition is audited
+  with actor/provider/outcome and fixed metadata. State survives restart and
+  is only re-enabled manually.
+- [x] **Global pause blocking/abort/cancel**: new Quant chat/model resolution,
+  AI Daily Brief generation (`getCurrent` explicit unavailable reason), Quant
+  tool execution (blocked receipt/audit) and strategy approval/backtest enqueue
+  return explicit `423 kill_switch_active` errors and audit blocked outcomes.
+  Enabling cancels queued/running backtests, approvals and `backtest_run` jobs
+  terminally with `kill_switch_active` (no auto-execution after re-enable;
+  fresh approval required). Active Quant chat and Daily Brief runs abort
+  best-effort via `AbortController` + periodic control-state checks and persist
+  aborted outcomes/audits. The worker refuses/terminates claimed jobs while
+  paused; the running backtest worker checks the Kill Switch while spool
+  polling, writes the existing spool cancel marker (killing the sandbox
+  child), maps/audits cancelled outcomes and preserves the 60 s timeout/cancel
+  contract.
+- [x] **Per-provider disable**: runtime blocks AI calls through
+  `ProviderSettingsService.getProviderRuntime`/connection tests, market-data/
+  quote/background feed calls and macro/background source refresh with explicit
+  `provider_disabled` errors/gaps and no network call; disabled AI providers
+  are excluded from Auto/Local-only model resolution (Local-only never falls
+  back to cloud); disabled data providers remove cached fallback for that
+  provider while other providers, deterministic Charts, Market Pulse sections
+  and native indicators keep working. Encrypted credentials remain stored.
+- [x] **Tests/E2E/security**: shared audit/control/config tests, DB unit +
+  Postgres integration tests (pruning window/minimum, trigger protection,
+  idempotent migrations, control persistence, queued/running cancellation and
+  audit), server unit tests (control routes/CSRF, audit filters/export/access/
+  no mutation APIs, auth audit events without secrets, provider disable runtime
+  and market/macro/feed no-network gaps, Kill Switch chat/brief/tool/approval
+  blocking and active-run abort), worker tests (paused refusal/termination,
+  spool cancel marker/timeout preservation, cancelled audit, retention
+  scheduler) and web tests (Audit page states/escaped metadata, disabled
+  provider card, paused notices, nav/banner markup). New Playwright
+  `e2e/kill-switch-audit.spec.ts` sorts after `e2e/auth.spec.ts` and covers
+  unauthenticated access, Audit filters/export/no secrets, UI/CLI Kill Switch
+  toggle + reload persistence, blocked Quant/backtest, charts/Market Pulse
+  availability, provider disable credential retention and cleanup/reset so
+  later specs are unaffected. Safe default-off/control-state and Audit
+  read/export checks extended in `compose-smoke.mjs` and
+  `verify-release-install.mjs` without destabilizing smoke.
+- [x] **v0.4.0 release gate preparation**: version **0.4.0** across root and
+  workspace manifests (`services/pinets-worker`), `addons/pinets/package.json`
+  + lockfile version fields, `deploy/Dockerfile`, `addons/pinets/Dockerfile`,
+  `compose.release.yaml` defaults/comments, `compose.yaml` add-on build arg,
+  `apps/server/src/pinets/constants.ts` version/source URL and version tests;
+  `docs/releases/v0.4.0.md` records M3 overview/highlights and all five gate
+  categories honestly (CI/release digest evidence recorded during release, no
+  false release claim); README and release-gates updated; add-on checks and
+  `node scripts/release-meta.mjs --tag v0.4.0` pass.
 
 - [x] Local gates: `pnpm verify` (typecheck, lint, full Vitest suite, build,
   bundle budget, license boundary, secret scan). Merged ticket 40–43
@@ -818,9 +903,57 @@ belong to the M3 release ticket 45.
     Playwright E2E are verified in CI (`compose-smoke` stays core-only;
     `e2e` starts `--profile pinets`).
 
-- [ ] M3 exit gates (Daily Brief, tools/audit, chart annotations, strategy/
-  approval/backtest, audit viewer/kill switch, v0.4.0 release): ticket 45 owns
-  v0.4.0 version/release notes; remaining M3 tickets still open.
+### M3 exit gates checklist (v0.4.0, tickets 40–45)
+
+All five gate categories are blocking. Local gate evidence for ticket 45 is
+recorded here; CI run IDs, immutable image digest, SBOM/Cosign and clean-host
+release verification are recorded during the v0.4.0 release action.
+
+- [x] **Function**: tickets 40–44 Quant workspace features plus ticket 45
+  Audit Log viewer/filters/JSON export/no mutation APIs, auth audit events,
+  configurable 90-day/minimum-30-day retention with worker periodic job and CLI
+  `prune-audit`, persistent global/per-provider Kill Switch with API/UI/CLI,
+  blocking + active-run abort + queued/running backtest/job cancellation with
+  spool cancel marker and 60 s timeout preserved, per-provider disable at
+  runtime with structured `provider_disabled` gaps/errors and no network calls,
+  charts/Market Pulse/deterministic features remaining available. Covered by
+  shared/DB/server/worker/web tests, Postgres integration tests (skipped locally
+  without `CHARTHEART_TEST_DATABASE_URL`), `e2e/kill-switch-audit.spec.ts` and
+  extended `compose-smoke`/`verify-release-install` checks; Docker Postgres/E2E
+  jobs run in CI.
+- [x] **Design**: Audit page, topbar Kill Switch control/status, paused banner,
+  Settings disabled-provider badges/Enable controls and Quant/Daily Brief
+  paused notices use existing dark/light tokens, accessible labels/ARIA and
+  responsive layouts without horizontal overflow at 1366×768 and 1920×1080;
+  web component tests and new E2E assertions cover states, and existing design
+  gate remains in CI E2E.
+- [x] **Performance**: bundle budgets remain enforced (`pnpm bundle-budget`:
+  shell + Market Pulse ≤300,000 B gzip; lazy Chart route ≤650,000 B gzip);
+  ticket 45 adds no new dependency and the Audit page stays in the shell
+  budget (local v0.4.0 build: shell + Market Pulse **132,986 B** gzip, lazy
+  Chart route **559,604 B** gzip); Kill Switch checks are bounded timers
+  cleared at run end and disabled providers avoid network calls; existing
+  warm-cache Market Pulse ≤2.5 s, Chart ≤3.0 s and ≥55 fps gates remain in
+  `e2e/performance.spec.ts`; container caps remain 2,048 MB core / 2,816 MB
+  optional add-on profile.
+- [x] **Security**: Audit routes are Admin/no-store, export uses
+  attachment/content-type/no-store, query store is read-only and no
+  update/delete APIs exist; append-only trigger protects ordinary UPDATE/DELETE
+  while controlled retention function is the only prune path; auth audit
+  events omit passwords/tokens; control mutations require Origin/Sec-Fetch-Site/
+  CSRF and audit every transition; provider disable retains encrypted vault
+  rows and blocks calls before network/decryption; no secrets/raw chat in
+  audit/export/logs/DOM; existing M0/M1/M2 auth/vault/CSRF/AGPL-boundary/
+  secret-scan gates remain; add-on AGPL separation remains unchanged (core
+  manifests/lock/SBOM/image Pine-free).
+- [x] **Operations**: version **0.4.0** across manifests/add-on/Dockerfiles/
+  Compose/constants; `CHARTHEART_AUDIT_RETENTION_DAYS` wired in app/worker;
+  migrations `0020`–`0023` idempotent expand/contract; DB CLI commands
+  documented; `node scripts/release-meta.mjs --tag v0.4.0` passes; add-on
+  `npm ci && npm run typecheck && npm test` passes; `compose-smoke` and
+  `verify-release-install` add safe default-off control-state/Audit checks;
+  `docs/releases/v0.4.0.md`, README and release-gates updated honestly with
+  release evidence pending the release action.
 
 ## Operations
 
@@ -863,10 +996,10 @@ pnpm verify                    # typecheck, lint, test, build, bundle budget, li
 (cd addons/pinets && npm ci && npm run typecheck && npm test)  # AGPL add-on build/checks/budgets
 pnpm test:e2e                  # Playwright E2E + design gate against Compose stack (CI: --profile pinets)
 node scripts/compose-smoke.mjs # core-only full stack smoke on Docker host (CI compose-smoke)
-node scripts/verify-pinets-image.mjs --image chartheart-pinets:local --expected-version 0.3.0 --port 18090
-node scripts/check-sbom-boundary.mjs --mode core --file chartheart-0.3.0.spdx.json
-node scripts/check-sbom-boundary.mjs --mode addon --file chartheart-pinets-0.3.0.spdx.json
-node scripts/release-meta.mjs --tag v0.3.0
+node scripts/verify-pinets-image.mjs --image chartheart-pinets:local --expected-version 0.4.0 --port 18090
+node scripts/check-sbom-boundary.mjs --mode core --file chartheart-0.4.0.spdx.json
+node scripts/check-sbom-boundary.mjs --mode addon --file chartheart-pinets-0.4.0.spdx.json
+node scripts/release-meta.mjs --tag v0.4.0
 node scripts/verify-github-hardening.mjs --repo Broda24/chartheart --expect-visibility public
-gh workflow run verify-release.yml -f image_ref=ghcr.io/broda24/chartheart@sha256:<v0.3.0-core-digest>
+gh workflow run verify-release.yml -f image_ref=ghcr.io/broda24/chartheart@sha256:<v0.4.0-core-digest>
 ```

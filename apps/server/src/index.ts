@@ -19,12 +19,21 @@ import {
   APP_NAME,
   createLogger,
   healthResponseSchema,
+  type AuditQueryStore,
   type AuditStore,
   type AuthRuntimeConfig,
+  type CancelledBacktestRecord,
+  type ControlStore,
   type HealthResponse,
   type Logger,
 } from "@chartheart/shared";
+import { registerAuditRoutes } from "./audit-routes.js";
 import { registerAuth } from "./auth.js";
+import {
+  ControlService,
+  createInMemoryControlStore,
+  registerControlRoutes,
+} from "./control.js";
 import type { MarketQuoteFeed } from "./market/feed.js";
 import { registerMarketRoutes } from "./market/routes.js";
 import { registerMacroRoutes } from "./macro/routes.js";
@@ -48,6 +57,20 @@ import { registerQuantStrategyRoutes } from "./quant/strategy-routes.js";
 import { ProviderSettingsService, registerSettingsRoutes } from "./settings.js";
 
 export const SERVER_SERVICE_ID = "app" as const;
+
+export {
+  ControlService,
+  createInMemoryControlStore,
+  registerControlRoutes,
+  type ControlRoutesOptions,
+  type ControlServiceOptions,
+  type KillSwitchUpdateResult,
+  type RunControl,
+} from "./control.js";
+export {
+  registerAuditRoutes,
+  type AuditRoutesOptions,
+} from "./audit-routes.js";
 
 export { CoinbaseQuoteError, createCoinbaseQuoteAdapter } from "./market/coinbase.js";
 export type {
@@ -233,6 +256,12 @@ export interface BuildServerOptions {
   readonly authConfig: AuthRuntimeConfig;
   readonly vaultStore: SecretVaultStore;
   readonly auditStore: AuditStore;
+  readonly auditQueryStore?: AuditQueryStore;
+  readonly controlStore?: ControlStore;
+  readonly cancelBacktests?: (input: {
+    readonly now: string;
+    readonly actor: string;
+  }) => Promise<readonly CancelledBacktestRecord[]>;
   readonly vaultKeyFile?: string;
   readonly readKeyFile?: (path: string) => string;
   readonly providerTransport?: ProviderTransport;
@@ -316,12 +345,25 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
     store: options.authStore,
     config: options.authConfig,
     clock,
+    auditStore: options.auditStore,
+  });
+
+  const controlStore = options.controlStore ?? createInMemoryControlStore();
+  const controlService = new ControlService({
+    controlStore,
+    auditStore: options.auditStore,
+    clock,
+    logger,
+    ...(options.cancelBacktests === undefined
+      ? {}
+      : { cancelBacktests: options.cancelBacktests }),
   });
 
   const settingsService = new ProviderSettingsService({
     vaultStore: options.vaultStore,
     auditStore: options.auditStore,
     clock,
+    controlStore,
     ...(options.vaultKeyFile === undefined ? {} : { vaultKeyFile: options.vaultKeyFile }),
     ...(options.readKeyFile === undefined ? {} : { readKeyFile: options.readKeyFile }),
     ...(options.providerTransport === undefined
@@ -329,6 +371,15 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
       : { transport: options.providerTransport }),
   });
   registerSettingsRoutes(app, settingsService);
+  registerControlRoutes(app, { controlService, settingsService, logger });
+
+  if (options.auditQueryStore !== undefined) {
+    registerAuditRoutes(app, {
+      queryStore: options.auditQueryStore,
+      clock,
+      logger,
+    });
+  }
 
   if (options.marketFeed !== undefined) {
     registerMarketRoutes(app, {
@@ -378,6 +429,7 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
       ...(options.enqueueBacktestJob === undefined
         ? {}
         : { enqueueBacktestJob: options.enqueueBacktestJob }),
+      control: controlService,
     });
     registerQuantStrategyRoutes(app, {
       service: quantStrategyService,
@@ -407,6 +459,7 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
       ...(quantStrategyService === undefined
         ? {}
         : { strategyService: quantStrategyService }),
+      control: controlService,
     });
     registerQuantRoutes(app, { service: quantChatService, logger });
   }
@@ -427,6 +480,7 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
       ...(options.macroRegimeService === undefined
         ? {}
         : { macroRegimeService: options.macroRegimeService }),
+      control: controlService,
     });
     registerQuantDailyBriefRoutes(app, {
       service: dailyBriefService,

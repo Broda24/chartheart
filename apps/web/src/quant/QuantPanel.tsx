@@ -153,6 +153,7 @@ export function QuantPanel({
   onClose,
   onRefreshSession,
   onNavigate,
+  killSwitchPaused = false,
 }: {
   readonly csrfToken?: string;
   readonly context: QuantChartContext;
@@ -161,6 +162,7 @@ export function QuantPanel({
   readonly onClose: () => void;
   readonly onRefreshSession?: () => Promise<void>;
   readonly onNavigate?: (to: string) => void;
+  readonly killSwitchPaused?: boolean;
 }): ReactElement {
   const [loadState, setLoadState] = useState<PanelLoadState>({
     kind: "loading",
@@ -1006,6 +1008,17 @@ export function QuantPanel({
           </button>
         </div>
       </header>
+
+      {killSwitchPaused ? (
+        <p
+          className="alert alert-warn quant-kill-switch"
+          role="status"
+          data-testid="quant-kill-switch-notice"
+        >
+          Global Kill Switch active: new Quant runs, tool execution and
+          backtests are paused. Re-enable it manually to continue.
+        </p>
+      ) : null}
 
       {loadState.kind === "ready" ? (
         <div className="quant-model-row">

@@ -31,6 +31,7 @@ class FakeQueue implements WorkerQueuePort {
   readonly jobs: JobRecord[];
   readonly completed: Array<{ job: JobRecord; workerId: string; result: unknown }> = [];
   readonly failed: Array<{ job: JobRecord; workerId: string; errorMessage: string }> = [];
+  readonly cancelled: Array<{ job: JobRecord; workerId: string; errorMessage: string }> = [];
 
   constructor(jobs: JobRecord[]) {
     this.jobs = [...jobs];
@@ -47,6 +48,11 @@ class FakeQueue implements WorkerQueuePort {
 
   fail(job: JobRecord, workerId: string, errorMessage: string): Promise<void> {
     this.failed.push({ job, workerId, errorMessage });
+    return Promise.resolve();
+  }
+
+  cancel(job: JobRecord, workerId: string, errorMessage: string): Promise<void> {
+    this.cancelled.push({ job, workerId, errorMessage });
     return Promise.resolve();
   }
 }
@@ -117,6 +123,83 @@ function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
   });
 }
 
+describe("worker Kill Switch behaviour", () => {
+  it("refuses to claim jobs while paused", async () => {
+    const job = makeJob();
+    const queue = new FakeQueue([job]);
+
+    const outcome = await processNextJob(
+      queue,
+      "worker-1",
+      undefined,
+      { isPaused: () => Promise.resolve(true) },
+    );
+
+    expect(outcome).toEqual({ kind: "idle" });
+    expect(queue.jobs).toHaveLength(1);
+    expect(queue.completed).toEqual([]);
+    expect(queue.failed).toEqual([]);
+    expect(queue.cancelled).toEqual([]);
+  });
+
+  it("terminates a claimed job when the Kill Switch becomes active", async () => {
+    const job = makeJob();
+    const queue = new FakeQueue([job]);
+    let pausedChecks = 0;
+    const outcome = await processNextJob(
+      queue,
+      "worker-1",
+      undefined,
+      {
+        isPaused: () => {
+          pausedChecks += 1;
+          return Promise.resolve(pausedChecks >= 2);
+        },
+      },
+    );
+
+    expect(outcome).toEqual({
+      kind: "failed",
+      job,
+      errorMessage: "kill_switch_active",
+    });
+    expect(queue.cancelled).toEqual([
+      { job, workerId: "worker-1", errorMessage: "kill_switch_active" },
+    ]);
+    expect(queue.completed).toEqual([]);
+    expect(queue.failed).toEqual([]);
+  });
+
+  it("hands a claimed backtest job to its handler with paused context so the backtest row is cancelled", async () => {
+    const job = makeJob({ type: "backtest_run", payload: {} });
+    const queue = new FakeQueue([job]);
+    const handlerCalls: Array<{ readonly workerId: string; readonly paused?: boolean }> = [];
+    let pausedChecks = 0;
+    const outcome = await processNextJob(
+      queue,
+      "worker-1",
+      {
+        backtest_run: (payload, context) => {
+          void payload;
+          handlerCalls.push(context);
+          return Promise.reject(new Error("kill_switch_active: cancelled"));
+        },
+      },
+      {
+        isPaused: () => {
+          pausedChecks += 1;
+          return Promise.resolve(pausedChecks >= 2);
+        },
+      },
+    );
+
+    expect(outcome.kind).toBe("failed");
+    expect(handlerCalls).toEqual([{ workerId: "worker-1", paused: true }]);
+    expect(queue.failed).toHaveLength(1);
+    expect(queue.failed[0]?.errorMessage).toContain("kill_switch_active");
+  });
+});
+
 describe("worker runtime heartbeat and shutdown", () => {
   it("drains a job, sends heartbeats and stops cleanly", async () => {
     const job = makeJob();
@@ -183,6 +266,9 @@ describe("worker runtime heartbeat and shutdown", () => {
         return Promise.reject(new Error("not used"));
       },
       fail() {
+        return Promise.reject(new Error("not used"));
+      },
+      cancel() {
         return Promise.reject(new Error("not used"));
       },
     };

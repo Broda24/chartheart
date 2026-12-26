@@ -15,6 +15,7 @@ function settingsWith(
     string,
     {
       readonly configured: boolean;
+      readonly disabled?: boolean;
       readonly state?:
         | "available"
         | "configured"
@@ -63,6 +64,7 @@ function settingsWith(
       testable: definition.testable,
       state,
       configured,
+      disabled: override?.disabled ?? false,
       stored: { fields: [], keyVersions: [], updatedAt: null },
       config: { baseUrl: override?.baseUrl ?? null },
       models: [...(override?.models ?? [])],

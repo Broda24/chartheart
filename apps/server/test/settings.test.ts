@@ -159,6 +159,7 @@ async function createHarness(options: HarnessOptions = {}): Promise<TestHarness>
   expect(login.statusCode).toBe(200);
   const cookie = String(login.headers["set-cookie"] ?? "").split(";")[0] ?? "";
   expect(cookie.startsWith(`${SESSION_COOKIE_NAME}=`)).toBe(true);
+  auditStore.clear();
   return {
     app,
     vaultStore,

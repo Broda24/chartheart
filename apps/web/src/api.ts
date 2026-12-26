@@ -84,6 +84,7 @@ export interface ProviderStatus {
     | "missing_configuration"
     | "locked";
   readonly configured: boolean;
+  readonly disabled: boolean;
   readonly stored: {
     readonly fields: readonly string[];
     readonly keyVersions: readonly number[];
@@ -461,6 +462,7 @@ function parseProviderStatus(value: unknown): ProviderStatus | null {
       String(value.state),
     ) ||
     typeof value.configured !== "boolean" ||
+    typeof value.disabled !== "boolean" ||
     !isRecord(value.stored) ||
     parseStringArray(value.stored.fields) === null ||
     parseNumberArray(value.stored.keyVersions) === null ||
@@ -496,6 +498,7 @@ function parseProviderStatus(value: unknown): ProviderStatus | null {
     testable: value.testable,
     state: value.state as ProviderStatus["state"],
     configured: value.configured,
+    disabled: value.disabled,
     stored: {
       fields: parseStringArray(stored.fields) ?? [],
       keyVersions: parseNumberArray(stored.keyVersions) ?? [],
@@ -700,6 +703,329 @@ export async function fetchNewsCalendar(): Promise<NewsCalendarSnapshot> {
     );
   }
   return snapshot;
+}
+
+export interface KillSwitchState {
+  readonly paused: boolean;
+  readonly updatedAt: string;
+  readonly updatedBy: string;
+}
+
+export interface ProviderControlState {
+  readonly provider: string;
+  readonly disabled: boolean;
+  readonly updatedAt: string;
+  readonly updatedBy: string;
+}
+
+export interface ControlStateResponse {
+  readonly schemaVersion: 1;
+  readonly killSwitch: KillSwitchState;
+  readonly providers: readonly ProviderControlState[];
+}
+
+export interface KillSwitchUpdateResponse {
+  readonly schemaVersion: 1;
+  readonly killSwitch: KillSwitchState;
+  readonly cancelledBacktests: number;
+}
+
+export interface ProviderControlUpdateResponse {
+  readonly schemaVersion: 1;
+  readonly provider: ProviderStatus;
+  readonly control: ProviderControlState;
+}
+
+function parseKillSwitchState(value: unknown): KillSwitchState | null {
+  if (
+    !isRecord(value) ||
+    typeof value.paused !== "boolean" ||
+    typeof value.updatedAt !== "string" ||
+    typeof value.updatedBy !== "string"
+  ) {
+    return null;
+  }
+  return {
+    paused: value.paused,
+    updatedAt: value.updatedAt,
+    updatedBy: value.updatedBy,
+  };
+}
+
+function parseProviderControlState(value: unknown): ProviderControlState | null {
+  if (
+    !isRecord(value) ||
+    typeof value.provider !== "string" ||
+    typeof value.disabled !== "boolean" ||
+    typeof value.updatedAt !== "string" ||
+    typeof value.updatedBy !== "string"
+  ) {
+    return null;
+  }
+  return {
+    provider: value.provider,
+    disabled: value.disabled,
+    updatedAt: value.updatedAt,
+    updatedBy: value.updatedBy,
+  };
+}
+
+function invalidControlResponse(): ApiError {
+  return new ApiError(
+    0,
+    "invalid_response",
+    "The Chartheart API returned an unexpected control state response.",
+  );
+}
+
+export async function fetchControlState(): Promise<ControlStateResponse> {
+  const body = await requestJson("/api/control/state", { method: "GET" });
+  if (!isRecord(body) || body.schemaVersion !== 1 || !Array.isArray(body.providers)) {
+    throw invalidControlResponse();
+  }
+  const killSwitch = parseKillSwitchState(body.killSwitch);
+  const providers = body.providers.map(parseProviderControlState);
+  if (killSwitch === null || providers.some((entry) => entry === null)) {
+    throw invalidControlResponse();
+  }
+  return {
+    schemaVersion: 1,
+    killSwitch,
+    providers: providers as ProviderControlState[],
+  };
+}
+
+export async function updateKillSwitch(
+  paused: boolean,
+  csrfToken: string,
+): Promise<KillSwitchUpdateResponse> {
+  const body = await requestJson("/api/control/kill-switch", {
+    method: "POST",
+    headers: { "x-csrf-token": csrfToken },
+    body: JSON.stringify({ paused }),
+  });
+  if (
+    !isRecord(body) ||
+    body.schemaVersion !== 1 ||
+    typeof body.cancelledBacktests !== "number"
+  ) {
+    throw invalidControlResponse();
+  }
+  const killSwitch = parseKillSwitchState(body.killSwitch);
+  if (killSwitch === null) {
+    throw invalidControlResponse();
+  }
+  return {
+    schemaVersion: 1,
+    killSwitch,
+    cancelledBacktests: body.cancelledBacktests,
+  };
+}
+
+export async function updateProviderControl(
+  providerId: string,
+  disabled: boolean,
+  csrfToken: string,
+): Promise<ProviderControlUpdateResponse> {
+  const body = await requestJson(
+    `/api/control/providers/${encodeURIComponent(providerId)}`,
+    {
+      method: "POST",
+      headers: { "x-csrf-token": csrfToken },
+      body: JSON.stringify({ disabled }),
+    },
+  );
+  if (!isRecord(body) || body.schemaVersion !== 1) {
+    throw invalidControlResponse();
+  }
+  const provider = parseProviderStatus(body.provider);
+  const control = parseProviderControlState(body.control);
+  if (provider === null || control === null) {
+    throw invalidControlResponse();
+  }
+  return { schemaVersion: 1, provider, control };
+}
+
+export interface AuditEvent {
+  readonly id: string;
+  readonly actor: string;
+  readonly action: string;
+  readonly provider: string | null;
+  readonly outcome: string;
+  readonly occurredAt: string;
+  readonly metadata: Readonly<Record<string, unknown>>;
+}
+
+export interface AuditQueryFilters {
+  readonly category?: string;
+  readonly action?: string;
+  readonly provider?: string;
+  readonly outcome?: string;
+  readonly from?: string;
+  readonly to?: string;
+}
+
+export interface AuditListResponse {
+  readonly schemaVersion: 1;
+  readonly events: readonly AuditEvent[];
+  readonly total: number;
+  readonly limit: number;
+  readonly offset: number;
+}
+
+export interface AuditExportResponse {
+  readonly schemaVersion: 1;
+  readonly exportedAt: string;
+  readonly count: number;
+  readonly truncated: boolean;
+  readonly events: readonly AuditEvent[];
+}
+
+function parseAuditEvent(value: unknown): AuditEvent | null {
+  if (
+    !isRecord(value) ||
+    typeof value.id !== "string" ||
+    typeof value.actor !== "string" ||
+    typeof value.action !== "string" ||
+    (value.provider !== null && typeof value.provider !== "string") ||
+    typeof value.outcome !== "string" ||
+    typeof value.occurredAt !== "string" ||
+    !isRecord(value.metadata)
+  ) {
+    return null;
+  }
+  return {
+    id: value.id,
+    actor: value.actor,
+    action: value.action,
+    provider: value.provider,
+    outcome: value.outcome,
+    occurredAt: value.occurredAt,
+    metadata: value.metadata,
+  };
+}
+
+function auditQueryString(
+  filters: AuditQueryFilters,
+  extra: Record<string, string | number | undefined> = {},
+): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries({ ...filters, ...extra })) {
+    if (value !== undefined && String(value).length > 0) {
+      params.set(key, String(value));
+    }
+  }
+  const query = params.toString();
+  return query.length > 0 ? `?${query}` : "";
+}
+
+export async function fetchAuditEvents(
+  filters: AuditQueryFilters,
+  options: { readonly limit: number; readonly offset: number },
+): Promise<AuditListResponse> {
+  const body = await requestJson(
+    `/api/audit/events${auditQueryString(filters, options)}`,
+    { method: "GET" },
+  );
+  if (
+    !isRecord(body) ||
+    body.schemaVersion !== 1 ||
+    !Array.isArray(body.events) ||
+    typeof body.total !== "number" ||
+    typeof body.limit !== "number" ||
+    typeof body.offset !== "number"
+  ) {
+    throw new ApiError(
+      0,
+      "invalid_response",
+      "The Chartheart API returned an unexpected Audit Log response.",
+    );
+  }
+  const events = body.events.map(parseAuditEvent);
+  if (events.some((event) => event === null)) {
+    throw new ApiError(
+      0,
+      "invalid_response",
+      "The Chartheart API returned an invalid Audit Log event.",
+    );
+  }
+  return {
+    schemaVersion: 1,
+    events: events as AuditEvent[],
+    total: body.total,
+    limit: body.limit,
+    offset: body.offset,
+  };
+}
+
+export async function exportAuditEvents(
+  filters: AuditQueryFilters,
+): Promise<{ readonly filename: string; readonly text: string; readonly response: AuditExportResponse }> {
+  let response: Response;
+  try {
+    response = await fetch(`/api/audit/export${auditQueryString(filters)}`, {
+      method: "GET",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { accept: "application/json" },
+    });
+  } catch {
+    throw new ApiError(
+      0,
+      "network_error",
+      "Cannot reach the Chartheart API. Check that the app service is running, then try again.",
+    );
+  }
+  if (!response.ok) {
+    throw await parseApiErrorResponse(response);
+  }
+  const disposition = response.headers.get("content-disposition") ?? "";
+  const match = /filename="([A-Za-z0-9._-]+)"/.exec(disposition);
+  const filename = match?.[1] ?? "chartheart-audit.json";
+  const text = await response.text();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new ApiError(
+      response.status,
+      "invalid_response",
+      "The Chartheart API returned an unreadable Audit Log export.",
+    );
+  }
+  if (
+    !isRecord(parsed) ||
+    parsed.schemaVersion !== 1 ||
+    !Array.isArray(parsed.events) ||
+    typeof parsed.count !== "number" ||
+    typeof parsed.truncated !== "boolean" ||
+    typeof parsed.exportedAt !== "string"
+  ) {
+    throw new ApiError(
+      response.status,
+      "invalid_response",
+      "The Chartheart API returned an unexpected Audit Log export.",
+    );
+  }
+  const events = parsed.events.map(parseAuditEvent);
+  if (events.some((event) => event === null)) {
+    throw new ApiError(
+      response.status,
+      "invalid_response",
+      "The Chartheart API returned an invalid Audit Log export event.",
+    );
+  }
+  return {
+    filename,
+    text,
+    response: {
+      schemaVersion: 1,
+      exportedAt: parsed.exportedAt,
+      count: parsed.count,
+      truncated: parsed.truncated,
+      events: events as AuditEvent[],
+    },
+  };
 }
 
 export async function logoutAllSessions(

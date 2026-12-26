@@ -85,6 +85,8 @@ describe("Chartheart web auth screens", () => {
     expect(html).toContain('aria-label="Switch to light theme"');
     expect(html).toContain("Session active");
     expect(html).toContain('href="/settings"');
+    expect(html).toContain('href="/audit"');
+    expect(html).toContain('data-testid="kill-switch-control"');
     expect(html).toContain('aria-label="Primary"');
   });
 
@@ -106,5 +108,23 @@ describe("Chartheart web auth screens", () => {
     expect(html).toContain('aria-current="page"');
     expect(html).toContain("Settings");
     expect(html).toContain('href="/settings"');
+  });
+
+  it("renders the protected Audit route inside the workspace shell", () => {
+    const html = renderToStaticMarkup(
+      <WorkspaceShell
+        session={session}
+        theme="dark"
+        onToggleTheme={() => undefined}
+        onLogout={noop}
+        onLogoutAll={noop}
+        onRefreshSession={noop}
+        path="/audit"
+      />,
+    );
+    expect(html).toContain("Audit Log");
+    expect(html).toContain('href="/audit"');
+    expect(html).toContain('aria-current="page"');
+    expect(html).toContain("Loading Audit Log events");
   });
 });

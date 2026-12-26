@@ -175,6 +175,38 @@ describe("expand/contract migration plan", () => {
     expect(contract?.sql).toMatch(/status IN \('queued', 'running', 'succeeded', 'failed'\)/);
   });
 
+  it("describes the versioned 0020–0023 Kill Switch, provider control and audit retention migrations", () => {
+    const expandControl = MIGRATIONS.find(
+      (migration) => migration.id === "0020_expand_control_state",
+    );
+    const contractControl = MIGRATIONS.find(
+      (migration) => migration.id === "0021_contract_control_state",
+    );
+    const expandRetention = MIGRATIONS.find(
+      (migration) => migration.id === "0022_expand_audit_retention",
+    );
+    const contractRetention = MIGRATIONS.find(
+      (migration) => migration.id === "0023_contract_audit_retention",
+    );
+    expect(expandControl?.phase).toBe("expand");
+    expect(expandControl?.sql).toMatch(/CREATE TABLE IF NOT EXISTS kill_switch_state/);
+    expect(expandControl?.sql).toMatch(/paused boolean NOT NULL DEFAULT false/);
+    expect(expandControl?.sql).toMatch(/CREATE TABLE IF NOT EXISTS provider_controls/);
+    expect(expandControl?.sql).toMatch(/disabled boolean NOT NULL DEFAULT false/);
+    expect(expandControl?.sql).toMatch(/ON CONFLICT \(id\) DO NOTHING/);
+    expect(contractControl?.phase).toBe("contract");
+    expect(contractControl?.sql).toMatch(/kill_switch_state_singleton_check/);
+    expect(contractControl?.sql).toMatch(/provider_controls_provider_check/);
+    expect(expandRetention?.phase).toBe("expand");
+    expect(expandRetention?.sql).toMatch(/chartheart_prune_audit_events/);
+    expect(expandRetention?.sql).toMatch(/chartheart\.audit_retention/);
+    expect(expandRetention?.sql).toMatch(/TG_OP = 'DELETE'/);
+    expect(expandRetention?.sql).toMatch(/CREATE INDEX IF NOT EXISTS audit_events_action_occurred_idx/);
+    expect(contractRetention?.phase).toBe("contract");
+    expect(contractRetention?.sql).toMatch(/audit_events_provider_check/);
+    expect(contractRetention?.sql).toMatch(/audit_events_actor_check/);
+  });
+
   it("plans only migrations that are not yet recorded", () => {
     const allIds = MIGRATIONS.map((migration) => migration.id);
     expect(planMigrations(new Set()).map((migration) => migration.id)).toEqual(allIds);

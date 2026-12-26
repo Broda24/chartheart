@@ -1,10 +1,13 @@
 import { z } from "zod";
 import {
+  PROVIDER_DISABLED_CODE,
   macroObservedValueSchema,
   macroReleaseItemSchema,
+  type ControlStore,
   type Logger,
   type MacroRegimeSnapshot,
   type NewsCalendarSnapshot,
+  type ProviderId,
 } from "@chartheart/shared";
 import type { MacroCacheStore } from "@chartheart/db";
 import {
@@ -21,7 +24,11 @@ import {
   DEFAULT_MACRO_REFRESH_MS,
   type MacroEndpoints,
 } from "./config.js";
-import { fetchMacroSource, type MacroSourcesContext } from "./sources.js";
+import {
+  fetchMacroSource,
+  macroSourceLabel,
+  type MacroSourcesContext,
+} from "./sources.js";
 import {
   DEFAULT_MACRO_SECRETS,
   MACRO_SOURCE_IDS,
@@ -48,7 +55,18 @@ export interface MacroRegimeServiceOptions {
   readonly cacheStore?: MacroCacheStore;
   readonly refreshMs?: number;
   readonly loadSecrets?: () => Promise<MacroSecretResolution>;
+  readonly controlStore?: Pick<ControlStore, "isProviderDisabled">;
 }
+
+const MACRO_SOURCE_PROVIDERS: Readonly<Record<MacroSourceId, ProviderId>> = {
+  treasury: "treasury",
+  fed_h10: "fed_h10",
+  bls: "bls",
+  bea: "bea",
+  rss: "rss",
+  fear_greed: "fear_greed",
+  deribit: "deribit",
+};
 
 function safeFallbackFailure(error: unknown): MacroSourceFailure {
   const name = error instanceof Error ? error.name : "";
@@ -81,6 +99,7 @@ export class MacroRegimeService {
   readonly #cacheStore: MacroCacheStore | undefined;
   readonly #refreshMs: number;
   readonly #loadSecrets: () => Promise<MacroSecretResolution>;
+  readonly #controlStore: Pick<ControlStore, "isProviderDisabled"> | undefined;
   #snapshot: MacroRegimeSnapshot | null = null;
   #calendar: NewsCalendarSnapshot | null = null;
   #snapshotAtMs: number | null = null;
@@ -98,6 +117,7 @@ export class MacroRegimeService {
     this.#refreshMs = options.refreshMs ?? DEFAULT_MACRO_REFRESH_MS;
     this.#loadSecrets =
       options.loadSecrets ?? (() => Promise.resolve(DEFAULT_MACRO_SECRETS));
+    this.#controlStore = options.controlStore;
   }
 
   get refreshMs(): number {
@@ -263,7 +283,10 @@ export class MacroRegimeService {
         fromCache: false,
       };
     }
-    const cached = await this.#loadCachedPayload(sourceId);
+    const cached =
+      result.failure.reason === "provider_disabled"
+        ? null
+        : await this.#loadCachedPayload(sourceId);
     if (cached !== null) {
       return {
         sourceId,
@@ -310,6 +333,26 @@ export class MacroRegimeService {
       MACRO_SOURCE_IDS.map(async (sourceId) => {
         const sourceStartedMs = this.#clock().getTime();
         try {
+          if (
+            this.#controlStore !== undefined &&
+            (await this.#controlStore.isProviderDisabled(
+              MACRO_SOURCE_PROVIDERS[sourceId],
+            ))
+          ) {
+            return {
+              sourceId,
+              result: {
+                ok: false as const,
+                failure: {
+                  reason: PROVIDER_DISABLED_CODE,
+                  message: `${macroSourceLabel(sourceId)} is disabled in Settings. Re-enable it to use this provider.`,
+                  retryable: false,
+                  retryAfterSeconds: null,
+                },
+              },
+              durationMs: 0,
+            };
+          }
           const result = await fetchMacroSource(sourceId, context);
           const durationMs =
             Number.isFinite(sourceStartedMs) && Number.isFinite(this.#clock().getTime())

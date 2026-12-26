@@ -1995,6 +1995,7 @@ export interface QuantToolSessionRuntime {
   readonly includeApprovalTools?: boolean;
   /** Set false for internal snapshot reads that should not emit tool audit rows. */
   readonly auditToolCalls?: boolean;
+  readonly isKillSwitchPaused?: () => Promise<boolean>;
 }
 
 export interface QuantToolSession {
@@ -2259,6 +2260,25 @@ export class QuantToolRegistry {
       }
       const argsHash = hashArguments(parsedInput.data);
       const argsSummary = summarizeValidatedArgs(parsedInput.data);
+      if (
+        runtime.isKillSwitchPaused !== undefined &&
+        (await runtime.isKillSwitchPaused())
+      ) {
+        return finishRejected({
+          rawCallId: toolCallId,
+          safeName,
+          toolClass: "auto",
+          status: "blocked",
+          error: {
+            code: "kill_switch_active",
+            message:
+              "The global Kill Switch is active; tool execution is blocked.",
+          },
+          argsHash,
+          argsSummary,
+          durationMs: 0,
+        });
+      }
       if (options.abortSignal?.aborted === true) {
         return finishRejected({
           rawCallId: toolCallId,
@@ -2424,6 +2444,25 @@ export class QuantToolRegistry {
       }
       const argsHash = hashArguments(parsedInput.data);
       const argsSummary = summarizeValidatedArgs(parsedInput.data);
+      if (
+        runtime.isKillSwitchPaused !== undefined &&
+        (await runtime.isKillSwitchPaused())
+      ) {
+        return finishRejected({
+          rawCallId: toolCallId,
+          safeName,
+          toolClass: "approval",
+          status: "blocked",
+          error: {
+            code: "kill_switch_active",
+            message:
+              "The global Kill Switch is active; tool execution is blocked.",
+          },
+          argsHash,
+          argsSummary,
+          durationMs: 0,
+        });
+      }
       if (options.abortSignal?.aborted === true) {
         return finishRejected({
           rawCallId: toolCallId,

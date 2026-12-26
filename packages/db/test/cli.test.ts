@@ -46,6 +46,33 @@ describe("db CLI reset-password", () => {
     expect(stdout.join("")).toContain("CHARTHEART_NEW_ADMIN_PASSWORD");
     expect(stdout.join("")).toContain("rotate-secrets");
     expect(stdout.join("")).toContain("CHARTHEART_VAULT_KEY_FILE");
+    expect(stdout.join("")).toContain("kill-switch status");
+    expect(stdout.join("")).toContain("provider disable <provider>");
+    expect(stdout.join("")).toContain("prune-audit [--days N]");
+  });
+
+  it("validates provider ids and retention days before touching the database", async () => {
+    for (const args of [
+      ["provider", "disable", "unknown-provider"],
+      ["provider", "enable", "unknown-provider"],
+      ["provider", "status", "unknown-provider"],
+    ]) {
+      const { io, stderr } = makeIo();
+      expect(await runCli(args, io)).toBe(1);
+      expect(stderr.join("")).toContain("Unknown provider: unknown-provider");
+    }
+
+    const badDays = makeIo();
+    expect(await runCli(["prune-audit", "--days", "10"], badDays.io)).toBe(1);
+    expect(badDays.stderr.join("")).toContain("between 30 and 3650");
+
+    const badArgs = makeIo();
+    expect(await runCli(["prune-audit", "--bogus"], badArgs.io)).toBe(1);
+    expect(badArgs.stderr.join("")).toContain("accepts only --days N");
+
+    const badAction = makeIo();
+    expect(await runCli(["kill-switch", "bogus"], badAction.io)).toBe(1);
+    expect(badAction.stderr.join("")).toContain("status, enable or disable");
   });
 
   it("refuses rotate-secrets arguments before touching the keyring or database", async () => {

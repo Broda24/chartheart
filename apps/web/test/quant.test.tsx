@@ -173,6 +173,16 @@ describe("Quant panel markup and client contracts", () => {
     expect(html).toContain('aria-label="Quant chat panel"');
     expect(html).toContain('aria-label="Ask Quant"');
     expect(html).toContain('data-testid="quant-composer"');
+
+    const paused = renderToStaticMarkup(
+      <QuantPanel
+        context={{ symbol: "BTC-USD", timeframe: "1h", rangePreset: "1M" }}
+        onClose={() => undefined}
+        killSwitchPaused
+      />,
+    );
+    expect(paused).toContain('data-testid="quant-kill-switch-notice"');
+    expect(paused).toContain("Global Kill Switch active");
   });
 
   it("renders assistant provider/model metadata, local badges, streaming and error states", () => {

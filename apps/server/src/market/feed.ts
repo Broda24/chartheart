@@ -3,6 +3,7 @@ import {
   evaluateFreshness,
   quoteSnapshotSchema,
   validateQuoteTimestampOrder,
+  type ControlStore,
   type Logger,
   type MarketQuote,
   type MarketQuoteError,
@@ -25,6 +26,7 @@ export interface MarketQuoteFeedOptions {
   readonly staleAfterMs: number;
   readonly logger: Logger;
   readonly symbol?: QuoteSymbol;
+  readonly controlStore?: Pick<ControlStore, "isProviderDisabled">;
 }
 
 interface StoredQuote {
@@ -96,6 +98,7 @@ export class MarketQuoteFeed {
   readonly #staleAfterMs: number;
   readonly #logger: Logger;
   readonly #symbol: QuoteSymbol;
+  readonly #controlStore: Pick<ControlStore, "isProviderDisabled"> | undefined;
   readonly #listeners = new Set<(snapshot: MarketQuoteSnapshot) => void>();
 
   #lastQuote: StoredQuote | null = null;
@@ -117,6 +120,7 @@ export class MarketQuoteFeed {
     this.#staleAfterMs = options.staleAfterMs;
     this.#logger = options.logger;
     this.#symbol = options.symbol ?? BTC_USD_SYMBOL;
+    this.#controlStore = options.controlStore;
   }
 
   get stopped(): boolean {
@@ -245,6 +249,22 @@ export class MarketQuoteFeed {
   async #attemptPoll(): Promise<FailureDetail | null> {
     if (this.#stopped) {
       return null;
+    }
+    if (
+      this.#controlStore !== undefined &&
+      (await this.#controlStore.isProviderDisabled("coinbase"))
+    ) {
+      const startedMs = this.#clock().getTime();
+      return this.#recordFailure(
+        errorFromCode(
+          "provider_disabled",
+          "provider_disabled",
+          "Coinbase is disabled in Settings. Re-enable it to resume the BTC-USD quote feed.",
+          safeIso(this.#clock),
+          false,
+        ),
+        startedMs,
+      );
     }
     const controller = new AbortController();
     this.#inFlight = controller;

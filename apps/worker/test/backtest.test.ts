@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/require-await -- synchronous in-memory test doubles */
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -266,6 +267,149 @@ describe("backtest_run worker handler", () => {
         .find((event) => event.action === "quant.backtest.failed");
       expect(failed?.outcome).toBe("failed");
       expect(failed?.metadata.failureCode).toBe("timeout");
+      const cancelMarker = join(spoolDir, "cancel", request.backtestId);
+      expect(existsSync(cancelMarker)).toBe(true);
+      expect(readFileSync(cancelMarker, "utf8")).toBe("80");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("writes the spool cancel marker and maps Kill Switch cancellation to failed rows and audit", async () => {
+    const root = mkdtempSync(join(tmpdir(), "chartheart-worker-kill-switch-"));
+    try {
+      const spoolDir = join(root, "spool");
+      const store = createMemoryQuantStrategyStore();
+      const auditStore = createMemoryAuditStore();
+      await seedApprovedBacktest(store);
+      const spool = new SpoolBacktestClient({
+        spoolDir,
+        timeoutMs: 5_000,
+        pollIntervalMs: 10,
+      });
+      let checks = 0;
+      const handler = createBacktestJobHandler({
+        store,
+        spool,
+        auditStore,
+        logger: silentLogger(),
+        clock: () => new Date(NOW),
+        isKillSwitchPaused: async () => {
+          checks += 1;
+          return checks >= 4;
+        },
+      });
+      await expect(handler(jobPayload(), { workerId: "worker-test" })).rejects.toThrow(
+        /kill_switch_active/,
+      );
+      const cancelMarker = join(spoolDir, "cancel", request.backtestId);
+      expect(existsSync(cancelMarker)).toBe(true);
+      expect(readFileSync(cancelMarker, "utf8")).toBe("kill_switch_active");
+      expect(existsSync(join(spoolDir, "inbox", `${request.backtestId}.json`))).toBe(
+        false,
+      );
+      const stored = await store.getBacktest(request.backtestId);
+      expect(stored).toMatchObject({
+        status: "failed",
+        errorCode: "kill_switch_active",
+        result: null,
+      });
+      expect(stored?.errorMessage).toContain("Kill Switch");
+      const approval = await store.getApproval(request.approvalId);
+      expect(approval).toMatchObject({
+        status: "failed",
+        failureCode: "kill_switch_active",
+      });
+      const cancelled = auditStore
+        .snapshotEvents()
+        .find((event) => event.action === "quant.backtest.cancelled");
+      expect(cancelled).toMatchObject({
+        outcome: "cancelled",
+        provider: null,
+        metadata: {
+          backtestId: request.backtestId,
+          approvalId: request.approvalId,
+          failureCode: "kill_switch_active",
+          status: "aborted",
+        },
+      });
+      expect(
+        auditStore
+          .snapshotEvents()
+          .some((event) => event.action === "quant.backtest.completed"),
+      ).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to start a claimed backtest while the Kill Switch is already active", async () => {
+    const root = mkdtempSync(join(tmpdir(), "chartheart-worker-paused-"));
+    try {
+      const spoolDir = join(root, "spool");
+      const store = createMemoryQuantStrategyStore();
+      const auditStore = createMemoryAuditStore();
+      await seedApprovedBacktest(store);
+      const spool = new SpoolBacktestClient({
+        spoolDir,
+        timeoutMs: 1_000,
+        pollIntervalMs: 10,
+      });
+      const handler = createBacktestJobHandler({
+        store,
+        spool,
+        auditStore,
+        logger: silentLogger(),
+        clock: () => new Date(NOW),
+        isKillSwitchPaused: async () => true,
+      });
+      await expect(handler(jobPayload(), { workerId: "worker-test" })).rejects.toThrow(
+        /kill_switch_active/,
+      );
+      expect(existsSync(join(spoolDir, "inbox", `${request.backtestId}.json`))).toBe(
+        false,
+      );
+      expect(await store.getBacktest(request.backtestId)).toMatchObject({
+        status: "failed",
+        errorCode: "kill_switch_active",
+      });
+      expect(await store.getApproval(request.approvalId)).toMatchObject({
+        status: "failed",
+        failureCode: "kill_switch_active",
+      });
+      const cancelled = auditStore
+        .snapshotEvents()
+        .find((event) => event.action === "quant.backtest.cancelled");
+      expect(cancelled?.outcome).toBe("cancelled");
+      expect(cancelled?.metadata.status).toBe("aborted");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves the spool cancel marker in place when the spool client itself is cancelled", async () => {
+    const root = mkdtempSync(join(tmpdir(), "chartheart-spool-cancel-"));
+    try {
+      const spoolDir = join(root, "spool");
+      const spool = new SpoolBacktestClient({
+        spoolDir,
+        timeoutMs: 5_000,
+        pollIntervalMs: 10,
+      });
+      await expect(
+        spool.run({
+          backtestId: request.backtestId,
+          requestHash: golden.requestHash,
+          request,
+          shouldCancel: async () => true,
+        }),
+      ).rejects.toMatchObject({ code: "kill_switch_active" });
+      const cancelMarker = join(spoolDir, "cancel", request.backtestId);
+      expect(existsSync(cancelMarker)).toBe(true);
+      expect(readFileSync(cancelMarker, "utf8")).toBe("kill_switch_active");
+      expect(existsSync(join(spoolDir, "inbox", `${request.backtestId}.json`))).toBe(
+        false,
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

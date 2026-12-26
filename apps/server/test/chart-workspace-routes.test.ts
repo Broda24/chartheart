@@ -326,6 +326,7 @@ async function createHarness(): Promise<Harness> {
   expect(login.statusCode).toBe(200);
   const cookie = String(login.headers["set-cookie"] ?? "").split(";")[0] ?? "";
   const csrf = login.json<{ csrfToken: string }>().csrfToken;
+  auditStore.clear();
   const harness: Harness = {
     app,
     store,

@@ -1,5 +1,6 @@
 import type { SecretVaultStore } from "@chartheart/db";
 import {
+  PROVIDER_DISABLED_CODE,
   ALPACA_CHART_TIMEFRAMES,
   DEFAULT_CHART_RANGE_PRESET,
   MAX_CHART_HISTORY_BARS,
@@ -29,7 +30,9 @@ import {
   type Logger,
   type MarketInstrumentDefinition,
   type MarketSnapshotResponse,
+  type ControlStore,
   type MarketSurfaceError,
+  type ProviderId,
   type SnapshotComponent,
   type SnapshotTile,
   type SnapshotTileId,
@@ -98,6 +101,7 @@ export interface MarketDataServiceOptions {
   readonly readKeyFile?: (path: string) => string;
   readonly endpoints?: Partial<MarketDataEndpoints>;
   readonly alpacaFeed?: AlpacaFeed;
+  readonly controlStore?: Pick<ControlStore, "isProviderDisabled">;
 }
 
 interface CachedResource<T> {
@@ -163,6 +167,33 @@ function worstFreshness(states: readonly DataFreshnessState[]): DataFreshnessSta
     }
   }
   return worst;
+}
+
+const MARKET_PROVIDER_LABELS: Readonly<Record<ProviderId, string>> = {
+  coinbase: "Coinbase",
+  alpaca: "Alpaca",
+  treasury: "US Treasury",
+  fed_h10: "Fed H.10",
+  bls: "BLS",
+  bea: "BEA",
+  rss: "Official RSS",
+  fear_greed: "Alternative.me Fear & Greed",
+  deribit: "Deribit",
+  deepseek: "DeepSeek",
+  opencode_go: "OpenCode Go",
+  openai_compatible: "OpenAI-compatible",
+  ollama: "Ollama",
+  vllm: "vLLM",
+};
+
+export function providerDisabledMarketError(provider: ProviderId): MarketProviderError {
+  const label = MARKET_PROVIDER_LABELS[provider] ?? provider;
+  return new MarketProviderError({
+    code: PROVIDER_DISABLED_CODE,
+    reason: PROVIDER_DISABLED_CODE,
+    message: `${label} is disabled in Settings. Re-enable it to use this provider.`,
+    retryable: false,
+  });
 }
 
 function normalizeProviderError(error: unknown): MarketProviderError {
@@ -401,6 +432,7 @@ export class MarketDataService {
   readonly #readKeyFile: ((path: string) => string) | undefined;
   readonly #endpoints: MarketDataEndpoints;
   readonly #alpacaFeed: AlpacaFeed;
+  readonly #controlStore: Pick<ControlStore, "isProviderDisabled"> | undefined;
 
   readonly #coinbaseCache = new Map<string, CachedResource<CanonicalBarSnapshot>>();
   readonly #coinbaseChartCache = new Map<
@@ -441,6 +473,14 @@ export class MarketDataService {
       ...(options.endpoints ?? {}),
     };
     this.#alpacaFeed = options.alpacaFeed ?? DEFAULT_ALPACA_FEED;
+    this.#controlStore = options.controlStore;
+  }
+
+  async #isProviderDisabled(provider: ProviderId): Promise<boolean> {
+    if (this.#controlStore === undefined) {
+      return false;
+    }
+    return this.#controlStore.isProviderDisabled(provider);
   }
 
   async #loadCached<T>(
@@ -453,6 +493,13 @@ export class MarketDataService {
     const now = safeDate(this.#clock);
     const nowMs = now.getTime();
     const occurredAt = now.toISOString();
+    if (await this.#isProviderDisabled(provider as ProviderId)) {
+      return {
+        ok: false,
+        error: providerDisabledMarketError(provider as ProviderId),
+        occurredAt,
+      };
+    }
     try {
       const value = await fetcher(nowMs);
       cache.set(key, { value, fetchedAtMs: nowMs });
@@ -501,6 +548,13 @@ export class MarketDataService {
       }
   > {
     const occurredAt = safeDate(this.#clock).toISOString();
+    if (await this.#isProviderDisabled("alpaca")) {
+      return {
+        ok: false,
+        error: providerDisabledMarketError("alpaca"),
+        occurredAt,
+      };
+    }
     try {
       const credentials = await readAlpacaCredentials({
         vaultStore: this.#vaultStore,
@@ -1310,18 +1364,22 @@ export class MarketDataService {
 
     const coinbaseLookup = await this.#loadCoinbaseProducts();
     let alpacaError: MarketProviderError | null = null;
-    try {
-      await readAlpacaCredentials({
-        vaultStore: this.#vaultStore,
-        ...(this.#vaultKeyFile === undefined
-          ? {}
-          : { vaultKeyFile: this.#vaultKeyFile }),
-        ...(this.#readKeyFile === undefined
-          ? {}
-          : { readKeyFile: this.#readKeyFile }),
-      });
-    } catch (error) {
-      alpacaError = normalizeProviderError(error);
+    if (await this.#isProviderDisabled("alpaca")) {
+      alpacaError = providerDisabledMarketError("alpaca");
+    } else {
+      try {
+        await readAlpacaCredentials({
+          vaultStore: this.#vaultStore,
+          ...(this.#vaultKeyFile === undefined
+            ? {}
+            : { vaultKeyFile: this.#vaultKeyFile }),
+          ...(this.#readKeyFile === undefined
+            ? {}
+            : { readKeyFile: this.#readKeyFile }),
+        });
+      } catch (error) {
+        alpacaError = normalizeProviderError(error);
+      }
     }
 
     const candidates: ChartSymbol[] = [];
@@ -1768,6 +1826,9 @@ export class MarketDataService {
       });
     }
     const fetchedAtMs = safeDate(this.#clock).getTime();
+    if (await this.#isProviderDisabled(instrument.source)) {
+      throw providerDisabledMarketError(instrument.source);
+    }
     try {
       if (instrument.source === "alpaca") {
         if (!isAlpacaChartTimeframe(timeframe)) {

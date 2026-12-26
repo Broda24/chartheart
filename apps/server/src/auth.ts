@@ -12,6 +12,7 @@ import {
   SESSION_COOKIE_NAME,
   adminEmailSchema,
   adminLoginRequestSchema,
+  type AuditStore,
   type AuthRuntimeConfig,
   type Logger,
 } from "@chartheart/shared";
@@ -32,6 +33,30 @@ export interface AuthServiceOptions {
   readonly store: AuthStore;
   readonly config: AuthRuntimeConfig;
   readonly clock: () => Date;
+  readonly auditStore?: AuditStore;
+}
+
+async function appendAuthAudit(
+  options: AuthServiceOptions,
+  request: FastifyRequest,
+  input: Parameters<AuditStore["append"]>[0],
+): Promise<void> {
+  if (options.auditStore === undefined) {
+    return;
+  }
+  try {
+    await options.auditStore.append(input);
+  } catch (error) {
+    request.log.error(
+      {
+        service: "app",
+        event: "auth.audit_failed",
+        action: input.action,
+        errorName: error instanceof Error ? error.name : "Error",
+      },
+      "could not append auth audit event",
+    );
+  }
 }
 
 export interface AuthContext {
@@ -421,20 +446,57 @@ function registerAuthRoutes(
       },
     },
     async (request, reply) => {
+      const nowIso = options.clock().toISOString();
+      const failSetup = async (
+        statusCode: number,
+        code: string,
+        message: string,
+        outcome: "failed" | "denied" = "failed",
+      ): Promise<FastifyReply> => {
+        await appendAuthAudit(options, request, {
+          actor: "anonymous",
+          action: "auth.setup.failed",
+          provider: null,
+          outcome,
+          occurredAt: nowIso,
+          metadata: {
+            failureCode:
+              code === "invalid_setup_token"
+                ? "invalid_setup_token"
+                : code === "setup_closed"
+                  ? "setup_closed"
+                  : code === "setup_unavailable"
+                    ? "setup_unavailable"
+                    : code === "invalid_request"
+                      ? "invalid_request"
+                      : "validation_error",
+          },
+        });
+        return sendError(reply, statusCode, code, message);
+      };
       const hasAdmin = await store.hasAdmin();
       if (hasAdmin) {
-        return sendError(reply, 409, "setup_closed", "Initial setup is already complete");
+        return failSetup(
+          409,
+          "setup_closed",
+          "Initial setup is already complete",
+          "denied",
+        );
       }
       if (config.setupToken === undefined) {
-        return sendError(
-          reply,
+        return failSetup(
           503,
           "setup_unavailable",
           "Setup token is not configured. Set CHARTHEART_SETUP_TOKEN or CHARTHEART_SETUP_TOKEN_FILE and restart.",
+          "denied",
         );
       }
       if (!isPlainObject(request.body)) {
-        return sendError(reply, 400, "invalid_request", "Request body must be a JSON object");
+        return failSetup(
+          400,
+          "invalid_request",
+          "Request body must be a JSON object",
+        );
       }
       const setupToken = request.body.setupToken;
       if (
@@ -444,20 +506,19 @@ function registerAuthRoutes(
         !verifySetupToken(config.setupToken, setupToken)
       ) {
         request.log.info({ service: "app", event: "auth.setup.invalid_token" }, "setup token rejected");
-        return sendError(reply, 403, "invalid_setup_token", "Invalid setup token");
+        return failSetup(403, "invalid_setup_token", "Invalid setup token", "denied");
       }
 
       const emailResult = adminEmailSchema.safeParse(request.body.email);
       if (!emailResult.success) {
-        return sendError(reply, 400, "validation_error", "Enter a valid email address");
+        return failSetup(400, "validation_error", "Enter a valid email address");
       }
       const password = request.body.password;
       if (typeof password !== "string" || password.length === 0) {
-        return sendError(reply, 400, "validation_error", "Password is required");
+        return failSetup(400, "validation_error", "Password is required");
       }
       if (password.length > ADMIN_PASSWORD_MAX_LENGTH) {
-        return sendError(
-          reply,
+        return failSetup(
           400,
           "validation_error",
           `Password must be at most ${ADMIN_PASSWORD_MAX_LENGTH} characters`,
@@ -465,19 +526,31 @@ function registerAuthRoutes(
       }
       const passwordError = passwordValidationError(password);
       if (passwordError !== null) {
-        return sendError(reply, 400, "validation_error", passwordError);
+        return failSetup(400, "validation_error", passwordError);
       }
 
-      const now = options.clock().toISOString();
       const passwordHash = await hashPassword(password);
       const result = await store.createAdmin({
         email: emailResult.data,
         passwordHash,
-        now,
+        now: nowIso,
       });
       if (result === "already_exists") {
-        return sendError(reply, 409, "setup_closed", "Initial setup is already complete");
+        return failSetup(
+          409,
+          "setup_closed",
+          "Initial setup is already complete",
+          "denied",
+        );
       }
+      await appendAuthAudit(options, request, {
+        actor: `admin:${emailResult.data}`,
+        action: "auth.setup.completed",
+        provider: null,
+        outcome: "created",
+        occurredAt: nowIso,
+        metadata: { status: "completed" },
+      });
       request.log.info({ service: "app", event: "auth.setup.completed" }, "initial admin created");
       return reply.code(201).send({
         created: true,
@@ -497,19 +570,50 @@ function registerAuthRoutes(
       },
     },
     async (request, reply) => {
-      const hasAdmin = await store.hasAdmin();
-      if (!hasAdmin) {
-        return sendError(reply, 409, "setup_required", "Initial setup is required");
-      }
       const now = options.clock();
       const nowMs = now.getTime();
       const nowIso = now.toISOString();
+      const failLogin = async (
+        statusCode: number,
+        code: string,
+        message: string,
+        failureCode: string,
+        outcome: "failed" | "denied" = "failed",
+      ): Promise<FastifyReply> => {
+        await appendAuthAudit(options, request, {
+          actor: "anonymous",
+          action: "auth.login.failed",
+          provider: null,
+          outcome,
+          occurredAt: nowIso,
+          metadata: { failureCode },
+        });
+        return sendError(reply, statusCode, code, message);
+      };
+      const hasAdmin = await store.hasAdmin();
+      if (!hasAdmin) {
+        return failLogin(
+          409,
+          "setup_required",
+          "Initial setup is required",
+          "setup_required",
+          "denied",
+        );
+      }
 
       const throttle = await store.getLoginThrottle(LOGIN_THROTTLE_KEY);
       if (throttle?.nextAttemptAt != null) {
         const nextAttemptMs = Date.parse(throttle.nextAttemptAt);
         if (Number.isFinite(nextAttemptMs) && nowMs < nextAttemptMs) {
           const retryAfterSeconds = Math.max(1, Math.ceil((nextAttemptMs - nowMs) / 1_000));
+          await appendAuthAudit(options, request, {
+            actor: "anonymous",
+            action: "auth.login.throttled",
+            provider: null,
+            outcome: "denied",
+            occurredAt: nowIso,
+            metadata: { failureCode: "too_many_attempts" },
+          });
           request.log.info({ service: "app", event: "auth.login.throttled" }, "login throttled");
           return reply
             .header("retry-after", String(retryAfterSeconds))
@@ -526,11 +630,22 @@ function registerAuthRoutes(
 
       const parsed = adminLoginRequestSchema.safeParse(request.body);
       if (!parsed.success) {
-        return sendError(reply, 400, "validation_error", "Email and password are required");
+        return failLogin(
+          400,
+          "validation_error",
+          "Email and password are required",
+          "validation_error",
+        );
       }
       const admin = await store.getAdmin();
       if (admin === null) {
-        return sendError(reply, 409, "setup_required", "Initial setup is required");
+        return failLogin(
+          409,
+          "setup_required",
+          "Initial setup is required",
+          "setup_required",
+          "denied",
+        );
       }
 
       const emailMatches = constantTimeEqual(admin.email.toLowerCase(), parsed.data.email);
@@ -546,6 +661,14 @@ function registerAuthRoutes(
           key: LOGIN_THROTTLE_KEY,
           now: nowIso,
           throttle: config.loginThrottle,
+        });
+        await appendAuthAudit(options, request, {
+          actor: "anonymous",
+          action: "auth.login.failed",
+          provider: null,
+          outcome: "failed",
+          occurredAt: nowIso,
+          metadata: { failureCode: "invalid_credentials" },
         });
         request.log.info({ service: "app", event: "auth.login.failed" }, "login failed");
         return sendError(reply, 401, "invalid_credentials", "Invalid email or password");
@@ -577,6 +700,14 @@ function registerAuthRoutes(
           isSecureCookie(request, config),
         ),
       );
+      await appendAuthAudit(options, request, {
+        actor: `admin:${admin.email}`,
+        action: "auth.login.succeeded",
+        provider: null,
+        outcome: "success",
+        occurredAt: nowIso,
+        metadata: { status: "completed" },
+      });
       request.log.info({ service: "app", event: "auth.login.succeeded" }, "login succeeded");
       return reply.code(200).send({
         authenticated: true,
@@ -607,14 +738,31 @@ function registerAuthRoutes(
     const context = getRequestContext(request);
     const nowIso = options.clock().toISOString();
     await store.revokeSession(context.sessionId, nowIso);
+    await appendAuthAudit(options, request, {
+      actor: `admin:${context.adminEmail}`,
+      action: "auth.logout",
+      provider: null,
+      outcome: "success",
+      occurredAt: nowIso,
+      metadata: { status: "completed" },
+    });
     reply.header("set-cookie", clearSessionCookie(isSecureCookie(request, config)));
     request.log.info({ service: "app", event: "auth.logout" }, "logged out");
     return reply.code(200).send({ authenticated: false });
   });
 
   app.post("/api/auth/logout-all", async (request, reply) => {
+    const context = getRequestContext(request);
     const nowIso = options.clock().toISOString();
     const sessionsRevoked = await store.revokeAllSessions(nowIso);
+    await appendAuthAudit(options, request, {
+      actor: `admin:${context.adminEmail}`,
+      action: "auth.logout_all",
+      provider: null,
+      outcome: "success",
+      occurredAt: nowIso,
+      metadata: { status: "completed" },
+    });
     reply.header("set-cookie", clearSessionCookie(isSecureCookie(request, config)));
     request.log.info({ service: "app", event: "auth.logout_all" }, "logged out all sessions");
     return reply.code(200).send({ authenticated: false, sessionsRevoked });

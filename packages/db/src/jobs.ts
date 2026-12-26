@@ -220,6 +220,31 @@ export async function failJob(
   return row === undefined ? null : mapJobRow(row);
 }
 
+export async function cancelJob(
+  pool: Pool,
+  job: Pick<JobRecord, "id">,
+  workerId: string,
+  errorMessage: string,
+): Promise<JobRecord | null> {
+  const safeMessage = errorMessage.replace(/\s+/g, " ").trim().slice(0, 1_000) || "Job cancelled";
+
+  const updated = await pool.query<JobRow>(
+    `UPDATE jobs
+     SET status = 'failed',
+         locked_at = NULL,
+         locked_by = NULL,
+         last_error = $3,
+         completed_at = now(),
+         updated_at = now()
+     WHERE id = $1 AND status = 'running' AND locked_by = $2
+     RETURNING ${JOB_COLUMNS}`,
+    [jobIdSchema.parse(job.id), workerId, safeMessage],
+  );
+
+  const row = updated.rows[0];
+  return row === undefined ? null : mapJobRow(row);
+}
+
 export async function getJob(pool: Pool, id: string): Promise<JobRecord | null> {
   const jobId = jobIdSchema.parse(id);
   const result = await pool.query<JobRow>(

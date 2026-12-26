@@ -2,15 +2,27 @@
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 import type { Pool } from "pg";
-import { loadVaultKeyring, parseDatabaseUrl, VaultLockedError } from "@chartheart/shared";
 import {
+  AUDIT_RETENTION_DEFAULT_DAYS,
+  AUDIT_RETENTION_MAX_DAYS,
+  AUDIT_RETENTION_MIN_DAYS,
+  loadVaultKeyring,
+  parseDatabaseUrl,
+  providerIdSchema,
+  VaultLockedError,
+  type ProviderId,
+} from "@chartheart/shared";
+import {
+  applyKillSwitch,
   createDatabasePool,
   createPostgresAuditStore,
+  createPostgresControlStore,
   enqueueJob,
   getJob,
   getWorkerHealth,
   resetAdminPassword,
   rotateVaultSecrets,
+  runAuditRetention,
   runMigrations,
   waitForJob,
 } from "./index.js";
@@ -27,6 +39,13 @@ Commands:
   worker-health [--ttl-ms N]            Exit 0 when the latest worker heartbeat is fresh
   reset-password                        Reset the Admin password (stdin or CHARTHEART_NEW_ADMIN_PASSWORD)
   rotate-secrets                        Re-encrypt all vault rows with the active key version (CHARTHEART_VAULT_KEY_FILE)
+  kill-switch status                    Print the global Kill Switch state
+  kill-switch enable                    Enable the global Kill Switch (pauses AI/execution)
+  kill-switch disable                   Disable the global Kill Switch (manual re-enable)
+  provider status [provider]            Print provider disable controls
+  provider disable <provider>           Disable a provider without deleting credentials
+  provider enable <provider>            Re-enable a provider
+  prune-audit [--days N]                Prune audit events older than N days (default 90, min 30)
 `;
 
 export interface CliWriter {
@@ -82,6 +101,39 @@ function parsePositiveInteger(raw: string | undefined, label: string): number | 
 function parseIntegerFlag(args: readonly string[], flag: string, fallback: number): number {
   const raw = parseFlagValue(args, flag);
   return parsePositiveInteger(raw, flag) ?? fallback;
+}
+
+function parseProviderId(raw: string | undefined): ProviderId {
+  if (raw === undefined || raw.trim() === "") {
+    throw new Error("A provider id is required");
+  }
+  const parsed = providerIdSchema.safeParse(raw.trim());
+  if (!parsed.success) {
+    throw new Error(`Unknown provider: ${raw.trim()}`);
+  }
+  return parsed.data;
+}
+
+function parseRetentionDays(
+  raw: string | undefined,
+  env: Readonly<Record<string, string | undefined>>,
+): number {
+  const source = raw ?? env.CHARTHEART_AUDIT_RETENTION_DAYS;
+  if (source === undefined || source.trim() === "") {
+    return AUDIT_RETENTION_DEFAULT_DAYS;
+  }
+  const parsed = Number.parseInt(source.trim(), 10);
+  if (
+    !Number.isFinite(parsed) ||
+    String(parsed) !== source.trim() ||
+    parsed < AUDIT_RETENTION_MIN_DAYS ||
+    parsed > AUDIT_RETENTION_MAX_DAYS
+  ) {
+    throw new Error(
+      `Audit retention days must be an integer between ${String(AUDIT_RETENTION_MIN_DAYS)} and ${String(AUDIT_RETENTION_MAX_DAYS)}`,
+    );
+  }
+  return parsed;
 }
 
 function parsePayload(raw: string | undefined): unknown {
@@ -235,6 +287,99 @@ export async function runCli(
           throw error;
         }
         const result = await rotateVaultSecrets(pool, keyring, {
+          now: new Date().toISOString(),
+          actor: "cli",
+        });
+        io.stdout.write(`${JSON.stringify(result)}\n`);
+        break;
+      }
+      case "kill-switch": {
+        const action = args[0];
+        if (action !== "status" && action !== "enable" && action !== "disable") {
+          throw new Error("kill-switch requires status, enable or disable");
+        }
+        if (args.length > 1) {
+          throw new Error("kill-switch does not accept extra arguments");
+        }
+        const controlStore = createPostgresControlStore(pool);
+        if (action === "status") {
+          const state = await controlStore.getKillSwitch();
+          io.stdout.write(`${JSON.stringify(state)}\n`);
+          break;
+        }
+        const result = await applyKillSwitch(pool, {
+          paused: action === "enable",
+          actor: "cli",
+          now: new Date().toISOString(),
+        });
+        io.stdout.write(
+          `${JSON.stringify({
+            killSwitch: result.state,
+            cancelledBacktests: result.cancelledBacktests.length,
+          })}\n`,
+        );
+        break;
+      }
+      case "provider": {
+        const action = args[0];
+        if (action !== "status" && action !== "disable" && action !== "enable") {
+          throw new Error("provider requires status, disable or enable");
+        }
+        const controlStore = createPostgresControlStore(pool);
+        if (action === "status") {
+          if (args.length > 2) {
+            throw new Error("provider status accepts at most one provider id");
+          }
+          if (args[1] === undefined) {
+            const controls = await controlStore.listProviderControls();
+            io.stdout.write(`${JSON.stringify({ providers: controls })}\n`);
+            break;
+          }
+          const provider = parseProviderId(args[1]);
+          const disabled = await controlStore.isProviderDisabled(provider);
+          io.stdout.write(`${JSON.stringify({ provider, disabled })}\n`);
+          break;
+        }
+        if (args.length !== 2) {
+          throw new Error(`provider ${action} requires exactly one provider id`);
+        }
+        const provider = parseProviderId(args[1]);
+        const disabled = action === "disable";
+        const now = new Date().toISOString();
+        const control = await controlStore.setProviderDisabled({
+          provider,
+          disabled,
+          updatedBy: "cli",
+          now,
+        });
+        const audit = createPostgresAuditStore(pool);
+        await audit.append({
+          actor: "cli",
+          action: disabled ? "provider.disabled" : "provider.enabled",
+          provider,
+          outcome: disabled ? "disabled" : "enabled",
+          occurredAt: now,
+          metadata: {
+            state: disabled ? "disabled" : "enabled",
+            reason: "manual",
+          },
+        });
+        io.stdout.write(`${JSON.stringify(control)}\n`);
+        break;
+      }
+      case "prune-audit": {
+        if (
+          args.length > 0 &&
+          !(args.length === 2 && args[0] === "--days")
+        ) {
+          throw new Error("prune-audit accepts only --days N");
+        }
+        const days = parseRetentionDays(
+          parseFlagValue(args, "--days"),
+          io.env,
+        );
+        const result = await runAuditRetention(pool, {
+          days,
           now: new Date().toISOString(),
           actor: "cli",
         });

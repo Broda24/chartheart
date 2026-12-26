@@ -234,6 +234,17 @@ describe("AI Daily Brief web contracts and safe Markdown", () => {
     expect(empty).toContain('data-testid="daily-brief-generate"');
     expect(empty).toContain("Generate AI Daily Brief");
 
+    const paused = render(
+      { kind: "empty", snapshot: snapshot() },
+      { killSwitchPaused: true },
+    );
+    expect(paused).toContain('data-testid="daily-brief-kill-switch"');
+    expect(paused).toContain("global Kill Switch is active");
+    expect(paused).toContain('data-testid="daily-brief-generate"');
+    expect(
+      paused.match(/<button[^>]*data-testid="daily-brief-generate"[^>]*>/)?.[0],
+    ).toContain("disabled");
+
     const generatingEmpty = render(
       { kind: "empty", snapshot: snapshot() },
       { generating: true },

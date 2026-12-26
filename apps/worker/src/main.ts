@@ -4,8 +4,10 @@ import {
   clearWorkerHeartbeat,
   createDatabasePool,
   createPostgresAuditStore,
+  createPostgresControlStore,
   createPostgresQuantStrategyStore,
   recordWorkerHeartbeat,
+  runAuditRetention,
   runMigrations,
   waitForDatabase,
 } from "@chartheart/db";
@@ -17,6 +19,7 @@ import {
 } from "./backtest.js";
 import { createJobHandlers } from "./handlers.js";
 import { createPgWorkerQueue } from "./queue.js";
+import { createAuditRetentionScheduler } from "./retention.js";
 import { createWorkerRuntime } from "./runtime.js";
 
 function formatConfigError(error: unknown): string {
@@ -70,7 +73,9 @@ async function main(): Promise<void> {
   });
   const queue = createPgWorkerQueue(pool);
   const auditStore = createPostgresAuditStore(pool);
+  const controlStore = createPostgresControlStore(pool);
   const quantStrategyStore = createPostgresQuantStrategyStore(pool);
+  const clock = () => new Date();
   const spool = new SpoolBacktestClient({
     spoolDir: config.backtestSpoolDir,
     timeoutMs: config.backtestTimeoutMs,
@@ -81,8 +86,20 @@ async function main(): Promise<void> {
       spool,
       auditStore,
       logger,
-      clock: () => new Date(),
+      clock,
+      isKillSwitchPaused: () => controlStore.isKillSwitchPaused(),
     }),
+  });
+  const retention = createAuditRetentionScheduler({
+    run: () =>
+      runAuditRetention(pool, {
+        days: config.auditRetentionDays,
+        now: clock(),
+        actor: `worker:${config.workerId}`,
+        auditStore,
+      }),
+    intervalMs: config.auditRetentionIntervalMs,
+    logger,
   });
   const runtime = createWorkerRuntime({
     queue,
@@ -91,6 +108,7 @@ async function main(): Promise<void> {
     heartbeatIntervalMs: config.heartbeatIntervalMs,
     logger,
     handlers,
+    isPaused: () => controlStore.isKillSwitchPaused(),
     heartbeat: async () => {
       await recordWorkerHeartbeat(pool, config.workerId, {
         pid: process.pid,
@@ -118,6 +136,7 @@ async function main(): Promise<void> {
     }, 10_000);
     forceExit.unref();
     try {
+      retention.stop();
       if (started) {
         await runtime.stop();
       }
@@ -148,6 +167,7 @@ async function main(): Promise<void> {
     await runMigrations(pool);
     await runtime.start();
     started = true;
+    retention.start();
     logger.info(
       {
         service: "worker",
@@ -155,6 +175,8 @@ async function main(): Promise<void> {
         pollIntervalMs: config.pollIntervalMs,
         backtestSpoolDir: config.backtestSpoolDir,
         backtestTimeoutMs: config.backtestTimeoutMs,
+        auditRetentionDays: config.auditRetentionDays,
+        auditRetentionIntervalMs: config.auditRetentionIntervalMs,
       },
       "worker started",
     );

@@ -335,6 +335,64 @@ async function main() {
   if (settings.vault?.state !== "ready") {
     fail("release Secret Vault did not start ready with the mounted keyring");
   }
+  const controlUnauth = await fetchText(`${baseUrl}/api/control/state`);
+  if (controlUnauth.status !== 401) {
+    fail("release control state endpoint is accessible without a session");
+  }
+  const controlStateResponse = await fetchText(`${baseUrl}/api/control/state`, {
+    headers: { cookie: loginCookie },
+  });
+  if (controlStateResponse.status !== 200) {
+    fail(`release control state endpoint failed with status ${controlStateResponse.status}`);
+  }
+  const controlState = parseJson(controlStateResponse.body, "release control state");
+  if (
+    controlState.schemaVersion !== 1 ||
+    controlState.killSwitch?.paused !== false ||
+    !Array.isArray(controlState.providers) ||
+    controlState.providers.length !== 0
+  ) {
+    fail("release control state did not start default-off with no disabled providers");
+  }
+  const auditUnauth = await fetchText(`${baseUrl}/api/audit/events`);
+  if (auditUnauth.status !== 401) {
+    fail("release Audit Log endpoint is accessible without a session");
+  }
+  const auditListResponse = await fetchText(`${baseUrl}/api/audit/events?limit=5`, {
+    headers: { cookie: loginCookie },
+  });
+  if (auditListResponse.status !== 200) {
+    fail(`release Audit Log endpoint failed with status ${auditListResponse.status}`);
+  }
+  const auditList = parseJson(auditListResponse.body, "release audit list");
+  if (
+    auditList.schemaVersion !== 1 ||
+    !Array.isArray(auditList.events) ||
+    typeof auditList.total !== "number" ||
+    auditList.total < 1
+  ) {
+    fail("release Audit Log endpoint returned an invalid shape");
+  }
+  const auditExportResponse = await fetchText(`${baseUrl}/api/audit/export`, {
+    headers: { cookie: loginCookie },
+  });
+  if (auditExportResponse.status !== 200) {
+    fail(
+      `release Audit Log export failed with status ${auditExportResponse.status}`,
+    );
+  }
+  if (
+    !String(auditExportResponse.headers.get("content-type") ?? "").includes(
+      "application/json",
+    ) ||
+    !/^attachment; filename="chartheart-audit-/.test(
+      String(auditExportResponse.headers.get("content-disposition") ?? ""),
+    ) ||
+    auditExportResponse.headers.get("cache-control") !== "no-store" ||
+    auditExportResponse.body.includes(adminPasswordValue)
+  ) {
+    fail("release Audit Log export headers/body failed safety checks");
+  }
   const unauthQuote = await fetchText(`${baseUrl}/api/market/quote/BTC-USD`);
   if (unauthQuote.status !== 401) {
     fail("release Market Pulse endpoint is accessible without a session");

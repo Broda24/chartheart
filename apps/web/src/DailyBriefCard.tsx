@@ -169,6 +169,7 @@ export interface DailyBriefPanelProps {
   readonly onRetry: () => void;
   readonly onGenerate: (action: "generate" | "regenerate") => void;
   readonly onNavigate?: (to: string) => void;
+  readonly killSwitchPaused?: boolean;
 }
 
 export function DailyBriefPanel({
@@ -180,6 +181,7 @@ export function DailyBriefPanel({
   onRetry,
   onGenerate,
   onNavigate,
+  killSwitchPaused = false,
 }: DailyBriefPanelProps): ReactElement {
   const badge =
     state.kind === "ready"
@@ -215,6 +217,16 @@ export function DailyBriefPanel({
         </span>
       </div>
 
+      {killSwitchPaused ? (
+        <p
+          className="alert alert-warn"
+          role="status"
+          data-testid="daily-brief-kill-switch"
+        >
+          The global Kill Switch is active. AI Daily Brief generation is paused;
+          deterministic Market Pulse sections remain available.
+        </p>
+      ) : null}
       {actionError === null ? null : (
         <p
           className="alert alert-error"
@@ -320,7 +332,7 @@ export function DailyBriefPanel({
               type="button"
               className="btn btn-primary btn-sm"
               onClick={() => onGenerate("generate")}
-              disabled={generating}
+              disabled={generating || killSwitchPaused}
               data-testid="daily-brief-generate"
             >
               {generating ? "Generating…" : "Generate AI Daily Brief"}
@@ -419,7 +431,7 @@ export function DailyBriefPanel({
               type="button"
               className="btn btn-sm"
               onClick={() => onGenerate("regenerate")}
-              disabled={generating}
+              disabled={generating || killSwitchPaused}
               data-testid="daily-brief-regenerate"
             >
               {generating
@@ -461,10 +473,12 @@ export function DailyBriefCard({
   csrfToken,
   onRefreshSession,
   onNavigate,
+  killSwitchPaused = false,
 }: {
   readonly csrfToken?: string;
   readonly onRefreshSession: () => Promise<void>;
   readonly onNavigate?: (to: string) => void;
+  readonly killSwitchPaused?: boolean;
 }): ReactElement {
   const [state, setState] = useState<DailyBriefPanelState>({
     kind: "loading",
@@ -523,7 +537,7 @@ export function DailyBriefCard({
     return () => {
       disposed = true;
     };
-  }, [onRefreshSession, reloadToken]);
+  }, [killSwitchPaused, onRefreshSession, reloadToken]);
 
   const retry = useCallback(() => {
     setReloadToken((token) => token + 1);
@@ -588,6 +602,7 @@ export function DailyBriefCard({
       lastOutcome={lastOutcome}
       onRetry={retry}
       onGenerate={runAction}
+      killSwitchPaused={killSwitchPaused}
       {...(onNavigate === undefined ? {} : { onNavigate })}
     />
   );

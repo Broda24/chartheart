@@ -6,7 +6,7 @@
 # The core Chartheart image never includes this code.
 
 ARG NODE_VERSION=26
-ARG VERSION=0.3.0
+ARG VERSION=0.4.0
 ARG REVISION=local
 ARG SOURCE=https://github.com/Broda24/chartheart
 

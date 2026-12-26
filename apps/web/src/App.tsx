@@ -9,14 +9,18 @@ import {
 } from "react";
 import {
   ApiError,
+  fetchControlState,
   fetchSessionState,
   loginAdmin,
   logoutAllSessions,
   logoutSession,
   setupAdmin,
+  updateKillSwitch,
   type AuthenticatedSession,
+  type ControlStateResponse,
   type SessionState,
 } from "./api";
+import { AuditPage } from "./AuditPage";
 import { SettingsPage } from "./SettingsPage";
 import { MarketPulse } from "./MarketPulse";
 import { ChartsPage } from "./ChartsPage";
@@ -470,7 +474,78 @@ export function WorkspaceShell({
 }): ReactElement {
   const [error, setError] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<"logout" | "logout-all" | null>(null);
+  const [control, setControl] = useState<ControlStateResponse | null>(null);
+  const [controlError, setControlError] = useState<string | null>(null);
+  const [controlPending, setControlPending] = useState(false);
   const pathname = pathnameOf(path);
+  const killSwitchPaused = control?.killSwitch.paused === true;
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadControl = async (): Promise<void> => {
+      try {
+        const next = await fetchControlState();
+        if (!cancelled) {
+          setControl(next);
+          setControlError(null);
+        }
+      } catch (loadError) {
+        if (cancelled) {
+          return;
+        }
+        if (loadError instanceof ApiError && loadError.code === "unauthenticated") {
+          await onRefreshSession();
+          return;
+        }
+        setControlError(
+          describeError(
+            loadError,
+            "Could not load the Kill Switch control state.",
+          ),
+        );
+      }
+    };
+    void loadControl();
+    const timer = window.setInterval(() => {
+      void loadControl();
+    }, 5_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [onRefreshSession]);
+
+  const handleToggleKillSwitch = async (): Promise<void> => {
+    if (controlPending || control === null) {
+      return;
+    }
+    setControlPending(true);
+    setControlError(null);
+    try {
+      const response = await updateKillSwitch(
+        !control.killSwitch.paused,
+        session.csrfToken,
+      );
+      setControl((current) =>
+        current === null
+          ? current
+          : { ...current, killSwitch: response.killSwitch },
+      );
+    } catch (toggleError) {
+      if (toggleError instanceof ApiError && toggleError.code === "unauthenticated") {
+        await onRefreshSession();
+        return;
+      }
+      setControlError(
+        describeError(
+          toggleError,
+          "Could not update the Kill Switch. Check the Chartheart API and retry.",
+        ),
+      );
+    } finally {
+      setControlPending(false);
+    }
+  };
 
   const handleNav = (to: string) => (event: React.MouseEvent<HTMLAnchorElement>): void => {
     if (onNavigate === undefined) {
@@ -533,9 +608,64 @@ export function WorkspaceShell({
             >
               Settings
             </a>
+            <a
+              href="/audit"
+              className={pathname === "/audit" ? "tb-nav-link active" : "tb-nav-link"}
+              aria-current={pathname === "/audit" ? "page" : undefined}
+              onClick={handleNav("/audit")}
+            >
+              Audit
+            </a>
           </nav>
         </div>
         <div className="tb-right">
+          <div
+            className="kill-switch-control"
+            data-testid="kill-switch-control"
+            data-paused={control === null ? "" : String(killSwitchPaused)}
+          >
+            <span
+              className={
+                killSwitchPaused
+                  ? "badge badge-down"
+                  : control === null
+                    ? "badge"
+                    : "badge badge-up"
+              }
+              data-testid="kill-switch-status"
+            >
+              {control === null
+                ? "AI state…"
+                : killSwitchPaused
+                  ? "AI paused"
+                  : "AI active"}
+            </span>
+            <button
+              type="button"
+              className={
+                killSwitchPaused ? "btn btn-primary btn-sm" : "btn btn-sm"
+              }
+              onClick={() => void handleToggleKillSwitch()}
+              disabled={controlPending || control === null}
+              data-testid="kill-switch-toggle"
+              title={
+                killSwitchPaused
+                  ? "Resume AI and execution (disable global Kill Switch)"
+                  : "Pause AI and execution (enable global Kill Switch)"
+              }
+              aria-label={
+                killSwitchPaused
+                  ? "Resume AI and execution"
+                  : "Pause AI and execution"
+              }
+            >
+              {controlPending
+                ? "Updating…"
+                : killSwitchPaused
+                  ? "Resume AI"
+                  : "Pause AI"}
+            </button>
+          </div>
           <span className="badge badge-up">
             <span className="dot" aria-hidden="true" />
             Session active
@@ -562,9 +692,33 @@ export function WorkspaceShell({
           </button>
         </div>
       </header>
+      {killSwitchPaused ? (
+        <div
+          className="kill-switch-banner"
+          role="status"
+          data-testid="kill-switch-banner"
+        >
+          <strong>Global Kill Switch active.</strong> New AI chat, tool calls,
+          Daily Brief generation and backtests are paused, and queued/running
+          backtests are cancelled. Charts and Market Pulse deterministic data
+          remain available. Re-enable manually to resume.
+        </div>
+      ) : null}
+      {controlError === null ? null : (
+        <p className="alert alert-error workspace-alert" role="alert">
+          {controlError}
+        </p>
+      )}
       {pathname === "/settings" ? (
         <main className="workspace workspace-settings">
           <SettingsPage
+            csrfToken={session.csrfToken}
+            onRefreshSession={onRefreshSession}
+          />
+        </main>
+      ) : pathname === "/audit" ? (
+        <main className="workspace workspace-settings">
+          <AuditPage
             csrfToken={session.csrfToken}
             onRefreshSession={onRefreshSession}
           />
@@ -579,6 +733,7 @@ export function WorkspaceShell({
             theme={theme}
             csrfToken={session.csrfToken}
             onRefreshSession={onRefreshSession}
+            killSwitchPaused={killSwitchPaused}
             {...(onNavigate === undefined ? {} : { onNavigate })}
           />
         </main>
@@ -588,6 +743,7 @@ export function WorkspaceShell({
             <MarketPulse
               csrfToken={session.csrfToken}
               onRefreshSession={onRefreshSession}
+              killSwitchPaused={killSwitchPaused}
               {...(onNavigate === undefined ? {} : { onNavigate })}
             />
             {error === null ? null : (

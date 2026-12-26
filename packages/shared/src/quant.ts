@@ -61,6 +61,8 @@ export const QUANT_TOOL_ERROR_CODES = [
   "unsupported_symbol",
   "timeout",
   "aborted",
+  "kill_switch_active",
+  "provider_disabled",
 ] as const;
 export type QuantToolErrorCode = (typeof QUANT_TOOL_ERROR_CODES)[number];
 
@@ -702,6 +704,7 @@ export const quantModelCatalogProviderSchema = z
     local: z.boolean(),
     state: z.enum(PROVIDER_STATES),
     configured: z.boolean(),
+    disabled: z.boolean(),
     available: z.boolean(),
     models: z.array(modelIdSchema).max(MAX_QUANT_DISCOVERED_MODELS),
     gaps: z.array(z.string().min(1)).max(32),
