@@ -10,8 +10,9 @@ milestone.
 > progress** (ticket 40 adds the AI SDK 7 BYOK provider registry, validated
 > persistent Quant chat, SSE streaming and Quant panel UI; ticket 41 adds the
 > server-enforced read-only tool registry, typed tool receipts/plan cards and
-> append-only run/step/tool audit records; v0.4.0 release gates remain for
-> later M3 tickets). M2 adds the lazy Vela™ chart workspace
+> append-only run/step/tool audit records; ticket 43 adds validated ephemeral
+> Quant chart annotations with clear/undo and safe chart-change reset; v0.4.0
+> release gates remain for later M3 tickets). M2 adds the lazy Vela™ chart workspace
 > with validated Coinbase/Alpaca bridges, live SSE, cross-market search,
 > indicators/drawings/object tree, Watchlist/Data Window/News panels,
 > per-Operator Postgres workspace persistence, 2×2 multi-chart grid with shared
@@ -459,6 +460,57 @@ introducing any write or order-execution capability:
   append-only behavior. Local bundle measurement: shell + Market Pulse
   **98,154 B** gzip and lazy Chart route **547,092 B** gzip (budgets 300,000 B /
   650,000 B).
+
+### Quant chart annotations (M3 ticket 43)
+
+Ticket 43 lets Quant explain chart structure and draw reversible ephemeral
+overlays on the active chart without adding any write or order-execution
+capability:
+
+- **Policy reconciliation**: `chart_annotate` is an allowlisted read-only
+  `auto` tool (six auto tools total). Ticket 41 had reserved that name as an
+  approval-class placeholder; because overlays are ephemeral chart state and
+  persisting them is an explicit user action, the tool now computes validated
+  overlay specs from the active chart's real validated bars and never writes
+  to the workspace. Persistent/write capabilities remain in the server-enforced
+  `approval`/`forbidden` classes with no executors, and unknown tools are still
+  rejected server-side.
+- **Validated overlay specs**: strict shared Zod schemas cover the annotation
+  document, stable `qann-*` IDs, kind, label, direction, price/timestamp anchor
+  points at instrument precision, optional zone bounds, bounded style hints,
+  derived bar facts, source metadata and limits (max 10 overlays, 4 points per
+  overlay). Output remains a typed `untrusted_data` envelope with citations,
+  gaps and errors; the tool streams and persists a typed
+  `data-quant-chart-annotations` data part alongside receipts, plan cards and
+  audit records. Deterministic pure computation derives trendline/higher-low
+  line, range high/low, support shelf, demand/supply zones, unfilled FVG and
+  liquidity sweep markers from validated bars; missing/empty/insufficient
+  context returns a typed error/gap and no overlays.
+- **Ephemeral chart overlays**: the Quant panel applies streamed annotation
+  documents to the active chart cell (grid active cell only) as Vela drawings
+  plus an accessible "Quant overlays · ephemeral" list showing labels, prices,
+  source/freshness and per-overlay Remove, Clear annotations and Undo controls.
+  Annotation drawings are excluded from persisted workspace drawings (the
+  workspace state stays unchanged), and switching symbol/timeframe/range,
+  active cell, layout, saved layout or reloading discards stale overlays safely.
+- **Fixture & E2E**: test-only `scripts/ai-fixture-server.mjs` adds
+  deterministic `annotations-explain`, `annotations-mark` and
+  `annotations-invalid` scenarios (existing `grounded`/`forbidden`/`injection`
+  unchanged; production `compose.yaml`/`compose.release.yaml` remain
+  fixture-free). `e2e/charts-quant.spec.ts` adds stub-model E2E coverage for
+  explain, mark-zones and invalid-context flows with DOM/screenshot verification
+  of key labels and prices against validated chart API bars, clear/undo,
+  timeframe and symbol switch resets and no console errors.
+- **Tests**: `apps/server/test/quant-annotations.test.ts` covers deterministic
+  synthetic-bar overlay computation (trendline, support touches, zones, FVG
+  fill exclusion, sweeps, presets, precision, limits, empty/insufficient bars);
+  `quant-tools.test.ts` covers auto-tool policy, receipts/citations/plan
+  cards/audit/data-part persistence and missing-context/unsupported-symbol
+  errors; `apps/web/test/chart-annotations.test.tsx` and `quant.test.tsx` cover
+  strict client parsing, overlay state apply/remove/clear/undo/reset, Vela
+  mapping and accessible overlay markup; `ai-fixture-server.test.ts` covers the
+  new scenarios. Local `pnpm verify` PASS: shell + Market Pulse **98,156 B**
+  gzip and lazy Chart route **550,619 B** gzip (budgets 300,000 B / 650,000 B).
 
 ### Coinbase live quote on minimal Market Pulse
 

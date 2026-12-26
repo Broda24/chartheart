@@ -127,6 +127,38 @@ describe("release version metadata", () => {
     expect(mismatched.stderr).toContain("does not match root package.json version");
   });
 
+  it("keeps ticket 43 chart annotations on the pre-v0.4.0 0.3.0 baseline with documented scope", () => {
+    expect(
+      existsSync(join(repoRoot, "docs", "releases", "v0.4.0.md")),
+    ).toBe(false);
+    const readme = readFileSync(join(repoRoot, "README.md"), "utf8");
+    for (const expected of [
+      "Quant chart annotations (M3 ticket 43)",
+      "chart_annotate",
+      "ephemeral",
+      "annotations-explain",
+      "98,156 B",
+      "550,619 B",
+    ]) {
+      expect(readme).toContain(expected);
+    }
+    const gates = readFileSync(
+      join(repoRoot, "docs", "operations", "release-gates.md"),
+      "utf8",
+    );
+    for (const expected of [
+      "Ticket 43 — Quant chart annotations",
+      "chart_annotate",
+      "annotations-explain",
+      "annotations-mark",
+      "annotations-invalid",
+      "550,619 B",
+      "ticket 45",
+    ]) {
+      expect(gates).toContain(expected);
+    }
+  });
+
   it("fails closed when release notes or Dockerfile version are missing", () => {
     const root = makeTempDir("chartheart-release-meta-");
     writeFileSync(

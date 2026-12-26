@@ -19,11 +19,13 @@ import {
   MAX_QUANT_MESSAGE_CHARS,
   describeQuantSelection,
   parseSelectionKey,
+  quantMessageChartAnnotations,
   quantMessagePlanCard,
   quantMessageProviderMeta,
   quantMessageText,
   quantMessageToolReceipts,
   selectionKey,
+  type QuantChartAnnotations,
   type QuantChartContext,
   type QuantChatBootstrap,
   type QuantMessage,
@@ -136,12 +138,14 @@ function stateLabel(mode: string): string {
 export function QuantPanel({
   csrfToken,
   context,
+  onChartAnnotations,
   onClose,
   onRefreshSession,
   onNavigate,
 }: {
   readonly csrfToken?: string;
   readonly context: QuantChartContext;
+  readonly onChartAnnotations?: (document: QuantChartAnnotations) => void;
   readonly onClose: () => void;
   readonly onRefreshSession?: () => Promise<void>;
   readonly onNavigate?: (to: string) => void;
@@ -172,6 +176,8 @@ export function QuantPanel({
   const activeTextPartIdRef = useRef<string | null>(null);
   const receivedStartRef = useRef(false);
   const mountedRef = useRef(true);
+  const onChartAnnotationsRef = useRef(onChartAnnotations);
+  onChartAnnotationsRef.current = onChartAnnotations;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -334,6 +340,34 @@ export function QuantPanel({
             return { ...message, parts: nextParts.slice(0, 64) };
           }),
         );
+        return;
+      }
+      case "data-quant-chart-annotations": {
+        const assistantId = activeAssistantIdRef.current;
+        if (assistantId === null) {
+          return;
+        }
+        setMessages((current) =>
+          withAssistantUpdate(current, assistantId, (message) => {
+            const withoutExisting = message.parts.filter(
+              (part) =>
+                !(
+                  part.type === "data-quant-chart-annotations" &&
+                  part.id === chunk.id
+                ),
+            );
+            const nextParts = [
+              ...withoutExisting,
+              {
+                type: "data-quant-chart-annotations" as const,
+                id: chunk.id,
+                data: chunk.data,
+              },
+            ];
+            return { ...message, parts: nextParts.slice(0, 64) };
+          }),
+        );
+        onChartAnnotationsRef.current?.(chunk.data);
         return;
       }
       case "text-start": {
@@ -1294,6 +1328,7 @@ export function QuantAssistantMessage({
   const text = quantMessageText(message);
   const receipts = quantMessageToolReceipts(message);
   const planCard = quantMessagePlanCard(message);
+  const annotationDocuments = quantMessageChartAnnotations(message);
   const status = metadata?.status ?? (streaming ? "streaming" : "complete");
   const errorText = metadata?.error ?? null;
   return (
@@ -1340,6 +1375,27 @@ export function QuantAssistantMessage({
           </span>
         </p>
       ) : null}
+      {annotationDocuments.map((document, index) => (
+        <section
+          key={`${document.generatedAt}-${String(index)}`}
+          className="quant-annotation-summary"
+          data-testid="quant-chart-annotations"
+          data-annotation-count={String(document.annotations.length)}
+          data-symbol={document.symbol}
+          data-timeframe={document.timeframe}
+        >
+          <h3 className="quant-section-title">Chart overlays (ephemeral)</h3>
+          <p className="small muted">
+            {document.annotations.length} validated overlay
+            {document.annotations.length === 1 ? "" : "s"} computed for{" "}
+            {document.symbol} {document.timeframe} {document.rangePreset}. Shown
+            on the active chart only; not saved to the workspace.
+          </p>
+          <p className="small muted">
+            {document.annotations.map((annotation) => annotation.label).join(" · ")}
+          </p>
+        </section>
+      ))}
       {planCard === null ? null : <QuantPlanCardView planCard={planCard} />}
       <QuantToolReceipts receipts={receipts} />
       {streaming || status === "streaming" ? (

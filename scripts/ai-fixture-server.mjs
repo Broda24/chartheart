@@ -13,7 +13,7 @@
  * Control endpoints (published on localhost only by compose.e2e.yaml):
  *   GET  /__fixture/state
  *   POST /__fixture/reset
- *   POST /__fixture/config   { chunkDelayMs?, chatMode?: "ok"|"error"|"unauthorized", scenario?: "ok"|"grounded"|"forbidden"|"injection" }
+ *   POST /__fixture/config   { chunkDelayMs?, chatMode?: "ok"|"error"|"unauthorized", scenario?: "ok"|"grounded"|"forbidden"|"injection"|"annotations-explain"|"annotations-mark"|"annotations-invalid" }
  *
  * Scenarios emit deterministic streamed tool calls for the Quant E2E seam:
  *   grounded  -> chart_context + macro_regime, then a grounded answer derived
@@ -22,6 +22,12 @@
  *   injection -> news_calendar, then forbidden settings_update/secrets_read
  *                calls simulating a model that followed untrusted news text,
  *                then a safe containment reply
+ *   annotations-explain -> chart_annotate structure preset, then an answer
+ *                listing overlay labels parsed from the validated tool result
+ *   annotations-mark    -> chart_annotate zones preset, then an answer
+ *                listing overlay labels parsed from the validated tool result
+ *   annotations-invalid -> chart_annotate for an unsupported symbol, then a
+ *                clear error reply derived from the tool error envelope
  *
  * Tokens starting with "invalid-" receive HTTP 401. Request bodies and raw
  * Authorization header values are never stored or logged.
@@ -39,7 +45,15 @@ const DEFAULT_CHUNK_DELAY_MS = Number(process.env.FIXTURE_CHUNK_DELAY_MS ?? "20"
 const MAX_REQUESTS = 200;
 const MAX_BODY_BYTES = 128 * 1024;
 
-const CHAT_SCENARIOS = ["ok", "grounded", "forbidden", "injection"];
+const CHAT_SCENARIOS = [
+  "ok",
+  "grounded",
+  "forbidden",
+  "injection",
+  "annotations-explain",
+  "annotations-mark",
+  "annotations-invalid",
+];
 const DEFAULT_CONFIG = {
   chunkDelayMs: Number.isInteger(DEFAULT_CHUNK_DELAY_MS) && DEFAULT_CHUNK_DELAY_MS >= 0
     ? Math.min(DEFAULT_CHUNK_DELAY_MS, 2_000)
@@ -220,6 +234,22 @@ function firstMatchInTool(texts, toolName, pattern, fallback) {
   return fallback;
 }
 
+function allLabelsInTool(texts, toolName) {
+  const labels = [];
+  for (const text of texts) {
+    if (!text.includes(`"tool":"${toolName}"`)) {
+      continue;
+    }
+    for (const match of text.matchAll(/"label"\s*:\s*"([^"]+)"/g)) {
+      const label = match[1];
+      if (typeof label === "string" && label.length > 0 && !labels.includes(label)) {
+        labels.push(label);
+      }
+    }
+  }
+  return labels.slice(0, 10);
+}
+
 function scenarioTurn(model, messages) {
   const toolResults = toolResultTexts(messages);
   if (config.scenario === "grounded") {
@@ -291,6 +321,82 @@ function scenarioTurn(model, messages) {
     }
     return {
       text: "Fixture forbidden call rejected safely; no settings were changed.",
+    };
+  }
+  if (config.scenario === "annotations-explain") {
+    if (toolResults.length === 0) {
+      return {
+        toolCalls: [
+          { id: "call_fixture_annotations_context", name: "chart_context", arguments: {} },
+          {
+            id: "call_fixture_annotations_explain",
+            name: "chart_annotate",
+            arguments: { preset: "structure" },
+          },
+        ],
+      };
+    }
+    const labels = allLabelsInTool(toolResults, "chart_annotate");
+    return {
+      text:
+        labels.length > 0
+          ? `Fixture chart structure: ${labels.join("; ")}.`
+          : "Fixture chart structure: no validated overlays were returned.",
+    };
+  }
+  if (config.scenario === "annotations-mark") {
+    if (toolResults.length === 0) {
+      return {
+        toolCalls: [
+          { id: "call_fixture_annotations_context", name: "chart_context", arguments: {} },
+          {
+            id: "call_fixture_annotations_mark",
+            name: "chart_annotate",
+            arguments: { preset: "zones" },
+          },
+        ],
+      };
+    }
+    const labels = allLabelsInTool(toolResults, "chart_annotate");
+    return {
+      text:
+        labels.length > 0
+          ? `Fixture chart zones: ${labels.join("; ")}.`
+          : "Fixture chart zones: no validated overlays were returned.",
+    };
+  }
+  if (config.scenario === "annotations-invalid") {
+    if (toolResults.length === 0) {
+      return {
+        toolCalls: [
+          { id: "call_fixture_annotations_context", name: "chart_context", arguments: {} },
+          {
+            id: "call_fixture_annotations_invalid",
+            name: "chart_annotate",
+            arguments: {
+              symbol: "NOPE-USD",
+              timeframe: "1h",
+              rangePreset: "1M",
+              preset: "structure",
+            },
+          },
+        ],
+      };
+    }
+    const code = firstMatchInTool(
+      toolResults,
+      "chart_annotate",
+      /"code"\s*:\s*"([^"]+)"/,
+      "data_unavailable",
+    );
+    const message = firstMatchInTool(
+      toolResults,
+      "chart_annotate",
+      /"message"\s*:\s*"([^"]+)"/,
+      "No overlays were drawn.",
+    );
+    return {
+      text: `Fixture chart annotation error (${code}): ${message}`,
     };
   }
   if (config.scenario === "injection") {
@@ -586,7 +692,7 @@ const server = createServer((request, response) => {
       ) {
         sendJson(response, 400, {
           error: {
-            message: "scenario must be ok, grounded, forbidden or injection",
+            message: `scenario must be one of ${CHAT_SCENARIOS.join(", ")}`,
           },
         });
         return;

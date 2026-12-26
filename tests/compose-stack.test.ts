@@ -341,6 +341,32 @@ describe("Compose core stack topology", () => {
     expect(existsSync(join(repoRoot, "scripts", "coinbase-fixture-server.mjs"))).toBe(true);
     expect(existsSync(join(repoRoot, "scripts", "macro-fixture-server.mjs"))).toBe(true);
     expect(existsSync(join(repoRoot, "scripts", "ai-fixture-server.mjs"))).toBe(true);
+    const aiFixtureScript = readFileSync(
+      join(repoRoot, "scripts", "ai-fixture-server.mjs"),
+      "utf8",
+    );
+    for (const scenario of [
+      "annotations-explain",
+      "annotations-mark",
+      "annotations-invalid",
+    ]) {
+      expect(aiFixtureScript).toContain(scenario);
+      expect(composeText).not.toContain(scenario);
+    }
+    const chartsQuantSpec = readFileSync(
+      join(repoRoot, "e2e", "charts-quant.spec.ts"),
+      "utf8",
+    );
+    for (const expected of [
+      "annotations-explain",
+      "annotations-mark",
+      "annotations-invalid",
+      "chart-annotations-explain.png",
+      "chart-annotations-mark.png",
+      "expectAnnotationsMatchBars",
+    ]) {
+      expect(chartsQuantSpec).toContain(expected);
+    }
   });
 });
 
