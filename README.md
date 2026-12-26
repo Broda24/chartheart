@@ -6,20 +6,32 @@ auditable AI Quant without order execution. This repository holds the pnpm
 TypeScript monorepo that will deliver the Docker Compose stack milestone by
 milestone.
 
-> **Status:** **v0.3.0 M2 Chart Workspace released; M3 Quant foundation in
-> progress** (ticket 40 adds the AI SDK 7 BYOK provider registry, validated
-> persistent Quant chat, SSE streaming and Quant panel UI; ticket 41 adds the
-> server-enforced read-only tool registry, typed tool receipts/plan cards and
-> append-only run/step/tool audit records; ticket 42 adds the source-cited AI
-> Daily Brief on Market Pulse with validated snapshot identity, safe Markdown,
-> Postgres persistence and explicit no-provider unavailable state; ticket 43
-> adds validated ephemeral Quant chart annotations with clear/undo and safe
-> chart-change reset; ticket 44 adds the Pine strategy draft plan card,
-> one-time server-side Approval Gate, server-authoritative backtests in an
-> isolated network-none AGPL `pinets-worker` sandbox with deterministic
-> metrics/equity/trade ledger, chat results and chart trade markers; v0.4.0
-> release gates remain for ticket 45). M2 adds the lazy Vela™ chart workspace
-> with validated Coinbase/Alpaca bridges, live SSE, cross-market search,
+> **Status:** **v0.4.0 M3 Quant Workspace release gate prepared (ticket 45);
+> v0.3.0 M2 Chart Workspace released.** M3 adds the AI SDK 7 BYOK provider
+> registry, validated persistent Quant chat, SSE streaming and Quant panel UI
+> (ticket 40); the server-enforced read-only tool registry, typed tool
+> receipts/plan cards and append-only run/step/tool audit records (ticket 41);
+> the source-cited AI Daily Brief on Market Pulse with validated snapshot
+> identity, safe Markdown, Postgres persistence and explicit no-provider
+> unavailable state (ticket 42); validated ephemeral Quant chart annotations
+> with clear/undo and safe chart-change reset (ticket 43); the Pine strategy
+> draft plan card, one-time server-side Approval Gate, server-authoritative
+> backtests in an isolated network-none AGPL `pinets-worker` sandbox with
+> deterministic metrics/equity/trade ledger and chart trade markers (ticket
+> 44); and ticket 45: Admin **Audit Log** viewer (`/audit`) with filters and
+> filtered **JSON export**, configurable 90-day/minimum-30-day append-only
+> **retention** (`CHARTHEART_AUDIT_RETENTION_DAYS`, worker periodic job and DB
+> CLI `prune-audit`), auth audit events, persistent **global Kill Switch**
+> (`kill_switch_state`) plus **per-provider disable switches**
+> (`provider_controls`) with topbar control/paused banner, Settings per-provider
+> controls and DB CLI commands, immediate blocking/abort/cancellation of new
+> and running Quant/Daily Brief/backtest work (spool cancel marker + 60 s
+> timeout contract preserved), and blocked provider calls with structured
+> `provider_disabled` gaps/errors while Charts and Market Pulse, deterministic
+> features stay available. See [`docs/releases/v0.4.0.md`](docs/releases/v0.4.0.md)
+> for the v0.4.0 gate preparation record (CI/release digest evidence is
+> recorded during release). M2 adds the lazy Vela™ chart workspace with
+> validated Coinbase/Alpaca bridges, live SSE, cross-market search,
 > indicators/drawings/object tree, Watchlist/Data Window/News panels,
 > per-Operator Postgres workspace persistence, 2×2 multi-chart grid with shared
 > feed and named saved layouts, and the optional **AGPL-3.0-only PineTS
@@ -66,7 +78,7 @@ milestone.
 | `compose.yaml` | Core stack (`app`, `worker`, `postgres`) for local builds plus optional AGPL `pinets-preview` (HTTP preview) and `pinets-worker` (network-none backtest sandbox) under disabled-by-default profile `pinets` |
 | `compose.release.yaml` | Clean-host release stack using published GHCR images (no build); optional add-on image/profile disabled by default |
 | `scripts/` | Compose smoke check, release checks (metadata, install, add-on image, bundle budget, license boundary, SBOM boundary), secret scan and GitHub hardening verifier |
-| `docs/releases/` | Milestone release notes and gate evidence (`v0.1.0.md`, `v0.2.0.md`, `v0.3.0.md`) |
+| `docs/releases/` | Milestone release notes and gate evidence (`v0.1.0.md`, `v0.2.0.md`, `v0.3.0.md`, `v0.4.0.md`) |
 | `docs/operations/` | Install, update, dependency, hardening and release gate runbooks |
 | `.github/` | CI/release workflows and Dependabot configuration |
 
@@ -162,8 +174,8 @@ image digests with keyless Cosign, verifies a fresh-runner core install
 (core-only, add-on disabled by default) and the published add-on container, and
 creates the GitHub Release with notes, both digests and both SBOM assets.
 
-`compose.release.yaml` defaults to `ghcr.io/broda24/chartheart:0.3.0` and
-`ghcr.io/broda24/chartheart-pinets:0.3.0` for the optional `pinets-worker`
+`compose.release.yaml` defaults to `ghcr.io/broda24/chartheart:0.4.0` and
+`ghcr.io/broda24/chartheart-pinets:0.4.0` for the optional `pinets-worker`
 profile (disabled by default; `CHARTHEART_PINETS_IMAGE` overrides the add-on
 image, `CHARTHEART_PINETS_ADDON_URL` stays empty for core-only installs).
 
@@ -205,6 +217,9 @@ GitHub-hosted runner with an anonymous pull, release Compose stack
 (`--pull never`), health/auth/vault/Market Pulse/migrations/worker/caps: PASS.
 Future tag releases run the corrected release workflow end-to-end.
 
+- [Release notes v0.4.0 (M3)](docs/releases/v0.4.0.md) — M3 Quant Workspace
+  release gate preparation (Audit Log viewer/export/retention, Kill Switch and
+  provider disable; CI/release digest evidence recorded during release)
 - [Release notes v0.3.0 (M2)](docs/releases/v0.3.0.md) — M2 Chart Workspace
   and optional AGPL PineTS add-on release gate (final tag/CI/digest evidence
   recorded by the orchestrator)
@@ -325,12 +340,58 @@ run and to `/login` otherwise; `/health` stays public.
   cannot be decrypted with the supplied keyring, the transaction rolls back and
   ciphertext is unchanged.
 - **Audit Log**: `audit_events` is append-only (insert-only repository plus a
-  Postgres trigger that rejects UPDATE and DELETE). It records provider
-  credential saves/replacements/deletions, connection test outcomes, vault
-  rotation events and locked-vault denials. Metadata only — actor, action,
-  provider, outcome, safe reason/key-version/field names — never secret values
-  or raw provider payloads. An Admin audit viewer/export/retention UI is a later
-  ticket.
+  Postgres trigger that rejects ordinary UPDATE and DELETE). It records auth
+  setup/login failed/throttled/success/logout/logout-all events (never
+  passwords/tokens), provider credential saves/replacements/deletions,
+  connection tests, provider disable/enable and Kill Switch transitions,
+  vault rotation and locked-vault denials, admin watchlist/chart changes,
+  Quant agent/tool/approval/backtest events, blocked Kill Switch denials and
+  retention runs. Metadata only — fixed-shape actor/action/provider/outcome/
+  reason/fields/hashes/counts — never secret values, raw provider payloads,
+  raw chat or script code. The Admin-only **Audit Log** page at `/audit`
+  filters by category (`auth`, `admin`, `provider`, `agent`, `approval`,
+  `backtest`, `kill_switch`, `retention`), action, provider, outcome and ISO
+  date range with pagination and bounded filtered **JSON export**
+  (`GET /api/audit/events`, `GET /api/audit/export`; attachment,
+  `application/json; charset=utf-8`, `Cache-Control: no-store`); no update or
+  delete APIs exist. **Retention** defaults to 90 days and is configurable via
+  `CHARTHEART_AUDIT_RETENTION_DAYS` (validated minimum 30); the worker
+  periodically prunes events older than the cutoff through the controlled
+  `chartheart_prune_audit_events(cutoff)` DB function (ordinary
+  UPDATE/DELETE remains rejected), and the CLI supports
+  `prune-audit [--days N]`. Each retention run records
+  `audit.retention.pruned`.
+- **Global Kill Switch and per-provider disable**: the persistent Postgres
+  control state (`kill_switch_state` singleton, default off; `provider_controls`
+  table, default empty; expand/contract migrations `0020`/`0021`) survives
+  restarts and is only re-enabled manually. The topbar **Pause AI / Resume AI**
+  control and paused banner stay visible across pages; Settings provider cards
+  expose **Disable provider / Enable provider** while retaining encrypted
+  credentials. Global pause blocks new Quant chat/model resolution/tool
+  execution/AI Daily Brief/approval enqueue with explicit `kill_switch_active`
+  errors, cancels queued/running backtests, approvals and `backtest_run` jobs
+  terminally (fresh approval required after re-enable), aborts active chat/Daily
+  Brief runs best-effort via `AbortController` and periodic checks, makes the
+  worker refuse/terminate claimed jobs and write the spool cancel marker while
+  polling (60 s timeout contract preserved), and audits every transition.
+  Per-provider disable blocks AI runtime calls (`provider_disabled`), market
+  quote/data, macro/background refresh and connection tests with explicit
+  `provider_disabled` errors/gaps and no network call; disabled AI providers
+  drop out of Auto/Local-only resolution (no cloud fallback) while charts,
+  Market Pulse deterministic sections and native indicators keep working.
+  Control APIs are Admin/Origin/`Sec-Fetch-Site`/CSRF protected at
+  `GET /api/control/state`, `POST /api/control/kill-switch` and
+  `POST /api/control/providers/:provider`. DB CLI commands:
+
+  ```bash
+  docker compose exec -T app node packages/db/dist/cli.js kill-switch status
+  docker compose exec -T app node packages/db/dist/cli.js kill-switch enable
+  docker compose exec -T app node packages/db/dist/cli.js kill-switch disable
+  docker compose exec -T app node packages/db/dist/cli.js provider status
+  docker compose exec -T app node packages/db/dist/cli.js provider disable coinbase
+  docker compose exec -T app node packages/db/dist/cli.js provider enable coinbase
+  docker compose exec -T app node packages/db/dist/cli.js prune-audit --days 90
+  ```
 
 ### AI provider registry, BYOK Quant chat and Quant panel (M3 foundation)
 
@@ -1302,10 +1363,11 @@ Runbooks:
 - [Public-release hygiene runbook](docs/operations/public-release-hygiene.md)
   — history audit, private staging verification and the final switch to public
   visibility.
-- [Release notes v0.3.0 (M2)](docs/releases/v0.3.0.md),
+- [Release notes v0.4.0 (M3)](docs/releases/v0.4.0.md),
+  [release notes v0.3.0 (M2)](docs/releases/v0.3.0.md),
   [release notes v0.2.0 (M1)](docs/releases/v0.2.0.md),
   [release notes v0.1.0 (M0)](docs/releases/v0.1.0.md),
-  [release gates (M0 + M1 + M2)](docs/operations/release-gates.md),
+  [release gates (M0 + M1 + M2 + M3)](docs/operations/release-gates.md),
   [clean-host install](docs/operations/release-install.md),
   [Arcane click-update and rollback](docs/operations/arcane-updates.md) and
   [dependency update policy](docs/operations/dependency-updates.md).
@@ -1327,8 +1389,17 @@ contexts. Issues and pull requests stay enabled, but creation is restricted to
 collaborators only. Do not disable the Pull requests feature entirely: it
 blocks merges to protected `main` for the Operator too.
 
-**M2 release candidate status:** `v0.3.0` is prepared with final tag/CI/digest
-publication pending orchestrator finalization in
+**M3 v0.4.0 release gate status:** version `0.4.0` and the M3 Quant Workspace
+release gate preparation are complete locally (Audit Log viewer/export/
+retention, Kill Switch/provider disable, CLI, tests/E2E spec, docs and release
+metadata). Final tag/CI/digest publication and clean-host verification evidence
+are recorded during release in
+[`docs/releases/v0.4.0.md`](docs/releases/v0.4.0.md) and
+[`docs/operations/release-gates.md`](docs/operations/release-gates.md); v0.4.0
+is not claimed as released here.
+
+**M2 release candidate status (historical):** `v0.3.0` is prepared with final
+tag/CI/digest publication pending orchestrator finalization in
 [`docs/releases/v0.3.0.md`](docs/releases/v0.3.0.md) and
 [`docs/operations/release-gates.md`](docs/operations/release-gates.md).
 

@@ -31,6 +31,7 @@ export const MARKET_SURFACE_ERROR_CODES = [
   "invalid_credentials",
   "missing_credentials",
   "vault_locked",
+  "provider_disabled",
   "unsupported_timeframe",
   "unsupported_range",
 ] as const;

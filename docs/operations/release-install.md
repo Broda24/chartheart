@@ -6,12 +6,12 @@ which has no `build:` section and runs the isolated `app`, `worker` and
 `postgres` services with the same caps, ports, secrets, healthchecks and
 environments as the local development stack in `compose.yaml`.
 
-The v0.3.0 M2 release candidate defaults `CHARTHEART_IMAGE` to
-`ghcr.io/broda24/chartheart:0.3.0` and `CHARTHEART_PINETS_IMAGE` to
-`ghcr.io/broda24/chartheart-pinets:0.3.0` for the optional AGPL-3.0-only
+The v0.4.0 M3 release gate preparation defaults `CHARTHEART_IMAGE` to
+`ghcr.io/broda24/chartheart:0.4.0` and `CHARTHEART_PINETS_IMAGE` to
+`ghcr.io/broda24/chartheart-pinets:0.4.0` for the optional AGPL-3.0-only
 `pinets` profile (disabled by default). Final tag/CI/digest publication and
-clean-host evidence are recorded by the orchestrator in
-[`docs/releases/v0.3.0.md`](../releases/v0.3.0.md). The default core-only
+clean-host evidence are recorded during release in
+[`docs/releases/v0.4.0.md`](../releases/v0.4.0.md). The default core-only
 install keeps `CHARTHEART_PINETS_ADDON_URL` empty, starts no `pinets-preview`
 or `pinets-worker` container, reports the add-on status as `disabled`, and
 ships a core image/SBOM free of `pinets`/`@luxalgo/vela-pinets`.
@@ -33,12 +33,13 @@ is preserved as published history.
   derives it from the repository owner).
 - Architecture: `linux/amd64` (documented target for M0; no ARM64 image is
   published yet).
-- v0.3.0 M2 release candidate (current; final digests finalized by orchestrator):
-  core image `ghcr.io/broda24/chartheart:0.3.0` with SPDX SBOM
-  `chartheart-0.3.0.spdx.json` (artifact `release-sbom`, no PineTS), plus the
+- v0.4.0 M3 release gate preparation (current; final tag/digest/CI evidence
+  recorded during release):
+  core image `ghcr.io/broda24/chartheart:0.4.0` with SPDX SBOM
+  `chartheart-0.4.0.spdx.json` (artifact `release-sbom`, no PineTS), plus the
   optional separate AGPL-3.0-only add-on image
-  `ghcr.io/broda24/chartheart-pinets:0.3.0` with SPDX SBOM
-  `chartheart-pinets-0.3.0.spdx.json` (artifact `release-sbom-pinets`). Both
+  `ghcr.io/broda24/chartheart-pinets:0.4.0` with SPDX SBOM
+  `chartheart-pinets-0.4.0.spdx.json` (artifact `release-sbom-pinets`). Both
   digests are keyless Cosign signed/verified; both SBOMs are attached to the
   GitHub Release; archive/package visibility checks run in the tag workflow.
 - Published v0.2.0 release (historical):
@@ -53,8 +54,8 @@ is preserved as published history.
   (tag `v0.1.0` on `aa5d9fc`), tags `0.1.0`, `sha-aa5d9fc` and stable `latest`,
   digest
   `ghcr.io/broda24/chartheart@sha256:954c325a54034e8bd7a97bfef147f0e1a7ae358fa6181a298f6e1a95c7f7e5a6`.
-- Immutable SemVer tags: `0.3.0` (v0.3.0 candidate; finalized by orchestrator)
-  plus historical `0.2.0` (`v0.2.0`) and `0.1.0` (`v0.1.0`); `latest` is only
+- Immutable SemVer tags: `0.4.0` (v0.4.0 gate preparation; finalized during
+  release) plus historical `0.3.0` (`v0.3.0`), `0.2.0` (`v0.2.0`) and `0.1.0` (`v0.1.0`); `latest` is only
   a moving pointer for stable SemVer releases; `sha-<short>` identifies the
   release commit.
 - Canonical reproducible reference is the digest from the GitHub Release:
@@ -70,8 +71,9 @@ is preserved as published history.
   candidate also attaches `chartheart-pinets-0.3.0.spdx.json` for the
   optional AGPL add-on image) and documents the digests and keyless Cosign
   signatures (v0.2.0 signed and verified in release workflow run `51802854978`;
-  v0.1.0 in run `51783063318`; v0.3.0 finalized by orchestrator). Verify the
-  v0.2.0 signature (and use the same pattern with the v0.3.0 core/add-on
+  v0.1.0 in run `51783063318`; v0.3.0 recorded in v0.3.0 notes; v0.4.0
+  recorded during release). Verify the
+  v0.2.0 signature (and use the same pattern with the v0.4.0 core/add-on
   digests):
 
   ```bash
@@ -108,7 +110,7 @@ is preserved as published history.
 
 Copy `compose.release.yaml` and `deploy/pinets-seccomp.json` (keeping the
 relative `deploy/` path required by the optional sandbox `security_opt`) to the
-host deployment directory (for example from the `v0.3.0` tag or the GitHub
+host deployment directory (for example from the `v0.4.0` tag or the GitHub
 Release). Create a local `.env` from the
 placeholder template (`.env.example` in the repository; never commit it) and
 adjust placeholders only:
@@ -237,7 +239,7 @@ or `@luxalgo/vela-pinets`. To opt in deliberately:
    document CSP (the dedicated worker response has its own eval-only-for-
    transpiled-Pine CSP with `connect-src 'none'`), reads validated bars only
    through `/api/market/chart/bars` and is preview-only. `GET /api/market/chart/pinets/status` reports `enabled` with
-   preview/worker URL, source, version `0.3.0` and `AGPL-3.0-only`.
+   preview/worker URL, source, version `0.4.0` and `AGPL-3.0-only`.
 5. To disable again, stop with `--profile pinets`, clear
    `CHARTHEART_PINETS_ADDON_URL`, and start the core-only stack; no core data
    changes.

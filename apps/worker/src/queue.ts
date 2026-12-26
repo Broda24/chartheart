@@ -1,5 +1,6 @@
 import type { DatabasePool } from "@chartheart/db";
 import {
+  cancelJob,
   claimNextJob,
   completeJob,
   failJob,
@@ -10,6 +11,7 @@ export interface WorkerQueuePort {
   claimNext(workerId: string): Promise<JobRecord | null>;
   complete(job: JobRecord, workerId: string, result: JobResult): Promise<void>;
   fail(job: JobRecord, workerId: string, errorMessage: string): Promise<void>;
+  cancel(job: JobRecord, workerId: string, errorMessage: string): Promise<void>;
 }
 
 export function createPgWorkerQueue(pool: DatabasePool): WorkerQueuePort {
@@ -20,6 +22,9 @@ export function createPgWorkerQueue(pool: DatabasePool): WorkerQueuePort {
     },
     fail: async (job, workerId, errorMessage) => {
       await failJob(pool, job, workerId, errorMessage);
+    },
+    cancel: async (job, workerId, errorMessage) => {
+      await cancelJob(pool, job, workerId, errorMessage);
     },
   };
 }

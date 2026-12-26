@@ -723,6 +723,7 @@ export const providerStatusSchema = providerDefinitionSchema
   .extend({
     state: z.enum(PROVIDER_STATES),
     configured: z.boolean(),
+    disabled: z.boolean(),
     stored: z
       .object({
         fields: z.array(z.enum(PROVIDER_SECRET_FIELDS)),

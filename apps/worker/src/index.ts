@@ -16,3 +16,8 @@ export {
   ensureSpoolDirectories,
   type SpoolBacktestClientOptions,
 } from "./backtest.js";
+export {
+  createAuditRetentionScheduler,
+  type AuditRetentionScheduler,
+  type AuditRetentionSchedulerOptions,
+} from "./retention.js";

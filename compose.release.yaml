@@ -6,7 +6,7 @@
 #
 #   CHARTHEART_IMAGE=ghcr.io/broda24/chartheart@sha256:<digest>
 #
-# The default tag tracks the v0.3.0 release; `latest` is only a moving pointer
+# The default tag tracks the v0.4.0 release; `latest` is only a moving pointer
 # for stable releases and must not be used for reproducible rollbacks.
 #
 # The optional AGPL-3.0-only `pinets-preview` (HTTP preview) and `pinets-worker`
@@ -40,7 +40,7 @@ services:
     stop_grace_period: 15s
 
   app:
-    image: ${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.3.0}
+    image: ${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.4.0}
     restart: unless-stopped
     command: ["node", "apps/server/dist/main.js"]
     environment:
@@ -75,6 +75,7 @@ services:
       CHARTHEART_FED_H10_BASE_URL: ${CHARTHEART_FED_H10_BASE_URL:-https://www.federalreserve.gov}
       CHARTHEART_MARKETDATA_FED_H10_BASE_URL: ${CHARTHEART_MARKETDATA_FED_H10_BASE_URL:-}
       CHARTHEART_PINETS_ADDON_URL: ${CHARTHEART_PINETS_ADDON_URL:-}
+      CHARTHEART_AUDIT_RETENTION_DAYS: ${CHARTHEART_AUDIT_RETENTION_DAYS:-90}
     secrets:
       - chartheart_vault_keyring
     ports:
@@ -99,7 +100,7 @@ services:
     stop_grace_period: 10s
 
   worker:
-    image: ${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.3.0}
+    image: ${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.4.0}
     restart: unless-stopped
     command: ["node", "apps/worker/dist/main.js"]
     environment:
@@ -111,6 +112,8 @@ services:
       WORKER_HEARTBEAT_TTL_MS: ${WORKER_HEARTBEAT_TTL_MS:-15000}
       WORKER_BACKTEST_SPOOL_DIR: /var/lib/chartheart/backtest-spool
       WORKER_BACKTEST_TIMEOUT_MS: ${WORKER_BACKTEST_TIMEOUT_MS:-60000}
+      WORKER_AUDIT_RETENTION_INTERVAL_MS: ${WORKER_AUDIT_RETENTION_INTERVAL_MS:-21600000}
+      CHARTHEART_AUDIT_RETENTION_DAYS: ${CHARTHEART_AUDIT_RETENTION_DAYS:-90}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     volumes:
       - backtest_spool:/var/lib/chartheart/backtest-spool
@@ -137,7 +140,7 @@ services:
   # Enable with `--profile pinets` and point app CHARTHEART_PINETS_ADDON_URL
   # at http://pinets-preview:8090. Internal network only, no secrets, no ports.
   pinets-preview:
-    image: ${CHARTHEART_PINETS_IMAGE:-ghcr.io/broda24/chartheart-pinets:0.3.0}
+    image: ${CHARTHEART_PINETS_IMAGE:-ghcr.io/broda24/chartheart-pinets:0.4.0}
     profiles:
       - pinets
     restart: unless-stopped
@@ -164,7 +167,7 @@ services:
 
   # Isolated AGPL-3.0-only server backtest sandbox (network none, no secrets).
   pinets-worker:
-    image: ${CHARTHEART_PINETS_IMAGE:-ghcr.io/broda24/chartheart-pinets:0.3.0}
+    image: ${CHARTHEART_PINETS_IMAGE:-ghcr.io/broda24/chartheart-pinets:0.4.0}
     profiles:
       - pinets
     restart: unless-stopped

@@ -19,6 +19,9 @@ import type {
   WatchlistStore,
 } from "@chartheart/db";
 import {
+  KILL_SWITCH_ACTIVE_CODE,
+  KILL_SWITCH_ACTIVE_MESSAGE,
+  PROVIDER_DISABLED_CODE,
   QUANT_CHAT_SCHEMA_VERSION,
   QUANT_MESSAGE_DATA_SCHEMAS,
   isLocalAiProvider,
@@ -47,6 +50,7 @@ import {
   type QuantToolReceipt,
 } from "@chartheart/shared";
 import { SettingsHttpError, type ProviderSettingsService } from "../settings.js";
+import type { RunControl } from "../control.js";
 import type { MacroRegimeService } from "../macro/service.js";
 import type { MarketDataService } from "../marketdata/service.js";
 import {
@@ -115,6 +119,8 @@ export interface QuantChatServiceOptions {
   readonly macroRegimeService?: MacroRegimeService;
   readonly watchlistStore?: WatchlistStore;
   readonly strategyService?: QuantStrategyService;
+  readonly control?: RunControl;
+  readonly killSwitchCheckIntervalMs?: number;
 }
 
 export interface QuantStreamResult {
@@ -282,6 +288,8 @@ export class QuantChatService {
   readonly #macroRegimeService: MacroRegimeService | undefined;
   readonly #watchlistStore: WatchlistStore | undefined;
   readonly #strategyService: QuantStrategyService | undefined;
+  readonly #control: RunControl | undefined;
+  readonly #killSwitchCheckIntervalMs: number;
 
   constructor(options: QuantChatServiceOptions) {
     this.#store = options.store;
@@ -294,6 +302,11 @@ export class QuantChatService {
     this.#macroRegimeService = options.macroRegimeService;
     this.#watchlistStore = options.watchlistStore;
     this.#strategyService = options.strategyService;
+    this.#control = options.control;
+    this.#killSwitchCheckIntervalMs = Math.max(
+      10,
+      options.killSwitchCheckIntervalMs ?? 1_000,
+    );
     const unavailableFactory: QuantModelFactory = {
       createModel: () => {
         throw new QuantModelSetupError(
@@ -304,6 +317,38 @@ export class QuantChatService {
       },
     };
     this.#modelFactory = options.modelFactory ?? unavailableFactory;
+  }
+
+  async #blocked(
+    input: {
+      readonly actor: string;
+      readonly provider: Parameters<AuditStore["append"]>[0]["provider"];
+      readonly occurredAt: string;
+      readonly failureCode: string;
+      readonly mode?: "auto" | "local_only" | "explicit";
+      readonly model?: string;
+    },
+  ): Promise<never> {
+    await this.#appendAudit({
+      actor: input.actor,
+      action: "quant.run.blocked",
+      provider: input.provider,
+      outcome: "denied",
+      occurredAt: input.occurredAt,
+      metadata: {
+        failureCode: input.failureCode,
+        status: "denied",
+        ...(input.mode === undefined ? {} : { mode: input.mode }),
+        ...(input.model === undefined ? {} : { model: input.model }),
+      },
+    });
+    throw new QuantHttpError(
+      423,
+      input.failureCode,
+      input.failureCode === KILL_SWITCH_ACTIVE_CODE
+        ? KILL_SWITCH_ACTIVE_MESSAGE
+        : "The selected provider is disabled in Settings. Re-enable it to continue.",
+    );
   }
 
   async #appendAudit(
@@ -419,6 +464,21 @@ export class QuantChatService {
     const { actor, operatorEmail, request } = input;
     const startedAt = this.#clock().getTime();
     const now = safeIso(this.#clock);
+    if (this.#control !== undefined && (await this.#control.isKillSwitchPaused())) {
+      await this.#blocked({
+        actor,
+        provider:
+          request.selection.mode === "explicit"
+            ? request.selection.provider
+            : null,
+        occurredAt: now,
+        failureCode: KILL_SWITCH_ACTIVE_CODE,
+        mode: request.selection.mode,
+        ...(request.selection.mode === "explicit"
+          ? { model: request.selection.model }
+          : {}),
+      });
+    }
     const settings: ProviderSettingsResponse =
       await this.#settingsService.getSettings();
     if (settings.vault.state === "locked") {
@@ -481,6 +541,26 @@ export class QuantChatService {
           );
         }
       }
+      if (resolved.code === PROVIDER_DISABLED_CODE) {
+        await this.#appendAudit({
+          actor,
+          action: "quant.run.blocked",
+          provider:
+            request.selection.mode === "explicit"
+              ? request.selection.provider
+              : null,
+          outcome: "denied",
+          occurredAt: now,
+          metadata: {
+            failureCode: PROVIDER_DISABLED_CODE,
+            status: "denied",
+            mode: request.selection.mode,
+            ...(request.selection.mode === "explicit"
+              ? { model: request.selection.model }
+              : {}),
+          },
+        });
+      }
       throw new QuantHttpError(
         resolved.statusCode,
         resolved.code,
@@ -497,6 +577,21 @@ export class QuantChatService {
       );
     } catch (error) {
       if (error instanceof SettingsHttpError) {
+        if (error.code === PROVIDER_DISABLED_CODE) {
+          await this.#appendAudit({
+            actor,
+            action: "quant.run.blocked",
+            provider: option.provider,
+            outcome: "denied",
+            occurredAt: safeIso(this.#clock),
+            metadata: {
+              failureCode: PROVIDER_DISABLED_CODE,
+              status: "denied",
+              mode: resolved.mode,
+              model: option.model,
+            },
+          });
+        }
         throw new QuantHttpError(error.statusCode, error.code, error.message);
       }
       throw error;
@@ -745,6 +840,49 @@ export class QuantChatService {
     let stepStartMs = this.#clock().getTime();
     const pendingStepAudits: Promise<void>[] = [];
 
+    const runAbort = new AbortController();
+    let killSwitchTriggered = false;
+    const onInputAbort = (): void => {
+      runAbort.abort();
+    };
+    if (input.abortSignal?.aborted === true) {
+      runAbort.abort();
+    } else {
+      input.abortSignal?.addEventListener("abort", onInputAbort, { once: true });
+    }
+    const unregisterAbort =
+      this.#control?.registerAbortController(runAbort) ?? (() => undefined);
+    let killSwitchCheckRunning = false;
+    const killSwitchTimer =
+      this.#control === undefined
+        ? null
+        : setInterval(() => {
+            if (killSwitchCheckRunning || this.#control === undefined) {
+              return;
+            }
+            killSwitchCheckRunning = true;
+            void this.#control
+              .isKillSwitchPaused()
+              .then((paused) => {
+                if (paused) {
+                  killSwitchTriggered = true;
+                  runAbort.abort();
+                }
+              })
+              .catch(() => undefined)
+              .finally(() => {
+                killSwitchCheckRunning = false;
+              });
+          }, this.#killSwitchCheckIntervalMs);
+    killSwitchTimer?.unref?.();
+    const cleanupRunAbort = (): void => {
+      if (killSwitchTimer !== null) {
+        clearInterval(killSwitchTimer);
+      }
+      unregisterAbort();
+      input.abortSignal?.removeEventListener("abort", onInputAbort);
+    };
+
     let finishReason: string | null = null;
     let usage: QuantMessageUsage | null = null;
     let streamError: SanitizedQuantProviderError | null = null;
@@ -812,6 +950,9 @@ export class QuantChatService {
           sessionId: input.sessionId,
           threadId,
           includeApprovalTools: true,
+          ...(this.#control === undefined
+            ? {}
+            : { isKillSwitchPaused: () => this.#control!.isKillSwitchPaused() }),
           onReceipt: (receipt) => {
             collectedReceipts.push(receipt);
             if (collectedReceipts.length > MAX_COLLECTED_RECEIPTS) {
@@ -900,9 +1041,7 @@ export class QuantChatService {
               }),
             );
           },
-          ...(input.abortSignal === undefined
-            ? {}
-            : { abortSignal: input.abortSignal }),
+          abortSignal: runAbort.signal,
         });
         const filteredStream = toUIMessageStream<ToolSet, QuantUiMessage>({
           stream: result.stream,
@@ -953,6 +1092,7 @@ export class QuantChatService {
         isCancelled,
         finishReason: endFinishReason,
       }) => {
+        cleanupRunAbort();
         const completedAt = safeIso(this.#clock);
         const durationMs = clampDurationMs(this.#clock().getTime() - startedAt);
         await Promise.allSettled(pendingStepAudits);
@@ -960,7 +1100,17 @@ export class QuantChatService {
           isAborted ||
           isCancelled === true ||
           outcome.status === "aborted" ||
-          input.abortSignal?.aborted === true;
+          input.abortSignal?.aborted === true ||
+          killSwitchTriggered;
+        if (aborted && !killSwitchTriggered && this.#control !== undefined) {
+          try {
+            if (await this.#control.isKillSwitchPaused()) {
+              killSwitchTriggered = true;
+            }
+          } catch {
+            // Best-effort attribution.
+          }
+        }
         const failed = !aborted && outcome.status === "failed";
         const status: QuantMessageStatus = aborted
           ? "aborted"
@@ -968,7 +1118,9 @@ export class QuantChatService {
             ? "error"
             : "complete";
         const errorMessage = aborted
-          ? "The response was interrupted before completion."
+          ? killSwitchTriggered
+            ? "The response was interrupted because the global Kill Switch was enabled."
+            : "The response was interrupted before completion."
           : failed
             ? (streamError?.message ??
               sanitizeQuantProviderError(
@@ -1099,6 +1251,9 @@ export class QuantChatService {
             durationMs,
             stepCount: Math.min(128, highestStep + 1),
             toolCallCount: Math.min(256, collectedReceipts.length),
+            ...(killSwitchTriggered
+              ? { failureCode: KILL_SWITCH_ACTIVE_CODE }
+              : {}),
             ...(inputTokens === null ? {} : { inputTokens }),
             ...(outputTokens === null ? {} : { outputTokens }),
           },

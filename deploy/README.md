@@ -26,7 +26,7 @@ build step. The shared application image is built from
 - Optional AGPL-3.0-only PineTS add-on: [`addons/pinets`](../addons/pinets)
   (separate npm project/lockfile, Dockerfile, LICENSE/NOTICE, SBOM; Compose
   profile `pinets`, disabled by default; built image `chartheart-pinets:local`
-  locally or `ghcr.io/broda24/chartheart-pinets:0.3.0` in release).
+  locally or `ghcr.io/broda24/chartheart-pinets:0.4.0` in release).
 - Clean-host install, placeholder env/secret files and upgrade path:
   [`docs/operations/release-install.md`](../docs/operations/release-install.md).
 - Arcane click-update (no auto-deploy) and rollback via previous image
@@ -34,8 +34,9 @@ build step. The shared application image is built from
   [`docs/operations/arcane-updates.md`](../docs/operations/arcane-updates.md).
 - Dependency update policy (Dependabot, grouped Vela/Pine stack, green gates):
   [`docs/operations/dependency-updates.md`](../docs/operations/dependency-updates.md).
-- v0.3.0 M2 release notes (release candidate; final tag/CI/digest evidence
-  recorded by orchestrator) and M2/M1/M0 gates:
+- v0.4.0 M3 release notes (release gate preparation; CI/release digest evidence
+  recorded during release) and M3/M2/M1/M0 gates:
+  [`docs/releases/v0.4.0.md`](../docs/releases/v0.4.0.md),
   [`docs/releases/v0.3.0.md`](../docs/releases/v0.3.0.md),
   [`docs/releases/v0.2.0.md`](../docs/releases/v0.2.0.md),
   [`docs/operations/release-gates.md`](../docs/operations/release-gates.md).
@@ -47,10 +48,10 @@ build step. The shared application image is built from
 
 | Service | Build / image | Profile | Host port | Memory cap | Healthcheck |
 | --- | --- | --- | --- | --- | --- |
-| `app` | `chartheart-core:local` (local build) / `${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.3.0}` in `compose.release.yaml` (server command) | default | `${CHARTHEART_PORT:-3000}` → `3000` | 768 MB | HTTP `GET /health` |
+| `app` | `chartheart-core:local` (local build) / `${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.4.0}` in `compose.release.yaml` (server command) | default | `${CHARTHEART_PORT:-3000}` → `3000` | 768 MB | HTTP `GET /health` |
 | `worker` | same core image as `app` (worker command) | default | none | 512 MB | Postgres worker heartbeat via `worker-health` |
 | `postgres` | `postgres:17-alpine` | default | none | 768 MB | `pg_isready` |
-| `pinets-preview` | `chartheart-pinets:local` built from [`addons/pinets`](../addons/pinets) locally / `${CHARTHEART_PINETS_IMAGE:-ghcr.io/broda24/chartheart-pinets:0.3.0}` in `compose.release.yaml` | **`pinets` (disabled by default)** | none | 256 MB, `cpus: 0.5` | HTTP `GET /health` (port 8090) |
+| `pinets-preview` | `chartheart-pinets:local` built from [`addons/pinets`](../addons/pinets) locally / `${CHARTHEART_PINETS_IMAGE:-ghcr.io/broda24/chartheart-pinets:0.4.0}` in `compose.release.yaml` | **`pinets` (disabled by default)** | none | 256 MB, `cpus: 0.5` | HTTP `GET /health` (port 8090) |
 | `pinets-worker` | same AGPL add-on image, sandbox command `node sandbox.mjs` | **`pinets` (disabled by default)** | none (`network_mode: none`) | 768 MB, `cpus: 1.0`, `pids_limit: 64` | spool directory check `/spool/inbox` |
 
 Only `app` publishes a port to the host. `postgres`, `worker` and the optional
@@ -101,7 +102,7 @@ docker compose -f compose.release.yaml --profile pinets up -d --wait
 The core app status route `GET /api/market/chart/pinets/status` (Admin
 session, `Cache-Control: no-store`) reports `disabled` when
 `CHARTHEART_PINETS_ADDON_URL` is empty and `enabled` with preview/worker URL,
-source URL, version `0.3.0` and `AGPL-3.0-only` when configured. The Charts
+source URL, version `0.4.0` and `AGPL-3.0-only` when configured. The Charts
 workspace exposes a clearly labelled `PineTS preview · AGPL-3.0-only · opt-in`
 control; no preview iframe loads until the Operator opts in. The authenticated
 restricted `/pinets-addon/*` proxy forwards only safe GET static paths, strips
@@ -624,7 +625,7 @@ Compose reads these optional values from `.env` or the caller environment:
 | `CHARTHEART_FED_H10_BASE_URL` | `https://www.federalreserve.gov` | Optional Federal Reserve base URL override for the official H.10 CSV (macro ingestion and market data default) |
 | `CHARTHEART_MARKETDATA_FED_H10_BASE_URL` | unset | Optional market-data-only Fed H.10 override that takes precedence over `CHARTHEART_FED_H10_BASE_URL` for snapshot/watchlist metrics |
 | `CHARTHEART_PINETS_ADDON_URL` | empty (disabled) | Core app URL of the optional AGPL PineTS preview add-on, e.g. `http://pinets-preview:8090`; empty keeps the add-on disabled by default (approved backtests use the worker spool volume, not HTTP) |
-| `CHARTHEART_PINETS_IMAGE` | `ghcr.io/broda24/chartheart-pinets:0.3.0` | Release add-on image reference for the optional `pinets` profile (pin the published digest for production/rollback) |
+| `CHARTHEART_PINETS_IMAGE` | `ghcr.io/broda24/chartheart-pinets:0.4.0` | Release add-on image reference for the optional `pinets` profile (pin the published digest for production/rollback) |
 | `CHARTHEART_FIXTURE_PORT` | `18080` | Test-only host port used by `compose.e2e.yaml` for the fixture control endpoint |
 | `POSTGRES_USER` | `chartheart` | Postgres role (internal only) |
 | `POSTGRES_PASSWORD` | local placeholder | Postgres password (internal only) |
@@ -635,6 +636,8 @@ Compose reads these optional values from `.env` or the caller environment:
 | `WORKER_HEARTBEAT_TTL_MS` | `15000` | Freshness window for worker health |
 | `WORKER_BACKTEST_SPOOL_DIR` | `/var/lib/chartheart/backtest-spool` | Worker mount path for the shared backtest spool volume |
 | `WORKER_BACKTEST_TIMEOUT_MS` | `60000` | Wall timeout for one isolated sandbox backtest |
+| `CHARTHEART_AUDIT_RETENTION_DAYS` | `90` | Audit Log retention window in days (validated minimum 30; app and worker) |
+| `WORKER_AUDIT_RETENTION_INTERVAL_MS` | `21600000` | Worker periodic audit retention interval (6 h; min 10 s) |
 
 Provider credentials are not Compose environment variables: BYOK provider keys
 are stored only inside the server-side Secret Vault. Compose sets

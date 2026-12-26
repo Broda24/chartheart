@@ -1,8 +1,11 @@
 import process from "node:process";
 import {
+  cancelBacktestsForKillSwitch,
   createDatabasePool,
+  createPostgresAuditQueryStore,
   createPostgresAuditStore,
   createPostgresAuthStore,
+  createPostgresControlStore,
   createPostgresChartLayoutStore,
   createPostgresChartWorkspaceStore,
   createPostgresMacroCacheStore,
@@ -101,6 +104,7 @@ async function main(): Promise<void> {
     );
   });
   const clock = () => new Date();
+  const controlStore = createPostgresControlStore(pool);
   const coinbaseAdapter = createCoinbaseQuoteAdapter({
     baseUrl: config.coinbase.baseUrl,
     timeoutMs: config.coinbase.timeoutMs,
@@ -111,10 +115,12 @@ async function main(): Promise<void> {
     pollIntervalMs: config.coinbase.pollIntervalMs,
     staleAfterMs: config.coinbase.staleAfterMs,
     logger,
+    controlStore,
   });
   const authStore = createPostgresAuthStore(pool);
   const vaultStore = createPostgresSecretVaultStore(pool);
   const auditStore = createPostgresAuditStore(pool);
+  const auditQueryStore = createPostgresAuditQueryStore(pool);
   const watchlistStore = createPostgresWatchlistStore(pool);
   const chartWorkspaceStore = createPostgresChartWorkspaceStore(pool);
   const chartLayoutStore = createPostgresChartLayoutStore(pool);
@@ -137,12 +143,14 @@ async function main(): Promise<void> {
         ? {}
         : { vaultKeyFile: config.vaultKeyFile }),
     }),
+    controlStore,
   });
   const marketDataService = new MarketDataService({
     clock,
     logger,
     transport: providerTransport,
     vaultStore,
+    controlStore,
     ...(config.vaultKeyFile === undefined
       ? {}
       : { vaultKeyFile: config.vaultKeyFile }),
@@ -157,6 +165,9 @@ async function main(): Promise<void> {
     authConfig: config.auth,
     vaultStore,
     auditStore,
+    auditQueryStore,
+    controlStore,
+    cancelBacktests: async ({ now }) => cancelBacktestsForKillSwitch(pool, now),
     ...(config.vaultKeyFile === undefined
       ? {}
       : { vaultKeyFile: config.vaultKeyFile }),

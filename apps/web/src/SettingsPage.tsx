@@ -11,6 +11,7 @@ import {
   fetchProviderSettings,
   saveProviderCredentials,
   testProviderConnection,
+  updateProviderControl,
   type ProviderSettingsResponse,
   type ProviderStatus,
   type VaultStatus,
@@ -106,13 +107,17 @@ function initialDrafts(
 export interface SettingsPanelProps {
   readonly settings: ProviderSettingsResponse;
   readonly drafts: Readonly<Record<string, Readonly<Record<string, string>>>>;
-  readonly pending: { readonly providerId: string; readonly action: "save" | "delete" | "test" } | null;
+  readonly pending: {
+    readonly providerId: string;
+    readonly action: "save" | "delete" | "test" | "disable" | "enable";
+  } | null;
   readonly notice: string | null;
   readonly error: { readonly providerId: string | null; readonly message: string } | null;
   readonly onDraftChange: (providerId: string, fieldName: string, value: string) => void;
   readonly onSave: (provider: ProviderStatus) => void;
   readonly onDelete: (provider: ProviderStatus) => void;
   readonly onTest: (provider: ProviderStatus) => void;
+  readonly onToggleDisabled: (provider: ProviderStatus) => void;
 }
 
 function VaultBanner({ vault }: { readonly vault: VaultStatus }): ReactElement {
@@ -159,6 +164,7 @@ function ProviderCard({
   onSave,
   onDelete,
   onTest,
+  onToggleDisabled,
 }: {
   readonly provider: ProviderStatus;
   readonly vault: VaultStatus;
@@ -168,10 +174,12 @@ function ProviderCard({
   readonly onSave: SettingsPanelProps["onSave"];
   readonly onDelete: SettingsPanelProps["onDelete"];
   readonly onTest: SettingsPanelProps["onTest"];
+  readonly onToggleDisabled: SettingsPanelProps["onToggleDisabled"];
 }): ReactElement {
   const vaultLocked = vault.state === "locked";
   const providerLocked = provider.state === "locked";
-  const pendingAction: "save" | "delete" | "test" | null =
+  const providerDisabled = provider.disabled;
+  const pendingAction: "save" | "delete" | "test" | "disable" | "enable" | null =
     pending !== null && pending.providerId === provider.id ? pending.action : null;
   const storedFields = new Set(provider.stored.fields);
   const hasStoredCredentials = provider.stored.fields.length > 0;
@@ -188,6 +196,7 @@ function ProviderCard({
     requiredConfigPresent &&
     !vaultLocked &&
     !providerLocked &&
+    !providerDisabled &&
     pending === null;
   const disableMutations = pending !== null || vaultLocked || providerLocked;
   const configOnlyProvider =
@@ -219,9 +228,11 @@ function ProviderCard({
       title={
         canTest
           ? `Test connection for ${provider.name}`
-          : vaultLocked || providerLocked
-            ? "Secret Vault is locked"
-            : "Save credentials and configuration before testing"
+          : providerDisabled
+            ? "Provider is disabled in Settings"
+            : vaultLocked || providerLocked
+              ? "Secret Vault is locked"
+              : "Save credentials and configuration before testing"
       }
     >
       {pendingAction === "test" ? "Testing…" : "Test connection"}
@@ -234,6 +245,7 @@ function ProviderCard({
       aria-labelledby={`provider-${provider.id}-title`}
       data-provider={provider.id}
       data-provider-state={provider.state}
+      data-provider-disabled={providerDisabled ? "true" : "false"}
       data-auth-mode={provider.authMode}
       data-category={provider.category}
     >
@@ -252,17 +264,27 @@ function ProviderCard({
           </div>
           <p className="provider-description muted">{provider.description}</p>
         </div>
-        <span
-          className={`badge provider-state-badge state-${provider.state} ${
-            provider.state === "configured" || provider.state === "available"
-              ? "badge-up"
-              : provider.state === "locked" || provider.state === "missing_credentials"
-                ? "badge-down"
-                : "badge-warn"
-          }`}
-        >
-          {STATE_LABELS[provider.state]}
-        </span>
+        <div className="provider-badges">
+          {providerDisabled ? (
+            <span
+              className="badge badge-down"
+              data-testid={`provider-${provider.id}-disabled-badge`}
+            >
+              Disabled
+            </span>
+          ) : null}
+          <span
+            className={`badge provider-state-badge state-${provider.state} ${
+              provider.state === "configured" || provider.state === "available"
+                ? "badge-up"
+                : provider.state === "locked" || provider.state === "missing_credentials"
+                  ? "badge-down"
+                  : "badge-warn"
+            }`}
+          >
+            {STATE_LABELS[provider.state]}
+          </span>
+        </div>
       </header>
 
       <div className="provider-body">
@@ -392,9 +414,24 @@ function ProviderCard({
             <p className="hint provider-public-note">
               No API key or secret is required for this provider.
             </p>
-            {testButton === null ? null : (
-              <div className="provider-actions">{testButton}</div>
-            )}
+            <div className="provider-actions">
+              {testButton}
+              <button
+                type="button"
+                className="btn"
+                onClick={() => onToggleDisabled(provider)}
+                disabled={pending !== null}
+                data-testid={`provider-${provider.id}-toggle-disabled`}
+              >
+                {pendingAction === "disable"
+                  ? "Disabling…"
+                  : pendingAction === "enable"
+                    ? "Enabling…"
+                    : providerDisabled
+                      ? "Enable provider"
+                      : "Disable provider"}
+              </button>
+            </div>
           </>
         ) : (
           <form className="provider-form" onSubmit={handleSubmit} noValidate>
@@ -479,6 +516,21 @@ function ProviderCard({
                 {pendingAction === "save" ? "Saving…" : saveLabel}
               </button>
               {testButton}
+              <button
+                type="button"
+                className="btn"
+                onClick={() => onToggleDisabled(provider)}
+                disabled={pending !== null}
+                data-testid={`provider-${provider.id}-toggle-disabled`}
+              >
+                {pendingAction === "disable"
+                  ? "Disabling…"
+                  : pendingAction === "enable"
+                    ? "Enabling…"
+                    : providerDisabled
+                      ? "Enable provider"
+                      : "Disable provider"}
+              </button>
               {hasStoredCredentials &&
               provider.credentialFields.length > 0 ? (
                 <button
@@ -508,6 +560,7 @@ export function SettingsPanel({
   onSave,
   onDelete,
   onTest,
+  onToggleDisabled,
 }: SettingsPanelProps): ReactElement {
   return (
     <section className="settings-page" aria-labelledby="settings-title">
@@ -548,6 +601,7 @@ export function SettingsPanel({
             onSave={onSave}
             onDelete={onDelete}
             onTest={onTest}
+            onToggleDisabled={onToggleDisabled}
           />
         ))}
       </div>
@@ -572,7 +626,11 @@ export function SettingsPage({
     {},
   );
   const [pending, setPending] = useState<
-    { readonly providerId: string; readonly action: "save" | "delete" | "test" } | null
+    | {
+        readonly providerId: string;
+        readonly action: "save" | "delete" | "test" | "disable" | "enable";
+      }
+    | null
   >(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<{
@@ -860,6 +918,65 @@ export function SettingsPage({
     [applyProviderUpdate, csrfToken, onRefreshSession, pending, refreshAfterLock],
   );
 
+  const handleToggleDisabled = useCallback(
+    async (provider: ProviderStatus): Promise<void> => {
+      if (pending !== null) {
+        return;
+      }
+      const nextDisabled = !provider.disabled;
+      setPending({
+        providerId: provider.id,
+        action: nextDisabled ? "disable" : "enable",
+      });
+      setNotice(null);
+      setError(null);
+      try {
+        const response = await updateProviderControl(
+          provider.id,
+          nextDisabled,
+          csrfToken,
+        );
+        setState((current) => {
+          if (current.kind !== "ready") {
+            return current;
+          }
+          return {
+            kind: "ready",
+            settings: {
+              vault: current.settings.vault,
+              providers: current.settings.providers.map((entry) =>
+                entry.id === response.provider.id ? response.provider : entry,
+              ),
+            },
+          };
+        });
+        setNotice(
+          nextDisabled
+            ? `${provider.name} disabled. Stored credentials are retained.`
+            : `${provider.name} enabled.`,
+        );
+      } catch (toggleError) {
+        if (
+          toggleError instanceof ApiError &&
+          toggleError.code === "unauthenticated"
+        ) {
+          await onRefreshSession();
+          return;
+        }
+        setError({
+          providerId: provider.id,
+          message: describeSettingsError(
+            toggleError,
+            `Could not ${nextDisabled ? "disable" : "enable"} ${provider.name}.`,
+          ),
+        });
+      } finally {
+        setPending(null);
+      }
+    },
+    [csrfToken, onRefreshSession, pending],
+  );
+
   const handleTest = useCallback(
     async (provider: ProviderStatus): Promise<void> => {
       if (pending !== null) {
@@ -960,6 +1077,7 @@ export function SettingsPage({
       onSave={(provider) => void handleSave(provider)}
       onDelete={(provider) => void handleDelete(provider)}
       onTest={(provider) => void handleTest(provider)}
+      onToggleDisabled={(provider) => void handleToggleDisabled(provider)}
     />
   );
 }

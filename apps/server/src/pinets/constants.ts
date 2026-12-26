@@ -2,10 +2,10 @@ export const PINETS_STATUS_PATH = "/api/market/chart/pinets/status";
 export const PINETS_PROXY_PREFIX = "/pinets-addon";
 export const PINETS_PREVIEW_PATH = "/pinets-addon/index.html";
 export const PINETS_WORKER_PATH = "/pinets-addon/pine-worker.js";
-export const PINETS_ADDON_VERSION = "0.3.0";
+export const PINETS_ADDON_VERSION = "0.4.0";
 export const PINETS_ADDON_LICENSE = "AGPL-3.0-only";
 export const PINETS_ADDON_SOURCE_URL =
-  "https://github.com/Broda24/chartheart/tree/v0.3.0/addons/pinets";
+  "https://github.com/Broda24/chartheart/tree/v0.4.0/addons/pinets";
 export const PINETS_PREVIEW_CSP = [
   "default-src 'none'",
   "script-src 'self'",

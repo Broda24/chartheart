@@ -110,6 +110,7 @@ export default function ChartsWorkspace({
   csrfToken,
   onRefreshSession,
   preferSavedSelection = false,
+  killSwitchPaused = false,
 }: {
   readonly symbol: string;
   readonly timeframe?: ChartHistoryTimeframe;
@@ -120,6 +121,7 @@ export default function ChartsWorkspace({
   readonly csrfToken?: string;
   readonly onRefreshSession?: () => Promise<void>;
   readonly preferSavedSelection?: boolean;
+  readonly killSwitchPaused?: boolean;
 }): ReactElement {
   const fallbackSelectionRef = useRef<ChartWorkspaceSelection>({
     symbol,
@@ -688,6 +690,7 @@ export default function ChartsWorkspace({
               }
             }}
             onClose={() => setQuantOpen(false)}
+            killSwitchPaused={killSwitchPaused}
             {...(onRefreshSession === undefined ? {} : { onRefreshSession })}
             {...(onNavigate === undefined ? {} : { onNavigate })}
           />

@@ -6,6 +6,7 @@ import {
 
 export interface JobHandlerContext {
   readonly workerId: string;
+  readonly paused?: boolean;
 }
 
 export type JobHandler = (payload: unknown, context: JobHandlerContext) => Promise<unknown>;

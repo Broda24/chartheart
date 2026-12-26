@@ -97,6 +97,7 @@ export function ChartsPage({
   onNavigate,
   csrfToken,
   onRefreshSession,
+  killSwitchPaused = false,
 }: {
   readonly symbol: string | null;
   readonly timeframe?: string | null;
@@ -106,6 +107,7 @@ export function ChartsPage({
   readonly onNavigate?: (to: string) => void;
   readonly csrfToken?: string;
   readonly onRefreshSession?: () => Promise<void>;
+  readonly killSwitchPaused?: boolean;
 }): ReactElement {
   const trimmed = symbol === null ? null : symbol.trim().toUpperCase() || null;
   const requested = trimmed ?? DEFAULT_SYMBOL;
@@ -176,6 +178,7 @@ export function ChartsPage({
           {...(onNavigate === undefined ? {} : { onNavigate })}
           {...(csrfToken === undefined ? {} : { csrfToken })}
           {...(onRefreshSession === undefined ? {} : { onRefreshSession })}
+          killSwitchPaused={killSwitchPaused}
         />
       </Suspense>
     );

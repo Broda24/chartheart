@@ -189,7 +189,7 @@ describe.skipIf(databaseUrl === undefined)(
       expect(chartWorkspaceSaveResponseSchema.parse(save.json()).state).toEqual(state);
 
       const audit = await pool.query<{ action: string; outcome: string }>(
-        "SELECT action, outcome FROM audit_events ORDER BY occurred_at",
+        "SELECT action, outcome FROM audit_events WHERE action NOT LIKE 'auth.%' ORDER BY occurred_at",
       );
       expect(audit.rows).toEqual([
         { action: "chart.workspace.saved", outcome: "replaced" },

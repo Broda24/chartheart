@@ -4,8 +4,8 @@
  * separate AGPL add-on SBOM does contain the pinned PineTS runtime.
  *
  * Usage:
- *   node scripts/check-sbom-boundary.mjs --mode core --file chartheart-0.3.0.spdx.json
- *   node scripts/check-sbom-boundary.mjs --mode addon --file chartheart-pinets-0.3.0.spdx.json
+ *   node scripts/check-sbom-boundary.mjs --mode core --file chartheart-0.4.0.spdx.json
+ *   node scripts/check-sbom-boundary.mjs --mode addon --file chartheart-pinets-0.4.0.spdx.json
  */
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";

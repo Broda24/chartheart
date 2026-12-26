@@ -7,14 +7,50 @@ export type JobOutcome =
   | { readonly kind: "succeeded"; readonly job: JobRecord; readonly result: JobResult }
   | { readonly kind: "failed"; readonly job: JobRecord; readonly errorMessage: string };
 
+export interface ProcessNextJobOptions {
+  readonly isPaused?: () => Promise<boolean>;
+}
+
+async function pausedSafely(
+  options: ProcessNextJobOptions | undefined,
+): Promise<boolean> {
+  if (options?.isPaused === undefined) {
+    return false;
+  }
+  try {
+    return await options.isPaused();
+  } catch {
+    return false;
+  }
+}
+
 export async function processNextJob(
   queue: WorkerQueuePort,
   workerId: string,
   handlers: JobHandlers = JOB_HANDLERS,
+  options?: ProcessNextJobOptions,
 ): Promise<JobOutcome> {
+  if (await pausedSafely(options)) {
+    return { kind: "idle" };
+  }
   const job = await queue.claimNext(workerId);
   if (job === null) {
     return { kind: "idle" };
+  }
+
+  if (await pausedSafely(options)) {
+    const handler = handlers[job.type];
+    if (job.type === "backtest_run" && handler !== undefined) {
+      try {
+        await handler(job.payload, { workerId, paused: true });
+      } catch (error) {
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        await queue.fail(job, workerId, errorMessage);
+        return { kind: "failed", job, errorMessage };
+      }
+    }
+    await queue.cancel(job, workerId, "kill_switch_active");
+    return { kind: "failed", job, errorMessage: "kill_switch_active" };
   }
 
   try {
@@ -51,6 +87,7 @@ export interface WorkerRuntimeOptions {
   readonly heartbeat: () => Promise<void>;
   readonly clearHeartbeat?: () => Promise<void>;
   readonly handlers?: JobHandlers;
+  readonly isPaused?: () => Promise<boolean>;
 }
 
 export interface WorkerRuntime {
@@ -96,7 +133,12 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
   const runLoop = async (): Promise<void> => {
     while (!stopping) {
       try {
-        const outcome = await processNextJob(options.queue, options.workerId, handlers);
+        const outcome = await processNextJob(
+          options.queue,
+          options.workerId,
+          handlers,
+          options.isPaused === undefined ? undefined : { isPaused: options.isPaused },
+        );
         if (outcome.kind === "succeeded") {
           options.logger.info(
             {
@@ -155,7 +197,12 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
     },
 
     async tick(): Promise<JobOutcome> {
-      return processNextJob(options.queue, options.workerId, handlers);
+      return processNextJob(
+        options.queue,
+        options.workerId,
+        handlers,
+        options.isPaused === undefined ? undefined : { isPaused: options.isPaused },
+      );
     },
 
     async stop(): Promise<void> {

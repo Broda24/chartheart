@@ -209,6 +209,7 @@ describe("provider registry and boundary schemas", () => {
       testable: true,
       state: "missing_credentials",
       configured: false,
+      disabled: false,
       stored: { fields: [], keyVersions: [], updatedAt: null },
       config: { baseUrl: null },
       models: [],

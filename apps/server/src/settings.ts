@@ -7,11 +7,13 @@ import type {
 } from "@chartheart/db";
 import {
   PROVIDER_DEFINITIONS,
+  PROVIDER_DISABLED_CODE,
   VaultLockedError,
   isRetryableProviderTestReason,
   loadVaultKeyring,
   openSecret,
   providerDefinition,
+  providerDisabledMessage,
   defaultAiBaseUrl,
   isAiProviderId,
   normalizeModelIds,
@@ -28,6 +30,7 @@ import {
   trimTrailingSlashes,
   vaultLockedMessage,
   type AuditStore,
+  type ControlStore,
   type ProviderCapabilityDefinition,
   type ProviderDefinition,
   type ProviderId,
@@ -67,6 +70,7 @@ export interface ProviderSettingsServiceOptions {
   readonly vaultKeyFile?: string;
   readonly readKeyFile?: (path: string) => string;
   readonly transport?: ProviderTransport;
+  readonly controlStore?: Pick<ControlStore, "isProviderDisabled" | "listProviderControls">;
 }
 
 interface KeyringInspection {
@@ -166,12 +170,16 @@ function resolveProviderCapabilities(
   definition: ProviderDefinition,
   usable: boolean,
   lastTest: ProviderStatus["lastTest"],
+  disabled: boolean,
 ): ProviderStatus["capabilities"] {
   return definition.capabilities.map(
     (capability: ProviderCapabilityDefinition) => {
       let state: "available" | "gap";
       let note: string | null;
-      if (capability.availability === "planned") {
+      if (disabled) {
+        state = "gap";
+        note = providerDisabledMessage(definition.name);
+      } else if (capability.availability === "planned") {
         state = "gap";
         note = capability.gapNote ?? capability.note;
       } else if (
@@ -233,6 +241,7 @@ function buildProviderStatus(
   keyring: VaultKeyring | null,
   metadata: readonly VaultSecretMetadata[],
   config: ProviderConfigRecord | null,
+  disabled: boolean,
 ): ProviderStatus {
   const storedTypes = new Set(metadata.map((row) => row.secretType));
   const storedFields = definition.credentialFields
@@ -368,12 +377,16 @@ function buildProviderStatus(
       )}`,
     );
   }
+  if (disabled) {
+    uniquePush(gaps, seenGaps, providerDisabledMessage(definition.name));
+  }
 
-  const usable = configured && lastTest?.outcome !== "failed";
+  const usable = configured && lastTest?.outcome !== "failed" && !disabled;
   const capabilities = resolveProviderCapabilities(
     definition,
     usable,
     lastTest,
+    disabled,
   );
   for (const capability of capabilities) {
     if (capability.state === "gap" && capability.note !== null) {
@@ -402,6 +415,7 @@ function buildProviderStatus(
     testable: definition.testable,
     state,
     configured,
+    disabled,
     stored: {
       fields: storedFields,
       keyVersions,
@@ -424,6 +438,9 @@ export class ProviderSettingsService {
   readonly #vaultKeyFile: string | undefined;
   readonly #readKeyFile: ((path: string) => string) | undefined;
   readonly #transport: ProviderTransport;
+  readonly #controlStore:
+    | Pick<ControlStore, "isProviderDisabled" | "listProviderControls">
+    | undefined;
 
   constructor(options: ProviderSettingsServiceOptions) {
     this.#vaultStore = options.vaultStore;
@@ -433,6 +450,14 @@ export class ProviderSettingsService {
     this.#readKeyFile = options.readKeyFile;
     this.#transport =
       options.transport ?? createFetchProviderTransport();
+    this.#controlStore = options.controlStore;
+  }
+
+  async #isProviderDisabled(provider: ProviderId): Promise<boolean> {
+    if (this.#controlStore === undefined) {
+      return false;
+    }
+    return this.#controlStore.isProviderDisabled(provider);
   }
 
   #inspectKeyring(): KeyringInspection {
@@ -631,10 +656,16 @@ export class ProviderSettingsService {
 
   async getSettings(): Promise<ProviderSettingsResponse> {
     const inspection = this.#inspectKeyring();
-    const [metadata, configs] = await Promise.all([
+    const [metadata, configs, controls] = await Promise.all([
       this.#vaultStore.listSecretMetadata(),
       this.#vaultStore.listProviderConfigs(),
+      this.#controlStore === undefined
+        ? Promise.resolve([])
+        : this.#controlStore.listProviderControls(),
     ]);
+    const disabledProviders = new Set(
+      controls.filter((entry) => entry.disabled).map((entry) => entry.provider),
+    );
     const providers = PROVIDER_DEFINITIONS.map((definition) =>
       buildProviderStatus(
         definition,
@@ -642,6 +673,7 @@ export class ProviderSettingsService {
         inspection.keyring,
         metadata.filter((row) => row.provider === definition.id),
         configs.find((config) => config.provider === definition.id) ?? null,
+        disabledProviders.has(definition.id),
       ),
     );
     return providerSettingsResponseSchema.parse({
@@ -830,6 +862,13 @@ export class ProviderSettingsService {
       );
     }
     const now = this.#clock().toISOString();
+    if (await this.#isProviderDisabled(definition.id)) {
+      throw new SettingsHttpError(
+        409,
+        PROVIDER_DISABLED_CODE,
+        providerDisabledMessage(definition.name),
+      );
+    }
     const keyring = await this.#requireKeyring(actor, definition.id, now);
     const rows = await this.#vaultStore.getProviderSecrets(definition.id);
     const rowsByType = new Map<string, StoredVaultSecret>(
@@ -946,6 +985,13 @@ export class ProviderSettingsService {
   ): Promise<ProviderRuntimeConnection> {
     const definition = this.#parseProvider(rawProvider);
     const now = this.#clock().toISOString();
+    if (await this.#isProviderDisabled(definition.id)) {
+      throw new SettingsHttpError(
+        409,
+        PROVIDER_DISABLED_CODE,
+        providerDisabledMessage(definition.name),
+      );
+    }
     const inspection = this.#inspectKeyring();
     if (inspection.keyring === null) {
       return this.#denyLocked(

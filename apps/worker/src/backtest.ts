@@ -97,6 +97,7 @@ export class SpoolBacktestClient {
     readonly backtestId: string;
     readonly requestHash: string;
     readonly request: BacktestRequest;
+    readonly shouldCancel?: () => Promise<boolean>;
   }): Promise<BacktestSpoolResult> {
     if (this.#running) {
       throw new BacktestSpoolError(
@@ -116,6 +117,7 @@ export class SpoolBacktestClient {
     readonly backtestId: string;
     readonly requestHash: string;
     readonly request: BacktestRequest;
+    readonly shouldCancel?: () => Promise<boolean>;
   }): Promise<BacktestSpoolResult> {
     ensureSpoolDirectories(this.#spoolDir);
     const inboxPath = join(this.#spoolDir, "inbox", `${input.backtestId}.json`);
@@ -144,9 +146,32 @@ export class SpoolBacktestClient {
     atomicWriteFile(inboxPath, payload);
 
     const deadline = Date.now() + this.#timeoutMs;
-    let timedOut = false;
+    let keepCancelMarker = false;
+    const cancelRequested = async (): Promise<boolean> => {
+      if (input.shouldCancel === undefined) {
+        return false;
+      }
+      try {
+        return await input.shouldCancel();
+      } catch {
+        return false;
+      }
+    };
     try {
       for (;;) {
+        if (await cancelRequested()) {
+          try {
+            atomicWriteFile(cancelPath, "kill_switch_active");
+          } catch {
+            // Best-effort cancellation marker.
+          }
+          keepCancelMarker = true;
+          safeUnlink(inboxPath);
+          throw new BacktestSpoolError(
+            "kill_switch_active",
+            "Backtest cancelled because the global Kill Switch is enabled.",
+          );
+        }
         if (existsSync(resultPath)) {
           const stats = statSync(resultPath);
           if (stats.size > MAX_SPOOL_RESULT_BYTES) {
@@ -189,7 +214,7 @@ export class SpoolBacktestClient {
           } catch {
             // Best-effort cancellation marker.
           }
-          timedOut = true;
+          keepCancelMarker = true;
           safeUnlink(inboxPath);
           throw new BacktestSpoolError(
             "timeout",
@@ -201,7 +226,7 @@ export class SpoolBacktestClient {
     } finally {
       safeUnlink(inboxPath);
       safeUnlink(resultPath);
-      if (!timedOut) {
+      if (!keepCancelMarker) {
         safeUnlink(cancelPath);
       }
     }
@@ -214,6 +239,7 @@ interface BacktestJobHandlerOptions {
   readonly auditStore: AuditStore;
   readonly logger: Logger;
   readonly clock: () => Date;
+  readonly isKillSwitchPaused?: () => Promise<boolean>;
 }
 
 function safeIso(clock: () => Date): string {
@@ -239,6 +265,8 @@ function messageForFailureCode(code: string, rawMessage: string): string {
       return "Backtest timed out in the isolated sandbox.";
     case "cancelled":
       return "Backtest was cancelled in the isolated sandbox.";
+    case "kill_switch_active":
+      return "Backtest cancelled because the global Kill Switch is enabled. Request a fresh strategy draft and approval after re-enabling.";
     case "script_error":
       return safeRaw.length > 0
         ? `The Pine strategy failed in the isolated sandbox: ${safeRaw}`
@@ -272,8 +300,22 @@ function messageForFailureCode(code: string, rawMessage: string): string {
 
 export function createBacktestJobHandler(
   options: BacktestJobHandlerOptions,
-): (payload: unknown, context: { readonly workerId: string }) => Promise<BacktestJobResult> {
-  const { store, spool, auditStore, logger, clock } = options;
+): (
+  payload: unknown,
+  context: { readonly workerId: string; readonly paused?: boolean },
+) => Promise<BacktestJobResult> {
+  const { store, spool, auditStore, logger, clock, isKillSwitchPaused } = options;
+
+  const killSwitchPaused = async (): Promise<boolean> => {
+    if (isKillSwitchPaused === undefined) {
+      return false;
+    }
+    try {
+      return await isKillSwitchPaused();
+    } catch {
+      return false;
+    }
+  };
 
   const appendAudit = async (input: Parameters<AuditStore["append"]>[0]) => {
     try {
@@ -305,8 +347,9 @@ export function createBacktestJobHandler(
       code: string,
       rawMessage: string,
       extras: {
-        readonly outcome?: "failed" | "denied";
-        readonly status?: "failed" | "denied";
+        readonly action?: "quant.backtest.failed" | "quant.backtest.cancelled";
+        readonly outcome?: "failed" | "denied" | "cancelled";
+        readonly status?: "failed" | "denied" | "aborted";
         readonly snapshotHash?: string;
         readonly symbol?: string;
         readonly timeframe?: string;
@@ -339,7 +382,7 @@ export function createBacktestJobHandler(
       }
       await appendAudit({
         actor: `worker:${context.workerId}`,
-        action: "quant.backtest.failed",
+        action: extras.action ?? "quant.backtest.failed",
         provider: null,
         outcome: extras.outcome ?? "failed",
         occurredAt: now,
@@ -369,6 +412,19 @@ export function createBacktestJobHandler(
       );
       throw new Error(`${code}: ${message}`);
     };
+
+    const cancelledExtras = {
+      action: "quant.backtest.cancelled" as const,
+      outcome: "cancelled" as const,
+      status: "aborted" as const,
+    };
+    if (context.paused === true || (await killSwitchPaused())) {
+      return fail(
+        "kill_switch_active",
+        "Backtest cancelled because the global Kill Switch is enabled.",
+        cancelledExtras,
+      );
+    }
 
     const record = await store.getBacktest(payload.backtestId);
     if (record === null) {
@@ -464,6 +520,20 @@ export function createBacktestJobHandler(
       });
     }
 
+    if (await killSwitchPaused()) {
+      return fail(
+        "kill_switch_active",
+        "Backtest cancelled because the global Kill Switch is enabled.",
+        {
+          ...cancelledExtras,
+          snapshotHash: request.snapshot.snapshotHash,
+          symbol: request.symbol,
+          timeframe: request.timeframe,
+          barCount: request.snapshot.barCount,
+        },
+      );
+    }
+
     const nowRunning = safeIso(clock);
     let running;
     try {
@@ -517,14 +587,17 @@ export function createBacktestJobHandler(
         backtestId: payload.backtestId,
         requestHash,
         request,
+        shouldCancel: killSwitchPaused,
       });
     } catch (error) {
       const code =
         error instanceof BacktestSpoolError ? error.code : "sandbox_failed";
+      const cancelled = code === "kill_switch_active";
       return fail(
         code,
         error instanceof Error ? error.message : "Backtest sandbox request failed.",
         {
+          ...(cancelled ? cancelledExtras : {}),
           snapshotHash: request.snapshot.snapshotHash,
           symbol: request.symbol,
           timeframe: request.timeframe,
@@ -584,6 +657,19 @@ export function createBacktestJobHandler(
         timeframe: request.timeframe,
         barCount: request.snapshot.barCount,
       });
+    }
+    if (await killSwitchPaused()) {
+      return fail(
+        "kill_switch_active",
+        "Backtest cancelled because the global Kill Switch is enabled.",
+        {
+          ...cancelledExtras,
+          snapshotHash: request.snapshot.snapshotHash,
+          symbol: request.symbol,
+          timeframe: request.timeframe,
+          barCount: request.snapshot.barCount,
+        },
+      );
     }
     const completedAt = safeIso(clock);
     let stored;

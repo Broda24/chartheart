@@ -20,6 +20,7 @@ export {
 export {
   DEFAULT_MAX_ATTEMPTS,
   DEFAULT_RETRY_DELAY_MS,
+  cancelJob,
   claimNextJob,
   completeJob,
   enqueueJob,
@@ -54,9 +55,22 @@ export {
 } from "./heartbeat.js";
 
 export {
+  createPostgresAuditQueryStore,
   createPostgresAuditStore,
   insertAuditEvent,
+  pruneAuditEvents,
+  runAuditRetention,
+  type AuditRetentionResult,
+  type RunAuditRetentionOptions,
 } from "./audit.js";
+
+export {
+  applyKillSwitch,
+  cancelBacktestsForKillSwitch,
+  createPostgresControlStore,
+  type ApplyKillSwitchInput,
+  type ApplyKillSwitchResult,
+} from "./control.js";
 
 export {
   createPostgresWatchlistStore,

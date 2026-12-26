@@ -350,7 +350,7 @@ describe.skipIf(databaseUrl === undefined)("Provider settings against real Postg
       outcome: string;
       metadata: Record<string, unknown>;
     }>(
-      "SELECT actor, action, provider, outcome, metadata FROM audit_events ORDER BY occurred_at ASC",
+      "SELECT actor, action, provider, outcome, metadata FROM audit_events WHERE action NOT LIKE 'auth.%' ORDER BY occurred_at ASC",
     );
     expect(
       audit.rows.map((row) => [row.action, row.provider, row.outcome, row.metadata]),

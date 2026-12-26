@@ -89,11 +89,11 @@ afterEach(() => {
 });
 
 describe("release version metadata", () => {
-  it("uses version 0.3.0 across root, workspace manifests, add-on and Dockerfiles with release notes", () => {
+  it("uses version 0.4.0 across root, workspace manifests, add-on and Dockerfiles with release notes", () => {
     const rootPackage = JSON.parse(
       readFileSync(join(repoRoot, "package.json"), "utf8"),
     ) as { version?: string };
-    expect(rootPackage.version).toBe("0.3.0");
+    expect(rootPackage.version).toBe("0.4.0");
 
     for (const manifestPath of [
       "apps/server/package.json",
@@ -108,43 +108,75 @@ describe("release version metadata", () => {
       const manifest = JSON.parse(
         readFileSync(join(repoRoot, manifestPath), "utf8"),
       ) as { version?: string };
-      expect(manifest.version, manifestPath).toBe("0.3.0");
+      expect(manifest.version, manifestPath).toBe("0.4.0");
     }
+    const addonLock = JSON.parse(
+      readFileSync(join(repoRoot, "addons", "pinets", "package-lock.json"), "utf8"),
+    ) as { version?: string; packages?: Record<string, { version?: string }> };
+    expect(addonLock.version).toBe("0.4.0");
+    expect(addonLock.packages?.[""]?.version).toBe("0.4.0");
 
     const dockerfile = readFileSync(join(repoRoot, "deploy", "Dockerfile"), "utf8");
-    expect(dockerfile).toMatch(/^ARG VERSION=0\.3\.0$/m);
+    expect(dockerfile).toMatch(/^ARG VERSION=0\.4\.0$/m);
     const addonDockerfile = readFileSync(
       join(repoRoot, "addons", "pinets", "Dockerfile"),
       "utf8",
     );
-    expect(addonDockerfile).toMatch(/^ARG VERSION=0\.3\.0$/m);
+    expect(addonDockerfile).toMatch(/^ARG VERSION=0\.4\.0$/m);
+    expect(existsSync(join(repoRoot, "docs", "releases", "v0.4.0.md"))).toBe(true);
     expect(existsSync(join(repoRoot, "docs", "releases", "v0.3.0.md"))).toBe(true);
     expect(existsSync(join(repoRoot, "docs", "releases", "v0.2.0.md"))).toBe(true);
     expect(existsSync(join(repoRoot, "docs", "releases", "v0.1.0.md"))).toBe(true);
 
-    const valid = runNode("release-meta.mjs", ["--tag", "v0.3.0"]);
+    const valid = runNode("release-meta.mjs", ["--tag", "v0.4.0"]);
     expect(valid.status).toBe(0);
-    expect(valid.stdout).toContain("valid release v0.3.0");
+    expect(valid.stdout).toContain("valid release v0.4.0");
 
-    const mismatched = runNode("release-meta.mjs", ["--tag", "v0.3.1"]);
+    const mismatched = runNode("release-meta.mjs", ["--tag", "v0.4.1"]);
     expect(mismatched.status).not.toBe(0);
     expect(mismatched.stderr).toContain("does not match root package.json version");
   });
 
-  it("keeps ticket 43 chart annotations on the pre-v0.4.0 0.3.0 baseline with documented scope", () => {
-    expect(
-      existsSync(join(repoRoot, "docs", "releases", "v0.4.0.md")),
-    ).toBe(false);
+  it("ships authentic v0.4.0 M3 release notes, gates and ticket 45 documentation without claiming a release", () => {
+    const notes = readFileSync(
+      join(repoRoot, "docs", "releases", "v0.4.0.md"),
+      "utf8",
+    );
+    for (const expected of [
+      "v0.4.0",
+      "M3 Quant Workspace",
+      "Audit Log",
+      "retention",
+      "Kill Switch",
+      "provider disable",
+      "Function",
+      "Design",
+      "Performance",
+      "Security",
+      "Operations",
+      "recorded during release",
+    ]) {
+      expect(notes.toLowerCase()).toContain(expected.toLowerCase());
+    }
+    expect(notes).not.toMatch(/was released on/);
+    expect(notes).not.toMatch(/published at .*releases\/tag\/v0\.4\.0/);
+    expect(notes).not.toMatch(/ghcr\.io\/broda24\/chartheart@sha256:/);
+
     const readme = readFileSync(join(repoRoot, "README.md"), "utf8");
     for (const expected of [
       "Quant chart annotations (M3 ticket 43)",
       "chart_annotate",
       "ephemeral",
       "annotations-explain",
-      "98,156 B",
-      "550,619 B",
+      "ticket 45",
+      "Audit Log",
+      "Kill Switch",
+      "CHARTHEART_AUDIT_RETENTION_DAYS",
+      "kill-switch",
+      "docs/releases/v0.4.0.md",
+      "0.4.0",
     ]) {
-      expect(readme).toContain(expected);
+      expect(readme.toLowerCase()).toContain(expected.toLowerCase());
     }
     const gates = readFileSync(
       join(repoRoot, "docs", "operations", "release-gates.md"),
@@ -156,11 +188,22 @@ describe("release version metadata", () => {
       "annotations-explain",
       "annotations-mark",
       "annotations-invalid",
-      "550,619 B",
-      "ticket 45",
+      "Ticket 45",
+      "M3 exit gates",
+      "Audit Log viewer",
+      "Kill Switch",
+      "CHARTHEART_AUDIT_RETENTION_DAYS",
+      "kill-switch-audit.spec.ts",
+      "0.4.0",
     ]) {
-      expect(gates).toContain(expected);
+      expect(gates.toLowerCase()).toContain(expected.toLowerCase());
     }
+    expect(existsSync(join(repoRoot, "e2e", "kill-switch-audit.spec.ts"))).toBe(
+      true,
+    );
+    expect(
+      "kill-switch-audit.spec.ts".localeCompare("auth.spec.ts"),
+    ).toBeGreaterThan(0);
   });
 
   it("fails closed when release notes or Dockerfile version are missing", () => {
@@ -431,9 +474,9 @@ describe("release Compose stack", () => {
       "worker",
     ]);
     expect(releaseText).not.toMatch(/^\s*build:\s*/m);
-    const expectedImage = "${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.3.0}";
+    const expectedImage = "${CHARTHEART_IMAGE:-ghcr.io/broda24/chartheart:0.4.0}";
     const expectedPinetsImage =
-      "${CHARTHEART_PINETS_IMAGE:-ghcr.io/broda24/chartheart-pinets:0.3.0}";
+      "${CHARTHEART_PINETS_IMAGE:-ghcr.io/broda24/chartheart-pinets:0.4.0}";
     expect(release.services.app?.image).toBe(expectedImage);
     expect(release.services.worker?.image).toBe(expectedImage);
     expect(release.services["pinets-worker"]?.image).toBe(expectedPinetsImage);

@@ -1162,6 +1162,180 @@ END
 $$;
 `,
   },
+  {
+    id: "0020_expand_control_state",
+    phase: "expand",
+    sql: `
+CREATE TABLE IF NOT EXISTS kill_switch_state (
+  id smallint PRIMARY KEY DEFAULT 1,
+  paused boolean NOT NULL DEFAULT false,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  updated_by text NOT NULL DEFAULT 'system'
+);
+
+INSERT INTO kill_switch_state (id, paused, updated_at, updated_by)
+VALUES (1, false, now(), 'system')
+ON CONFLICT (id) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS provider_controls (
+  provider text PRIMARY KEY,
+  disabled boolean NOT NULL DEFAULT false,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  updated_by text NOT NULL DEFAULT 'system'
+);
+`,
+  },
+  {
+    id: "0021_contract_control_state",
+    phase: "contract",
+    sql: `
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'kill_switch_state_singleton_check'
+      AND conrelid = 'kill_switch_state'::regclass
+  ) THEN
+    ALTER TABLE kill_switch_state
+      ADD CONSTRAINT kill_switch_state_singleton_check
+      CHECK (id = 1);
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'kill_switch_state_updated_by_check'
+      AND conrelid = 'kill_switch_state'::regclass
+  ) THEN
+    ALTER TABLE kill_switch_state
+      ADD CONSTRAINT kill_switch_state_updated_by_check
+      CHECK (length(updated_by) > 0 AND length(updated_by) <= 320);
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'provider_controls_provider_check'
+      AND conrelid = 'provider_controls'::regclass
+  ) THEN
+    ALTER TABLE provider_controls
+      ADD CONSTRAINT provider_controls_provider_check
+      CHECK (length(provider) > 0 AND length(provider) <= 64);
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'provider_controls_updated_by_check'
+      AND conrelid = 'provider_controls'::regclass
+  ) THEN
+    ALTER TABLE provider_controls
+      ADD CONSTRAINT provider_controls_updated_by_check
+      CHECK (length(updated_by) > 0 AND length(updated_by) <= 320);
+  END IF;
+END
+$$;
+`,
+  },
+  {
+    id: "0022_expand_audit_retention",
+    phase: "expand",
+    sql: `
+CREATE OR REPLACE FUNCTION chartheart_prevent_audit_mutation()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF TG_OP = 'DELETE'
+     AND current_setting('chartheart.audit_retention', true) = 'on' THEN
+    RETURN OLD;
+  END IF;
+  RAISE EXCEPTION 'audit_events is append-only';
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION chartheart_prune_audit_events(cutoff timestamptz)
+RETURNS integer
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  deleted_count integer;
+BEGIN
+  IF cutoff IS NULL THEN
+    RAISE EXCEPTION 'audit retention cutoff is required';
+  END IF;
+  PERFORM set_config('chartheart.audit_retention', 'on', true);
+  DELETE FROM audit_events WHERE occurred_at < cutoff;
+  GET DIAGNOSTICS deleted_count = ROW_COUNT;
+  PERFORM set_config('chartheart.audit_retention', 'off', true);
+  RETURN deleted_count;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION chartheart_prune_audit_events(timestamptz) FROM PUBLIC;
+DO $$
+BEGIN
+  EXECUTE format(
+    'GRANT EXECUTE ON FUNCTION chartheart_prune_audit_events(timestamptz) TO %I',
+    current_user
+  );
+END
+$$;
+
+CREATE INDEX IF NOT EXISTS audit_events_action_occurred_idx
+  ON audit_events (action, occurred_at DESC);
+
+CREATE INDEX IF NOT EXISTS audit_events_provider_occurred_idx
+  ON audit_events (provider, occurred_at DESC)
+  WHERE provider IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS audit_events_outcome_occurred_idx
+  ON audit_events (outcome, occurred_at DESC);
+`,
+  },
+  {
+    id: "0023_contract_audit_retention",
+    phase: "contract",
+    sql: `
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'audit_events_provider_check'
+      AND conrelid = 'audit_events'::regclass
+  ) THEN
+    ALTER TABLE audit_events
+      ADD CONSTRAINT audit_events_provider_check
+      CHECK (provider IS NULL OR (length(provider) > 0 AND length(provider) <= 64));
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'audit_events_actor_check'
+      AND conrelid = 'audit_events'::regclass
+  ) THEN
+    ALTER TABLE audit_events
+      ADD CONSTRAINT audit_events_actor_check
+      CHECK (length(actor) <= 320);
+  END IF;
+END
+$$;
+`,
+  },
 ];
 
 export function planMigrations(appliedIds: ReadonlySet<string>): readonly Migration[] {

@@ -249,7 +249,7 @@ describe.skipIf(databaseUrl === undefined)("Market snapshot and watchlist agains
       outcome: string;
       metadata: Record<string, unknown>;
     }>(
-      "SELECT actor, action, outcome, metadata FROM audit_events ORDER BY occurred_at, action, metadata->>'symbol'",
+      "SELECT actor, action, outcome, metadata FROM audit_events WHERE action NOT LIKE 'auth.%' ORDER BY occurred_at, action, metadata->>'symbol'",
     );
     expect(
       audits.rows.map((row) => [

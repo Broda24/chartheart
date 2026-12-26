@@ -24,8 +24,8 @@ const enabledStatus = {
   enabled: true,
   previewUrl: "/pinets-addon/index.html",
   workerUrl: "/pinets-addon/pine-worker.js",
-  sourceUrl: "https://github.com/Broda24/chartheart/tree/v0.3.0/addons/pinets",
-  version: "0.3.0",
+  sourceUrl: "https://github.com/Broda24/chartheart/tree/v0.4.0/addons/pinets",
+  version: "0.4.0",
 } as const;
 
 describe("optional PineTS add-on status parser and panel", () => {

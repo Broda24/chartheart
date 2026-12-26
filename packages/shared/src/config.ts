@@ -20,6 +20,16 @@ import {
   DEFAULT_COINBASE_TIMEOUT_MS,
 } from "./market.js";
 import { BACKTEST_TIMEOUT_MS } from "./backtest.js";
+import {
+  AUDIT_RETENTION_DEFAULT_DAYS,
+  AUDIT_RETENTION_MAX_DAYS,
+  AUDIT_RETENTION_MIN_DAYS,
+} from "./audit.js";
+
+export const DEFAULT_AUDIT_RETENTION_DAYS = AUDIT_RETENTION_DEFAULT_DAYS;
+export const MIN_AUDIT_RETENTION_DAYS = AUDIT_RETENTION_MIN_DAYS;
+export const MAX_AUDIT_RETENTION_DAYS = AUDIT_RETENTION_MAX_DAYS;
+export const DEFAULT_WORKER_AUDIT_RETENTION_INTERVAL_MS = 21_600_000;
 
 export const databaseUrlSchema = z
   .string()
@@ -87,6 +97,19 @@ const marketDurationSchema = z.preprocess(
   z.coerce.number().int().min(100).max(3_600_000).optional(),
 );
 const logLevelSchema = z.enum(LOG_LEVELS);
+const auditRetentionDaysSchema = z.preprocess(
+  emptyToUndefined,
+  z.coerce
+    .number()
+    .int()
+    .min(AUDIT_RETENTION_MIN_DAYS)
+    .max(AUDIT_RETENTION_MAX_DAYS)
+    .optional(),
+);
+const auditRetentionIntervalSchema = z.preprocess(
+  emptyToUndefined,
+  z.coerce.number().int().min(10_000).max(86_400_000).optional(),
+);
 
 const serverEnvSchema = z.object({
   DATABASE_URL: databaseUrlSchema,
@@ -117,6 +140,7 @@ const serverEnvSchema = z.object({
     z.coerce.number().int().min(0).max(86_400_000).optional(),
   ),
   CHARTHEART_PINETS_ADDON_URL: optionalTrimmedString,
+  CHARTHEART_AUDIT_RETENTION_DAYS: auditRetentionDaysSchema,
 });
 
 export const DEFAULT_CHART_STREAM_POLL_INTERVAL_MS = 3_000;
@@ -151,6 +175,7 @@ export interface ServerConfig {
   readonly chartStreamPollIntervalMs: number;
   readonly chartStreamLookaheadMs: number;
   readonly pinetsAddonUrl?: string;
+  readonly auditRetentionDays: number;
 }
 
 export interface WorkerConfig {
@@ -162,6 +187,8 @@ export interface WorkerConfig {
   readonly logLevel: LogLevel;
   readonly backtestSpoolDir: string;
   readonly backtestTimeoutMs: number;
+  readonly auditRetentionDays: number;
+  readonly auditRetentionIntervalMs: number;
 }
 
 export const DEFAULT_WORKER_BACKTEST_SPOOL_DIR =
@@ -183,6 +210,8 @@ const workerEnvSchema = z.object({
     emptyToUndefined,
     z.coerce.number().int().min(100).max(120_000).default(BACKTEST_TIMEOUT_MS),
   ),
+  WORKER_AUDIT_RETENTION_INTERVAL_MS: auditRetentionIntervalSchema,
+  CHARTHEART_AUDIT_RETENTION_DAYS: auditRetentionDaysSchema,
   LOG_LEVEL: logLevelSchema.default("info"),
 });
 
@@ -377,6 +406,7 @@ export function parseServerConfig(
     chartStreamPollIntervalMs: number;
     chartStreamLookaheadMs: number;
     pinetsAddonUrl?: string;
+    auditRetentionDays: number;
   } = {
     databaseUrl: parsed.DATABASE_URL,
     port: parsed.CHARTHEART_PORT,
@@ -390,6 +420,8 @@ export function parseServerConfig(
     chartStreamLookaheadMs:
       parsed.CHARTHEART_CHART_STREAM_LOOKAHEAD_MS ??
       DEFAULT_CHART_STREAM_LOOKAHEAD_MS,
+    auditRetentionDays:
+      parsed.CHARTHEART_AUDIT_RETENTION_DAYS ?? DEFAULT_AUDIT_RETENTION_DAYS,
   };
   if (parsed.CHARTHEART_WEB_DIST !== undefined) {
     config.webDistDir = parsed.CHARTHEART_WEB_DIST;
@@ -421,5 +453,10 @@ export function parseWorkerConfig(
     logLevel: parsed.LOG_LEVEL,
     backtestSpoolDir: parsed.WORKER_BACKTEST_SPOOL_DIR,
     backtestTimeoutMs: parsed.WORKER_BACKTEST_TIMEOUT_MS,
+    auditRetentionDays:
+      parsed.CHARTHEART_AUDIT_RETENTION_DAYS ?? DEFAULT_AUDIT_RETENTION_DAYS,
+    auditRetentionIntervalMs:
+      parsed.WORKER_AUDIT_RETENTION_INTERVAL_MS ??
+      DEFAULT_WORKER_AUDIT_RETENTION_INTERVAL_MS,
   };
 }

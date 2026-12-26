@@ -222,6 +222,7 @@ describe("Quant provider and model registry contracts", () => {
           local: false,
           state: "configured",
           configured: true,
+          disabled: false,
           available: true,
           models: ["deepseek-flash"],
           gaps: [],

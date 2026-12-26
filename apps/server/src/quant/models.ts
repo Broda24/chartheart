@@ -7,8 +7,10 @@ import {
   DEFAULT_AI_BASE_URLS,
   DEFAULT_AI_MODEL_IDS,
   LOCAL_AI_PROVIDER_PRIORITY,
+  PROVIDER_DISABLED_CODE,
   aiProviderLabel,
   normalizeModelIds,
+  providerDisabledMessage,
   type AiProviderId,
   type ProviderSettingsResponse,
   type QuantModelCatalog,
@@ -101,7 +103,7 @@ export function createAiSdkModelFactory(): QuantModelFactory {
             baseURL: resolvedBaseUrl,
             headers: {
               "x-opencode-session": input.sessionId,
-              "user-agent": "chartheart-quant/0.3.0",
+              "user-agent": "chartheart-quant/0.4.0",
             },
           });
           return provider.chatModel(input.model);
@@ -197,22 +199,30 @@ export function buildQuantModelCatalog(
     );
     const models = [...discovered, ...curated];
     const configured = status.configured;
-    const available = providerAvailable(
-      configured,
-      status.lastTest?.outcome ?? null,
-      models.length,
-    );
+    const disabled = status.disabled;
+    const available =
+      providerAvailable(
+        configured,
+        status.lastTest?.outcome ?? null,
+        models.length,
+      ) && !disabled;
+    const providerName = status.name || aiProviderLabel(providerId);
+    const gaps = [...status.gaps];
+    if (disabled && !gaps.includes(providerDisabledMessage(providerName))) {
+      gaps.push(providerDisabledMessage(providerName));
+    }
     providers.push({
       id: providerId,
-      name: status.name || aiProviderLabel(providerId),
+      name: providerName,
       local,
       state: status.state,
       configured,
+      disabled,
       available,
       models,
-      gaps: [...status.gaps],
+      gaps,
     });
-    if (!configured) {
+    if (!configured || disabled) {
       continue;
     }
     for (const model of models) {
@@ -274,24 +284,34 @@ export function resolveQuantModelSelection(
 ): ResolvedQuantModelSelection {
   if (selection.mode === "auto") {
     if (catalog.auto === null) {
+      const anyConfigured = catalog.providers.some((entry) => entry.configured);
+      const anyDisabled = catalog.providers.some(
+        (entry) => entry.disabled && entry.configured,
+      );
       return {
         ok: false,
         statusCode: 409,
         code: "ai_provider_unavailable",
         message:
-          "No AI provider is configured. Configure a provider in Settings and run Test connection to discover models.",
+          anyConfigured && anyDisabled
+            ? "All configured AI providers are disabled or not ready. Re-enable a provider in Settings or run Test connection."
+            : "No AI provider is configured. Configure a provider in Settings and run Test connection to discover models.",
       };
     }
     return { ok: true, option: catalog.auto, mode: "auto" };
   }
   if (selection.mode === "local_only") {
     if (catalog.localOnly === null) {
+      const localDisabled = catalog.providers.some(
+        (entry) => entry.local && entry.disabled,
+      );
       return {
         ok: false,
         statusCode: 409,
         code: "local_provider_unavailable",
-        message:
-          "Local-only mode requires a configured Ollama or vLLM provider with discovered models. It never falls back to a cloud provider.",
+        message: localDisabled
+          ? "Local-only mode requires an enabled Ollama or vLLM provider with discovered models. It never falls back to a cloud provider."
+          : "Local-only mode requires a configured Ollama or vLLM provider with discovered models. It never falls back to a cloud provider.",
       };
     }
     return { ok: true, option: catalog.localOnly, mode: "local_only" };
@@ -308,6 +328,14 @@ export function resolveQuantModelSelection(
       statusCode: 400,
       code: "invalid_model_selection",
       message: `Unknown AI provider: ${selection.provider}.`,
+    };
+  }
+  if (provider.disabled) {
+    return {
+      ok: false,
+      statusCode: 409,
+      code: PROVIDER_DISABLED_CODE,
+      message: providerDisabledMessage(label),
     };
   }
   if (provider.state === "locked") {

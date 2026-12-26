@@ -1101,6 +1101,74 @@ async function main(providerFixture) {
   }
   assertNoSecret(JSON.stringify(auditRows), "audit rows");
 
+  step("checking default-off Kill Switch, provider controls and Audit Log read/export APIs");
+  const controlStateResponse = await fetchText(`${baseUrl}/api/control/state`, {
+    headers: { cookie: activeCookie },
+  });
+  if (controlStateResponse.status !== 200) {
+    fail(`control state GET failed with status ${controlStateResponse.status}`);
+  }
+  const controlState = parseJson(controlStateResponse.body, "control state");
+  if (
+    controlState.schemaVersion !== 1 ||
+    controlState.killSwitch?.paused !== false ||
+    !Array.isArray(controlState.providers) ||
+    controlState.providers.length !== 0
+  ) {
+    fail("control state did not start default-off with no disabled providers");
+  }
+  assertNoSecret(controlStateResponse.body, "control state response");
+  if (
+    psql("SELECT paused FROM kill_switch_state WHERE id = 1") !== "f" ||
+    psql("SELECT count(*) FROM provider_controls") !== "0"
+  ) {
+    fail("default control state in Postgres is not off/empty");
+  }
+  const auditListResponse = await fetchText(
+    `${baseUrl}/api/audit/events?category=provider&limit=5`,
+    { headers: { cookie: activeCookie } },
+  );
+  if (auditListResponse.status !== 200) {
+    fail(`audit events GET failed with status ${auditListResponse.status}`);
+  }
+  const auditList = parseJson(auditListResponse.body, "audit events API");
+  if (
+    auditList.schemaVersion !== 1 ||
+    !Array.isArray(auditList.events) ||
+    typeof auditList.total !== "number" ||
+    auditList.total < 1
+  ) {
+    fail("audit events API returned an invalid shape");
+  }
+  assertNoSecret(auditListResponse.body, "audit events API response");
+  const auditExportResponse = await fetchText(
+    `${baseUrl}/api/audit/export?category=provider`,
+    { headers: { cookie: activeCookie } },
+  );
+  if (auditExportResponse.status !== 200) {
+    fail(`audit export GET failed with status ${auditExportResponse.status}`);
+  }
+  if (
+    !String(auditExportResponse.headers.get("content-type") ?? "").includes(
+      "application/json",
+    ) ||
+    !/^attachment; filename="chartheart-audit-/.test(
+      String(auditExportResponse.headers.get("content-disposition") ?? ""),
+    ) ||
+    auditExportResponse.headers.get("cache-control") !== "no-store"
+  ) {
+    fail("audit export response headers are not attachment/no-store JSON");
+  }
+  const auditExport = parseJson(auditExportResponse.body, "audit export API");
+  if (
+    auditExport.schemaVersion !== 1 ||
+    typeof auditExport.count !== "number" ||
+    !Array.isArray(auditExport.events)
+  ) {
+    fail("audit export API returned an invalid shape");
+  }
+  assertNoSecret(auditExportResponse.body, "audit export API response");
+
   for (const sql of [
     "UPDATE audit_events SET outcome = 'tampered'",
     "DELETE FROM audit_events",

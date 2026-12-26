@@ -38,6 +38,7 @@ export type MacroSourceFailureReason =
   | "invalid_credentials"
   | "rate_limited"
   | "provider_unavailable"
+  | "provider_disabled"
   | "invalid_response"
   | "network_error"
   | "timeout";

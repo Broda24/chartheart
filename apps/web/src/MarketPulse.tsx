@@ -391,10 +391,12 @@ export function MarketPulse({
   onRefreshSession,
   csrfToken,
   onNavigate,
+  killSwitchPaused = false,
 }: {
   readonly onRefreshSession: () => Promise<void>;
   readonly csrfToken?: string;
   readonly onNavigate?: (to: string) => void;
+  readonly killSwitchPaused?: boolean;
 }): ReactElement {
   const [state, setState] = useState<MarketPulsePanelState>({ kind: "loading" });
   const [reloadToken, setReloadToken] = useState(0);
@@ -637,6 +639,7 @@ export function MarketPulse({
         <DailyBriefCard
           {...(csrfToken === undefined ? {} : { csrfToken })}
           onRefreshSession={onRefreshSession}
+          killSwitchPaused={killSwitchPaused}
           {...(onNavigate === undefined ? {} : { onNavigate })}
         />
         <SnapshotTiles onRefreshSession={onRefreshSession} />

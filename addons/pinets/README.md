@@ -22,7 +22,7 @@ Compose profile `pinets`:
 
 - **License:** AGPL-3.0-only (`LICENSE`), with upstream notices in `NOTICE`,
   `VELA-LICENSE` and `VELA-NOTICE`. Corresponding source:
-  `https://github.com/Broda24/chartheart/tree/v0.3.0/addons/pinets`.
+  `https://github.com/Broda24/chartheart/tree/v0.4.0/addons/pinets`.
 - **Separate boundary:** this directory is outside the pnpm workspace and is
   not referenced by the core root manifests, `pnpm-lock.yaml`, the core image
   or the default Compose stack. It has its own `package-lock.json`, Dockerfile,

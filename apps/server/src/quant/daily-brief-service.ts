@@ -5,7 +5,10 @@ import {
   DAILY_BRIEF_PROMPT_INPUT_END,
   DAILY_BRIEF_PROMPT_INPUT_START,
   DAILY_BRIEF_SCHEMA_VERSION,
+  KILL_SWITCH_ACTIVE_CODE,
+  KILL_SWITCH_ACTIVE_MESSAGE,
   MAX_DAILY_BRIEF_CITATIONS,
+  PROVIDER_DISABLED_CODE,
   MAX_DAILY_BRIEF_GAPS,
   createSnapshotIdentity,
   dailyBriefCitationSchema,
@@ -32,6 +35,7 @@ import {
   type QuantToolReceipt,
 } from "@chartheart/shared";
 import { SettingsHttpError, type ProviderSettingsService } from "../settings.js";
+import type { RunControl } from "../control.js";
 import type { MacroRegimeService } from "../macro/service.js";
 import type { MarketDataService } from "../marketdata/service.js";
 import { QuantHttpError, sanitizeQuantProviderError } from "./errors.js";
@@ -69,6 +73,8 @@ export interface QuantDailyBriefServiceOptions {
   readonly marketDataService?: MarketDataService;
   readonly macroRegimeService?: MacroRegimeService;
   readonly toolRegistry?: QuantToolRegistry;
+  readonly control?: RunControl;
+  readonly killSwitchCheckIntervalMs?: number;
 }
 
 interface SnapshotLoadInput {
@@ -275,6 +281,8 @@ export class QuantDailyBriefService {
   readonly #marketDataService: MarketDataService | undefined;
   readonly #macroRegimeService: MacroRegimeService | undefined;
   readonly #toolRegistry: QuantToolRegistry;
+  readonly #control: RunControl | undefined;
+  readonly #killSwitchCheckIntervalMs: number;
   readonly #inFlight = new Set<string>();
 
   constructor(options: QuantDailyBriefServiceOptions) {
@@ -287,6 +295,11 @@ export class QuantDailyBriefService {
     this.#marketDataService = options.marketDataService;
     this.#macroRegimeService = options.macroRegimeService;
     this.#toolRegistry = options.toolRegistry ?? createQuantToolRegistry();
+    this.#control = options.control;
+    this.#killSwitchCheckIntervalMs = Math.max(
+      10,
+      options.killSwitchCheckIntervalMs ?? 1_000,
+    );
   }
 
   async #appendAudit(
@@ -334,14 +347,17 @@ export class QuantDailyBriefService {
     const resolved = resolveQuantModelSelection({ mode: "auto" }, catalog);
     if (!resolved.ok) {
       const configured = catalog.providers.filter((provider) => provider.configured);
+      const enabledConfigured = configured.filter((provider) => !provider.disabled);
       const reason =
-        configured.length > 0
-          ? `Configured AI provider ${configured
-              .map((provider) => provider.name)
-              .join(
-                ", ",
-              )} is not ready. Run Test connection in Settings to validate the key and discover models.`
-          : "No AI provider is configured. Add a BYOK AI provider in Settings and run Test connection to enable the AI Daily Brief.";
+        configured.length > 0 && enabledConfigured.length === 0
+          ? "All configured AI providers are disabled in Settings. Re-enable one to use the AI Daily Brief."
+          : configured.length > 0
+            ? `Configured AI provider ${enabledConfigured
+                .map((provider) => provider.name)
+                .join(
+                  ", ",
+                )} is not ready. Run Test connection in Settings to validate the key and discover models.`
+            : "No AI provider is configured. Add a BYOK AI provider in Settings and run Test connection to enable the AI Daily Brief.";
       return {
         kind: "unavailable",
         reason: reason.slice(0, 400),
@@ -381,6 +397,9 @@ export class QuantDailyBriefService {
           ? {}
           : { macroRegimeService: this.#macroRegimeService }),
       },
+      ...(this.#control === undefined
+        ? {}
+        : { isKillSwitchPaused: () => this.#control!.isKillSwitchPaused() }),
       chartContext: null,
       getStep: () => 0,
       onReceipt: (receipt) => {
@@ -624,6 +643,16 @@ export class QuantDailyBriefService {
   }
 
   async getCurrent(): Promise<DailyBriefCurrentResponse> {
+    if (this.#control !== undefined && (await this.#control.isKillSwitchPaused())) {
+      return dailyBriefCurrentResponseSchema.parse({
+        schemaVersion: DAILY_BRIEF_SCHEMA_VERSION,
+        status: "unavailable",
+        reason:
+          "The global Kill Switch is active. AI Daily Brief generation is paused; re-enable it manually to continue.",
+        snapshot: null,
+        brief: null,
+      });
+    }
     const settings = await this.#settingsService.getSettings();
     const availability = this.#autoAvailability(settings);
     if (availability.kind === "unavailable") {
@@ -684,6 +713,24 @@ export class QuantDailyBriefService {
     const now = safeIso(this.#clock);
     const action = request.action ?? "generate";
     const selection = request.selection ?? { mode: "auto" as const };
+    if (this.#control !== undefined && (await this.#control.isKillSwitchPaused())) {
+      await this.#appendAudit({
+        actor,
+        action: "quant.daily_brief.blocked",
+        provider: selection.mode === "explicit" ? selection.provider : null,
+        outcome: "denied",
+        occurredAt: now,
+        metadata: {
+          status: "denied",
+          failureCode: KILL_SWITCH_ACTIVE_CODE,
+        },
+      });
+      throw new QuantHttpError(
+        423,
+        KILL_SWITCH_ACTIVE_CODE,
+        KILL_SWITCH_ACTIVE_MESSAGE,
+      );
+    }
     const settings = await this.#settingsService.getSettings();
 
     if (settings.vault.state === "locked") {
@@ -737,7 +784,10 @@ export class QuantDailyBriefService {
         occurredAt: now,
         metadata: {
           status: "denied",
-          failureCode: "ai_provider_unavailable",
+          failureCode:
+            resolved.code === PROVIDER_DISABLED_CODE
+              ? PROVIDER_DISABLED_CODE
+              : "ai_provider_unavailable",
         },
       });
       throw new QuantHttpError(
@@ -774,6 +824,19 @@ export class QuantDailyBriefService {
       );
     } catch (error) {
       if (error instanceof SettingsHttpError) {
+        if (error.code === PROVIDER_DISABLED_CODE) {
+          await this.#appendAudit({
+            actor,
+            action: "quant.daily_brief.unavailable",
+            provider: option.provider,
+            outcome: "denied",
+            occurredAt: safeIso(this.#clock),
+            metadata: {
+              status: "denied",
+              failureCode: PROVIDER_DISABLED_CODE,
+            },
+          });
+        }
         throw new QuantHttpError(error.statusCode, error.code, error.message);
       }
       throw error;
@@ -859,7 +922,68 @@ export class QuantDailyBriefService {
       );
     }
     this.#inFlight.add(snapshotHash);
+    const runAbort = new AbortController();
+    let killSwitchTriggered = false;
+    let killSwitchCheckRunning = false;
+    const unregisterAbort =
+      this.#control?.registerAbortController(runAbort) ?? (() => undefined);
+    const killSwitchTimer =
+      this.#control === undefined
+        ? null
+        : setInterval(() => {
+            if (killSwitchCheckRunning || this.#control === undefined) {
+              return;
+            }
+            killSwitchCheckRunning = true;
+            void this.#control
+              .isKillSwitchPaused()
+              .then((paused) => {
+                if (paused) {
+                  killSwitchTriggered = true;
+                  runAbort.abort();
+                }
+              })
+              .catch(() => undefined)
+              .finally(() => {
+                killSwitchCheckRunning = false;
+              });
+          }, this.#killSwitchCheckIntervalMs);
+    killSwitchTimer?.unref?.();
+    const cleanupRunAbort = (): void => {
+      if (killSwitchTimer !== null) {
+        clearInterval(killSwitchTimer);
+      }
+      unregisterAbort();
+    };
+    const failForKillSwitch = async (): Promise<never> => {
+      await this.#appendAudit({
+        actor,
+        action: "quant.daily_brief.failed",
+        provider: modelInput.provider,
+        outcome: "failed",
+        occurredAt: safeIso(this.#clock),
+        metadata: {
+          runId,
+          snapshotHash,
+          model: modelInput.model,
+          mode: modelInput.mode,
+          status: "aborted",
+          durationMs: clampDurationMs(this.#clock().getTime() - startedMs),
+          failureCode: KILL_SWITCH_ACTIVE_CODE,
+        },
+      });
+      throw new QuantHttpError(
+        423,
+        KILL_SWITCH_ACTIVE_CODE,
+        KILL_SWITCH_ACTIVE_MESSAGE,
+      );
+    };
     try {
+      if (this.#control !== undefined && (await this.#control.isKillSwitchPaused())) {
+        killSwitchTriggered = true;
+        runAbort.abort();
+        await failForKillSwitch();
+      }
       const existingRecord = await this.#store.getBySnapshotHash(snapshotHash);
       const existingBrief =
         existingRecord === null ? null : this.#parseStoredBrief(existingRecord);
@@ -964,6 +1088,14 @@ export class QuantDailyBriefService {
       } | null = null;
       const maxAttempts = 2;
       for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        if (
+          this.#control !== undefined &&
+          (await this.#control.isKillSwitchPaused())
+        ) {
+          killSwitchTriggered = true;
+          runAbort.abort();
+          await failForKillSwitch();
+        }
         const prompt =
           attempt === 0
             ? basePrompt
@@ -976,8 +1108,23 @@ export class QuantDailyBriefService {
             prompt,
             output: Output.object({ schema: dailyBriefModelOutputSchema }),
             maxRetries: 0,
+            abortSignal: runAbort.signal,
           });
         } catch (error) {
+          if (killSwitchTriggered || runAbort.signal.aborted) {
+            if (this.#control !== undefined) {
+              try {
+                if (await this.#control.isKillSwitchPaused()) {
+                  killSwitchTriggered = true;
+                }
+              } catch {
+                // Best-effort attribution.
+              }
+            }
+            if (killSwitchTriggered) {
+              await failForKillSwitch();
+            }
+          }
           if (isStructuredOutputError(error)) {
             lastValidationReason =
               "Output was not valid JSON matching the required schema.";
@@ -1216,6 +1363,7 @@ export class QuantDailyBriefService {
         brief,
       });
     } finally {
+      cleanupRunAbort();
       this.#inFlight.delete(snapshotHash);
     }
   }
