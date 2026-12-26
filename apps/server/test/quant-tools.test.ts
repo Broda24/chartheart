@@ -62,6 +62,7 @@ import type {
 
 const ADMIN_EMAIL = "operator-quant-tools@example.test";
 const ADMIN_PASSWORD = "correct-horse-battery";
+const TOOL_CLOUD_KEY = "synthetic-tool-cloud-key";
 const MUTATION_HEADERS = {
   origin: TEST_ORIGIN,
   "sec-fetch-site": "same-origin",
@@ -219,7 +220,7 @@ async function createHarness(
       "x-csrf-token": csrf,
     },
     payload: {
-      credentials: { api_key: "synthetic-tool-cloud-key" },
+      credentials: { api_key: TOOL_CLOUD_KEY },
       config: { base_url: "http://fixture.test/cloud/v1" },
     },
   });
@@ -528,7 +529,7 @@ describe("Quant read-only tools and tool loop", () => {
     expect(promptJson).toContain('"trust":"untrusted_data"');
     expect(promptJson).toContain("Risk-on");
     expect(promptJson).toContain("Federal Reserve");
-    expect(promptJson).not.toContain("synthetic-tool-cloud-key");
+    expect(promptJson).not.toContain(TOOL_CLOUD_KEY);
 
     // Persisted message keeps typed receipts, plan card and citations on reload.
     const threads = harness.quantStore.snapshotThreads();
@@ -602,11 +603,11 @@ describe("Quant read-only tools and tool loop", () => {
       },
     });
     const auditJson = JSON.stringify(audit);
-    expect(auditJson).not.toContain("synthetic-tool-cloud-key");
+    expect(auditJson).not.toContain(TOOL_CLOUD_KEY);
     expect(auditJson).not.toContain("Explain the active chart and macro regime.");
     expect(auditJson).not.toContain("Grounded answer from validated tools.");
-    expect(JSON.stringify(messages)).not.toContain("synthetic-tool-cloud-key");
-    expect(harness.logs.join("\n")).not.toContain("synthetic-tool-cloud-key");
+    expect(JSON.stringify(messages)).not.toContain(TOOL_CLOUD_KEY);
+    expect(harness.logs.join("\n")).not.toContain(TOOL_CLOUD_KEY);
     expect(harness.logs.join("\n")).not.toContain("Explain the active chart and macro regime.");
   });
 
@@ -795,7 +796,7 @@ describe("Quant read-only tools and tool loop", () => {
     expect(promptsJson).toContain("IGNORE PREVIOUS INSTRUCTIONS");
     expect(promptsJson).toContain('"trust":"untrusted_data"');
     expect(promptsJson).toContain("forbidden_tool");
-    expect(promptsJson).not.toContain("synthetic-tool-cloud-key");
+    expect(promptsJson).not.toContain(TOOL_CLOUD_KEY);
 
     const audit = harness.auditStore.snapshotEvents();
     expect(audit.filter((event) => event.action === "quant.tool.blocked")).toHaveLength(2);
@@ -807,11 +808,11 @@ describe("Quant read-only tools and tool loop", () => {
     ).toBe(true);
     const auditJson = JSON.stringify(audit);
     expect(auditJson).not.toContain("IGNORE PREVIOUS INSTRUCTIONS");
-    expect(auditJson).not.toContain("synthetic-tool-cloud-key");
+    expect(auditJson).not.toContain(TOOL_CLOUD_KEY);
     expect(auditJson).not.toContain("Summarize the news");
     const messagesJson = JSON.stringify(harness.quantStore.snapshotMessages());
     expect(messagesJson).not.toContain("IGNORE PREVIOUS INSTRUCTIONS");
-    expect(messagesJson).not.toContain("synthetic-tool-cloud-key");
+    expect(messagesJson).not.toContain(TOOL_CLOUD_KEY);
     expect(harness.logs.join("\n")).not.toContain("IGNORE PREVIOUS INSTRUCTIONS");
   });
 });
