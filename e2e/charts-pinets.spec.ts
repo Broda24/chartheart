@@ -254,7 +254,7 @@ test("opt-in AGPL Pine preview loads a sample indicator, strategy markers and va
   await expect(page.getByTestId("pinets-addon-iframe")).toHaveCount(0);
   await expect(page.getByTestId("pinets-addon-source-link")).toHaveAttribute(
     "href",
-    /github\.com\/Broda24\/chartheart\/tree\/v0\.3\.0\/addons\/pinets/,
+    /github\.com\/Broda24\/chartheart\/tree\/v0\.4\.0\/addons\/pinets/,
   );
 
   const previewResponse = await page.request.get(

@@ -550,7 +550,7 @@ test("global Kill Switch toggles from UI and CLI, persists across reload, blocks
   await expect(page.getByTestId("kill-switch-banner")).toHaveCount(0);
   await expect(page.getByTestId("kill-switch-status")).toHaveText("AI active");
 
-  // CLI enable pauses again and the UI reflects it after polling/reload.
+  // CLI enable pauses again and the UI reflects it after reload.
   expect(cli(["kill-switch", "enable"])).toContain('"paused":true');
   expect(psql("SELECT paused FROM kill_switch_state WHERE id = 1")).toBe("t");
   await page.reload();
@@ -679,7 +679,11 @@ test("per-provider disable blocks AI and data provider calls, retains encrypted 
   await aiCardAfterReload.getByRole("button", { name: "Test connection", exact: true }).click();
   const testResponse = await testResponsePromise;
   expect(testResponse.status()).toBe(200);
-  await expect(page.getByText(/connection test succeeded/)).toBeVisible();
+  await expect(
+    page.getByText("OpenAI-compatible connection test succeeded.", {
+      exact: true,
+    }),
+  ).toBeVisible();
 
   // Data provider disable: Coinbase calls stop and Market Pulse shows an explicit gap.
   const coinbaseCard = page.locator('[data-provider="coinbase"]');

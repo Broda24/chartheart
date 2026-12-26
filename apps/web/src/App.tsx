@@ -506,12 +506,8 @@ export function WorkspaceShell({
       }
     };
     void loadControl();
-    const timer = window.setInterval(() => {
-      void loadControl();
-    }, 5_000);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
     };
   }, [onRefreshSession]);
 

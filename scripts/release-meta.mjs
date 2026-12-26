@@ -9,7 +9,7 @@
  * file exists and is non-empty. Fails closed with a non-zero exit code.
  *
  * Usage:
- *   node scripts/release-meta.mjs --tag v0.3.0 [--root .] [--github-output]
+ *   node scripts/release-meta.mjs --tag v0.4.0 [--root .] [--github-output]
  */
 import { appendFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
