@@ -113,7 +113,17 @@ const EXPECTED_PROVIDER_FIXTURE = {
     capabilityStates: { ai_model_provider: "gap" },
     gaps: [
       "DeepSeek API key is not configured.",
-      "AI chat and Daily Brief arrive in Ticket 40.",
+      "Add a DeepSeek API key in Settings.",
+    ],
+  },
+  opencode_go: {
+    authMode: "byok",
+    category: "ai",
+    state: "missing_credentials",
+    capabilityStates: { ai_model_provider: "gap" },
+    gaps: [
+      "OpenCode Go API key is not configured.",
+      "Add an OpenCode Go API key in Settings.",
     ],
   },
   openai_compatible: {
@@ -123,15 +133,28 @@ const EXPECTED_PROVIDER_FIXTURE = {
     capabilityStates: { openai_compatible_ai: "gap" },
     gaps: [
       "OpenAI-compatible API key is not configured.",
-      "AI chat and Daily Brief arrive in Ticket 40.",
+      "Add an OpenAI-compatible Base URL and API key in Settings.",
     ],
   },
   ollama: {
     authMode: "public",
     category: "ai",
-    state: "available",
+    state: "missing_configuration",
     capabilityStates: { local_ai: "gap" },
-    gaps: ["Local-only AI mode and the Ollama adapter arrive in Ticket 40."],
+    gaps: [
+      "Ollama Base URL is not configured.",
+      "Configure the Ollama Base URL in Settings and run Test connection to discover local models.",
+    ],
+  },
+  vllm: {
+    authMode: "optional_key",
+    category: "ai",
+    state: "missing_configuration",
+    capabilityStates: { local_ai: "gap" },
+    gaps: [
+      "vLLM Base URL is not configured.",
+      "Configure the vLLM Base URL in Settings and run Test connection to discover local models.",
+    ],
   },
 } as const;
 
@@ -252,7 +275,7 @@ async function openSettings(page: Page): Promise<void> {
 }
 
 const E2E_RESET_SQL =
-  "TRUNCATE sessions, admin_users, login_throttles, vault_secrets, provider_configs, audit_events CASCADE";
+  "TRUNCATE sessions, admin_users, login_throttles, vault_secrets, provider_configs, audit_events, quant_messages, quant_threads CASCADE";
 
 test.describe.configure({ mode: "serial" });
 

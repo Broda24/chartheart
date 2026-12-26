@@ -1,5 +1,11 @@
 import type { ProviderId } from "@chartheart/shared";
-import { deepseekAdapter, openAiCompatibleAdapter } from "./ai.js";
+import {
+  deepseekAdapter,
+  ollamaAdapter,
+  openAiCompatibleAdapter,
+  opencodeGoAdapter,
+  vllmAdapter,
+} from "./ai.js";
 import { alpacaAdapter } from "./alpaca.js";
 import { beaAdapter } from "./bea.js";
 import { blsAdapter } from "./bls.js";
@@ -38,7 +44,10 @@ const ADAPTERS: Readonly<
   fear_greed: fearGreedAdapter,
   deribit: deribitAdapter,
   deepseek: deepseekAdapter,
+  opencode_go: opencodeGoAdapter,
   openai_compatible: openAiCompatibleAdapter,
+  ollama: ollamaAdapter,
+  vllm: vllmAdapter,
 };
 
 export function providerAdapterFor(

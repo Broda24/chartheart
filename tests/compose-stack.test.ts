@@ -263,6 +263,7 @@ describe("Compose core stack topology", () => {
       "${CHARTHEART_PINETS_ADDON_URL:-}",
     );
     expect(composeText).not.toContain("coinbase-fixture");
+    expect(composeText).not.toContain("ai-fixture");
     expect(composeText).not.toContain("compose.e2e.yaml");
     for (const service of Object.values(compose.services)) {
       for (const secretName of Object.keys(service.environment ?? {})) {
@@ -276,10 +277,16 @@ describe("Compose core stack topology", () => {
       readFileSync(join(repoRoot, "compose.e2e.yaml"), "utf8"),
     ) as ComposeDocument;
     expect(Object.keys(e2eCompose.services).sort()).toEqual([
+      "ai-fixture",
       "app",
       "coinbase-fixture",
       "macro-fixture",
     ]);
+    expect(e2eCompose.services["ai-fixture"]?.image).toBe("node:26-alpine");
+    expect(e2eCompose.services["ai-fixture"]?.ports).toEqual([
+      "127.0.0.1:${CHARTHEART_AI_FIXTURE_PORT:-18083}:8080",
+    ]);
+    expect(e2eCompose.services["ai-fixture"]?.networks).toEqual(["core"]);
     expect(e2eCompose.services["coinbase-fixture"]?.image).toBe("node:26-alpine");
     expect(e2eCompose.services["coinbase-fixture"]?.ports).toEqual([
       "127.0.0.1:${CHARTHEART_FIXTURE_PORT:-18080}:8080",
@@ -328,8 +335,12 @@ describe("Compose core stack topology", () => {
     expect(e2eCompose.services.app?.depends_on?.["macro-fixture"]).toEqual({
       condition: "service_healthy",
     });
+    expect(e2eCompose.services.app?.depends_on?.["ai-fixture"]).toEqual({
+      condition: "service_healthy",
+    });
     expect(existsSync(join(repoRoot, "scripts", "coinbase-fixture-server.mjs"))).toBe(true);
     expect(existsSync(join(repoRoot, "scripts", "macro-fixture-server.mjs"))).toBe(true);
+    expect(existsSync(join(repoRoot, "scripts", "ai-fixture-server.mjs"))).toBe(true);
   });
 });
 
@@ -471,9 +482,12 @@ describe("container build and CI smoke guards", () => {
     expect(e2e?.env?.E2E_COMPOSE_PROJECT).toBe("chartheart-e2e");
     expect(e2e?.env?.CHARTHEART_FIXTURE_PORT).toBe("18080");
     expect(e2e?.env?.CHARTHEART_MACRO_FIXTURE_PORT).toBe("18081");
+    expect(e2e?.env?.CHARTHEART_AI_FIXTURE_PORT).toBe("18083");
     expect(e2e?.env?.E2E_COINBASE_FIXTURE_URL).toBe("http://127.0.0.1:18080");
     expect(e2e?.env?.E2E_MACRO_FIXTURE_URL).toBe("http://127.0.0.1:18081");
+    expect(e2e?.env?.E2E_AI_FIXTURE_URL).toBe("http://127.0.0.1:18083");
     expect(String(e2e?.env?.E2E_STARTPAGE_BUDGET_MS)).toBe("2500");
+    expect(existsSync(join(repoRoot, "e2e", "charts-quant.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "auth.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "settings.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "market-pulse.spec.ts"))).toBe(true);

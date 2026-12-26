@@ -13,8 +13,10 @@ export const PROVIDER_IDS = [
   "fear_greed",
   "deribit",
   "deepseek",
+  "opencode_go",
   "openai_compatible",
   "ollama",
+  "vllm",
 ] as const;
 
 export type ProviderId = (typeof PROVIDER_IDS)[number];
@@ -36,6 +38,14 @@ export type ProviderSecretField = (typeof PROVIDER_SECRET_FIELDS)[number];
 
 export const PROVIDER_CONFIG_FIELDS = ["base_url"] as const;
 export type ProviderConfigField = (typeof PROVIDER_CONFIG_FIELDS)[number];
+
+export const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+export const modelIdSchema = z
+  .string()
+  .regex(
+    MODEL_ID_PATTERN,
+    "Model IDs must start with an alphanumeric character and contain only letters, digits, dots, underscores, colons, slashes or hyphens",
+  );
 
 export const PROVIDER_STATES = [
   "available",
@@ -132,6 +142,7 @@ export function providerRetryGuidance(
 export const PROVIDER_CAPABILITY_AVAILABILITIES = [
   "available",
   "requires_credentials",
+  "requires_configuration",
   "planned",
 ] as const;
 export type ProviderCapabilityAvailability =
@@ -449,7 +460,7 @@ export const PROVIDER_DEFINITIONS: readonly ProviderDefinition[] = [
     category: "ai",
     authMode: "byok",
     description:
-      "Placeholder configuration for DeepSeek as an AI model provider; AI features arrive in Ticket 40.",
+      "DeepSeek direct BYOK AI provider for the Quant chat. Uses explicit provider instances and never the Vercel AI Gateway.",
     credentialFields: [
       {
         name: "api_key",
@@ -458,18 +469,63 @@ export const PROVIDER_DEFINITIONS: readonly ProviderDefinition[] = [
         required: true,
       },
     ],
-    configFields: [],
+    configFields: [
+      {
+        name: "base_url",
+        label: "Base URL (optional)",
+        required: false,
+        placeholder: "https://api.deepseek.com",
+      },
+    ],
     testable: true,
     capabilities: [
       {
         id: "ai_model_provider",
-        label: "DeepSeek AI provider",
+        label: "DeepSeek Quant chat models",
         assetClasses: [],
         delayTier: null,
         historyDepth: null,
-        availability: "planned",
-        note: null,
-        gapNote: "AI chat and Daily Brief arrive in Ticket 40.",
+        availability: "requires_credentials",
+        note: "Quant chat and AI Daily Brief use DeepSeek direct models; run Test connection to refresh the model list.",
+        gapNote: "Add a DeepSeek API key in Settings.",
+      },
+    ],
+  },
+  {
+    id: "opencode_go",
+    name: "OpenCode Go",
+    category: "ai",
+    authMode: "byok",
+    description:
+      "Optional OpenCode Go subscription AI provider via its OpenAI-compatible endpoint (BYOK).",
+    credentialFields: [
+      {
+        name: "api_key",
+        label: "API key",
+        description:
+          "OpenCode Go API key, sent as a Bearer token with a stable x-opencode-session header per conversation.",
+        required: true,
+      },
+    ],
+    configFields: [
+      {
+        name: "base_url",
+        label: "Base URL (optional)",
+        required: false,
+        placeholder: "https://opencode.ai/inference/go/openai/v1",
+      },
+    ],
+    testable: true,
+    capabilities: [
+      {
+        id: "ai_model_provider",
+        label: "OpenCode Go Quant chat models",
+        assetClasses: [],
+        delayTier: null,
+        historyDepth: null,
+        availability: "requires_credentials",
+        note: "Optional OpenAI-compatible provider for coding and Pine-focused Quant tasks; usage limits depend on the OpenCode Go plan.",
+        gapNote: "Add an OpenCode Go API key in Settings.",
       },
     ],
   },
@@ -479,7 +535,7 @@ export const PROVIDER_DEFINITIONS: readonly ProviderDefinition[] = [
     category: "ai",
     authMode: "byok",
     description:
-      "Placeholder configuration for an OpenAI-compatible endpoint; AI features arrive in Ticket 40.",
+      "Custom OpenAI-compatible AI endpoint (BYOK). Models are discovered from the endpoint's /models list.",
     credentialFields: [
       {
         name: "api_key",
@@ -504,9 +560,9 @@ export const PROVIDER_DEFINITIONS: readonly ProviderDefinition[] = [
         assetClasses: [],
         delayTier: null,
         historyDepth: null,
-        availability: "planned",
-        note: null,
-        gapNote: "AI chat and Daily Brief arrive in Ticket 40.",
+        availability: "requires_credentials",
+        note: "Quant chat uses the configured endpoint and models discovered by Test connection.",
+        gapNote: "Add an OpenAI-compatible Base URL and API key in Settings.",
       },
     ],
   },
@@ -516,20 +572,65 @@ export const PROVIDER_DEFINITIONS: readonly ProviderDefinition[] = [
     category: "ai",
     authMode: "public",
     description:
-      "Placeholder for local-only Ollama inference; no secret is required and AI features arrive in Ticket 40.",
+      "Local-only Ollama inference via its OpenAI-compatible endpoint; no API key is required.",
     credentialFields: [],
-    configFields: [],
-    testable: false,
+    configFields: [
+      {
+        name: "base_url",
+        label: "Base URL",
+        required: true,
+        placeholder: "http://host.docker.internal:11434/v1",
+      },
+    ],
+    testable: true,
     capabilities: [
       {
         id: "local_ai",
-        label: "Local-only AI mode with Ollama",
+        label: "Local-only Quant chat with Ollama",
         assetClasses: [],
         delayTier: null,
         historyDepth: null,
-        availability: "planned",
-        note: null,
-        gapNote: "Local-only AI mode and the Ollama adapter arrive in Ticket 40.",
+        availability: "requires_configuration",
+        note: "Local-only Quant chat models; Local-only mode never falls back to a cloud provider.",
+        gapNote: "Configure the Ollama Base URL in Settings and run Test connection to discover local models.",
+      },
+    ],
+  },
+  {
+    id: "vllm",
+    name: "vLLM",
+    category: "ai",
+    authMode: "optional_key",
+    description:
+      "Local-only vLLM inference via its OpenAI-compatible endpoint; an API key is optional.",
+    credentialFields: [
+      {
+        name: "api_key",
+        label: "API key (optional)",
+        description:
+          "Optional vLLM API key (when the server runs with --api-key); stored encrypted in the Secret Vault.",
+        required: false,
+      },
+    ],
+    configFields: [
+      {
+        name: "base_url",
+        label: "Base URL",
+        required: true,
+        placeholder: "http://host.docker.internal:8000/v1",
+      },
+    ],
+    testable: true,
+    capabilities: [
+      {
+        id: "local_ai",
+        label: "Local-only Quant chat with vLLM",
+        assetClasses: [],
+        delayTier: null,
+        historyDepth: null,
+        availability: "requires_configuration",
+        note: "Local-only Quant chat models; Local-only mode never falls back to a cloud provider.",
+        gapNote: "Configure the vLLM Base URL in Settings and run Test connection to discover local models.",
       },
     ],
   },
@@ -634,6 +735,7 @@ export const providerStatusSchema = providerDefinitionSchema
         baseUrl: z.string().nullable(),
       })
       .strict(),
+    models: z.array(modelIdSchema).max(256),
     lastTest: providerLastTestSchema.nullable(),
     capabilities: z.array(providerCapabilityStatusSchema),
     gaps: z.array(z.string().min(1)),

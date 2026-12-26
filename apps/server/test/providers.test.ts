@@ -107,7 +107,20 @@ describe("provider connection contracts", () => {
         secrets: {},
         baseUrl: null,
       }),
-    ).toMatchObject({ failure: { outcome: "failed", reason: "missing_credentials" } });
+    ).toMatchObject({ failure: { outcome: "failed", reason: "missing_configuration" } });
+    expect(
+      buildProviderConnectionTestRequest({
+        provider: "ollama",
+        secrets: {},
+        baseUrl: "http://localhost:11434/v1/",
+      }),
+    ).toEqual({
+      request: {
+        url: "http://localhost:11434/v1/models",
+        method: "GET",
+        headers: { accept: "application/json" },
+      },
+    });
   });
 
   it("maps deterministic Alpaca, DeepSeek and OpenAI-compatible fixtures offline", async () => {
@@ -139,6 +152,33 @@ describe("provider connection contracts", () => {
     ).resolves.toMatchObject({ outcome: "success", reason: null });
     expect(requests).toHaveLength(1);
     expect(requests[0]?.headers["APCA-API-KEY-ID"]).toBe(alpacaKey);
+
+    const opencodeKey = syntheticSecret("opencode-key");
+    nextResponse = {
+      status: 200,
+      body: { data: [{ id: "deepseek-v4.1-flash", object: "model" }] },
+    };
+    const opencodeResult = await runProviderConnectionTest(
+      {
+        provider: "opencode_go",
+        secrets: { api_key: opencodeKey },
+        baseUrl: null,
+      },
+      transport,
+    );
+    expect(opencodeResult).toMatchObject({
+      outcome: "success",
+      models: ["deepseek-v4.1-flash"],
+    });
+    expect(requests.at(-1)).toEqual({
+      url: "https://opencode.ai/inference/go/openai/v1/models",
+      method: "GET",
+      headers: {
+        accept: "application/json",
+        authorization: `Bearer ${opencodeKey}`,
+        "x-opencode-session": "ses_chartheart_connection_test",
+      },
+    });
 
     const scenarios: Array<{
       readonly response: ProviderHttpResponse | Error;

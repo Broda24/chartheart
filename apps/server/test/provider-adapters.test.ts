@@ -102,13 +102,16 @@ describe("provider adapter registry and fixture contracts", () => {
       "fear_greed",
       "deribit",
       "deepseek",
+      "opencode_go",
       "openai_compatible",
+      "ollama",
+      "vllm",
     ];
     for (const provider of expected) {
       const adapter = providerAdapterFor(provider);
       expect(adapter?.provider).toBe(provider);
     }
-    expect(providerAdapterFor("ollama")).toBeNull();
+    expect(providerAdapterFor("unknown_provider" as never)).toBeNull();
   });
 
   it("builds official production endpoints, auth headers and optional-key requests", () => {

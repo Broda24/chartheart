@@ -20,6 +20,7 @@ export interface ProviderConnectionTestResult {
   readonly retryable: boolean;
   readonly retryAfterSeconds: number | null;
   readonly retryGuidance: string | null;
+  readonly models?: readonly string[];
 }
 
 export interface ProviderAdapterConnectionInput {
@@ -51,7 +52,9 @@ export interface ProviderAdapter<TData = unknown> {
 
 const MAX_RETRY_AFTER_SECONDS = 86_400;
 
-export function successResult(): ProviderConnectionTestResult {
+export function successResult(
+  models?: readonly string[],
+): ProviderConnectionTestResult {
   return {
     outcome: "success",
     reason: null,
@@ -59,6 +62,7 @@ export function successResult(): ProviderConnectionTestResult {
     retryable: false,
     retryAfterSeconds: null,
     retryGuidance: null,
+    ...(models === undefined ? {} : { models }),
   };
 }
 
@@ -170,6 +174,19 @@ export function runAdapterConnectionTest<TData>(
       return failureResult("network_error");
     }
     const parsed = adapter.parseConnectionTestResponse(response);
-    return parsed.ok ? successResult() : parsed.result;
+    if (!parsed.ok) {
+      return parsed.result;
+    }
+    const data =
+      typeof parsed.data === "object" && parsed.data !== null
+        ? (parsed.data as { readonly modelIds?: unknown })
+        : null;
+    const models =
+      data !== null && Array.isArray(data.modelIds)
+        ? data.modelIds.filter(
+            (entry): entry is string => typeof entry === "string",
+          )
+        : undefined;
+    return successResult(models);
   })();
 }

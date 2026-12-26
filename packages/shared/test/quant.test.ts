@@ -1,0 +1,291 @@
+import { describe, expect, it } from "vitest";
+import {
+  AI_LOCAL_PROVIDER_IDS,
+  AI_PROVIDER_IDS,
+  DEFAULT_AI_BASE_URLS,
+  DEFAULT_AI_MODEL_IDS,
+  MODEL_ID_PATTERN,
+  aiProviderLabel,
+  defaultAiBaseUrl,
+  isAiProviderId,
+  isLocalAiProvider,
+  normalizeModelIds,
+  quantChatBootstrapSchema,
+  quantChatRequestSchema,
+  quantMessageMetadataSchema,
+  quantMessageSchema,
+  quantModelSelectionSchema,
+  quantStreamChunkSchema,
+  type QuantMessage,
+} from "@chartheart/shared";
+
+const USER_ID = "11111111-1111-4111-8111-111111111111";
+const ASSISTANT_ID = "22222222-2222-4222-8222-222222222222";
+const THREAD_ID = "33333333-3333-4333-8333-333333333333";
+
+function assistantMessage(): QuantMessage {
+  return {
+    id: ASSISTANT_ID,
+    role: "assistant",
+    metadata: {
+      createdAt: "2026-12-26T10:00:00.000Z",
+      completedAt: "2026-12-26T10:00:01.000Z",
+      status: "complete",
+      provider: "deepseek",
+      providerLabel: "DeepSeek",
+      model: "deepseek-flash",
+      mode: "explicit",
+      local: false,
+      error: null,
+      finishReason: "stop",
+      usage: { inputTokens: 5, outputTokens: 7 },
+    },
+    parts: [
+      {
+        type: "data-quant-provider",
+        id: `quant-provider-${ASSISTANT_ID}`,
+        data: {
+          provider: "deepseek",
+          providerLabel: "DeepSeek",
+          model: "deepseek-flash",
+          mode: "explicit",
+          local: false,
+        },
+      },
+      { type: "text", text: "Validated answer." },
+    ],
+  };
+}
+
+describe("Quant provider and model registry contracts", () => {
+  it("classifies local-only providers and exposes curated defaults without cloud providers", () => {
+    expect(AI_PROVIDER_IDS).toEqual([
+      "deepseek",
+      "opencode_go",
+      "openai_compatible",
+      "ollama",
+      "vllm",
+    ]);
+    expect(AI_LOCAL_PROVIDER_IDS).toEqual(["ollama", "vllm"]);
+    expect(isAiProviderId("deepseek")).toBe(true);
+    expect(isAiProviderId("coinbase")).toBe(false);
+    expect(isLocalAiProvider("ollama")).toBe(true);
+    expect(isLocalAiProvider("vllm")).toBe(true);
+    expect(isLocalAiProvider("deepseek")).toBe(false);
+    expect(isLocalAiProvider("openai_compatible")).toBe(false);
+    expect(aiProviderLabel("opencode_go")).toBe("OpenCode Go");
+    expect(defaultAiBaseUrl("deepseek")).toBe("https://api.deepseek.com");
+    expect(defaultAiBaseUrl("opencode_go")).toBe(
+      "https://opencode.ai/inference/go/openai/v1",
+    );
+    expect(DEFAULT_AI_BASE_URLS.ollama).toBeUndefined();
+    expect(DEFAULT_AI_MODEL_IDS.deepseek).toEqual([
+      "deepseek-flash",
+      "deepseek-v4-pro",
+    ]);
+    expect(DEFAULT_AI_MODEL_IDS.ollama).toEqual([]);
+  });
+
+  it("normalizes discovered model IDs strictly and deduplicates", () => {
+    expect(MODEL_ID_PATTERN.test("deepseek-flash")).toBe(true);
+    expect(
+      normalizeModelIds([
+        "deepseek-v4.1-flash",
+        "deepseek-v4.1-flash",
+        "bad model with spaces",
+        "",
+        "org/model:latest",
+        42,
+        "model-two",
+      ]),
+    ).toEqual(["deepseek-v4.1-flash", "org/model:latest", "model-two"]);
+  });
+
+  it("validates Auto, Local-only and explicit model selections", () => {
+    expect(quantModelSelectionSchema.parse({ mode: "auto" })).toEqual({
+      mode: "auto",
+    });
+    expect(quantModelSelectionSchema.parse({ mode: "local_only" })).toEqual({
+      mode: "local_only",
+    });
+    expect(
+      quantModelSelectionSchema.parse({
+        mode: "explicit",
+        provider: "ollama",
+        model: "local-model",
+      }),
+    ).toEqual({
+      mode: "explicit",
+      provider: "ollama",
+      model: "local-model",
+    });
+    for (const invalid of [
+      { mode: "auto", provider: "deepseek" },
+      { mode: "explicit", provider: "unknown", model: "m" },
+      { mode: "explicit", provider: "deepseek", model: "bad model" },
+      { mode: "cloud" },
+    ]) {
+      expect(quantModelSelectionSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it("validates persisted UIMessage documents with stable IDs and typed data parts", () => {
+    const validUser = {
+      id: USER_ID,
+      role: "user",
+      metadata: { createdAt: "2026-12-26T10:00:00.000Z", status: "complete" },
+      parts: [{ type: "text", text: "Hello Quant" }],
+    };
+    expect(quantMessageSchema.parse(validUser)).toEqual(validUser);
+    expect(quantMessageSchema.parse(assistantMessage())).toEqual(
+      assistantMessage(),
+    );
+    for (const invalid of [
+      { ...validUser, id: "not-uuid" },
+      { ...validUser, extra: "field" },
+      { ...validUser, parts: [] },
+      {
+        ...validUser,
+        parts: [{ type: "data-quant-provider", id: "x", data: {} }],
+      },
+      {
+        ...assistantMessage(),
+        metadata: {
+          ...assistantMessage().metadata,
+          secret: "should-not-persist",
+        },
+      },
+      {
+        ...assistantMessage(),
+        metadata: {
+          ...assistantMessage().metadata,
+          error: "x".repeat(501),
+        },
+      },
+    ]) {
+      expect(quantMessageSchema.safeParse(invalid).success).toBe(false);
+    }
+    expect(
+      quantMessageMetadataSchema.safeParse({
+        createdAt: "not-a-date",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("validates chat requests, bootstrap responses and streamed chunks", () => {
+    const request = {
+      threadId: THREAD_ID,
+      message: {
+        id: USER_ID,
+        role: "user",
+        parts: [{ type: "text", text: "What is the regime?" }],
+      },
+      selection: { mode: "local_only" },
+    };
+    expect(quantChatRequestSchema.parse(request)).toEqual(request);
+    for (const invalid of [
+      { ...request, threadId: "not-uuid" },
+      { ...request, extra: true },
+      {
+        ...request,
+        message: { ...request.message, parts: [] },
+      },
+      {
+        ...request,
+        message: {
+          ...request.message,
+          parts: [{ type: "text", text: "x".repeat(8_001) }],
+        },
+      },
+    ]) {
+      expect(quantChatRequestSchema.safeParse(invalid).success).toBe(false);
+    }
+
+    const catalog = {
+      providers: [
+        {
+          id: "deepseek",
+          name: "DeepSeek",
+          local: false,
+          state: "configured",
+          configured: true,
+          available: true,
+          models: ["deepseek-flash"],
+          gaps: [],
+        },
+      ],
+      models: [
+        {
+          key: "deepseek:deepseek-flash",
+          provider: "deepseek",
+          providerLabel: "DeepSeek",
+          model: "deepseek-flash",
+          local: false,
+          configured: true,
+          available: true,
+          source: "curated",
+        },
+      ],
+      auto: {
+        key: "deepseek:deepseek-flash",
+        provider: "deepseek",
+        providerLabel: "DeepSeek",
+        model: "deepseek-flash",
+        local: false,
+        configured: true,
+        available: true,
+        source: "curated",
+      },
+      localOnly: null,
+    };
+    expect(
+      quantChatBootstrapSchema.parse({
+        schemaVersion: 1,
+        thread: {
+          id: THREAD_ID,
+          title: "Regime chat",
+          createdAt: "2026-12-26T10:00:00.000Z",
+          updatedAt: "2026-12-26T10:00:01.000Z",
+        },
+        messages: [assistantMessage()],
+        invalidMessageCount: 0,
+        catalog,
+      }),
+    ).toMatchObject({
+      schemaVersion: 1,
+      messages: [assistantMessage()],
+    });
+
+    for (const chunk of [
+      {
+        type: "start",
+        messageId: ASSISTANT_ID,
+        messageMetadata: { createdAt: "2026-12-26T10:00:00.000Z" },
+      },
+      { type: "start-step" },
+      { type: "text-start", id: "text-1" },
+      { type: "text-delta", id: "text-1", delta: "Hi" },
+      { type: "text-end", id: "text-1" },
+      {
+        type: "data-quant-provider",
+        id: "quant-provider-1",
+        data: {
+          provider: "ollama",
+          providerLabel: "Ollama",
+          model: "local-model",
+          mode: "local_only",
+          local: true,
+        },
+      },
+      { type: "finish-step" },
+      { type: "finish", finishReason: "stop" },
+      { type: "abort" },
+      { type: "error", errorText: "Safe error." },
+    ]) {
+      expect(quantStreamChunkSchema.safeParse(chunk).success).toBe(true);
+    }
+    expect(
+      quantStreamChunkSchema.safeParse({ type: "unknown-chunk" }).success,
+    ).toBe(false);
+  });
+});

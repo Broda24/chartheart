@@ -637,6 +637,181 @@ END
 $$;
 `,
   },
+  {
+    id: "0014_expand_quant_chat",
+    phase: "expand",
+    sql: `
+CREATE TABLE IF NOT EXISTS quant_threads (
+  id uuid PRIMARY KEY,
+  operator_email text NOT NULL REFERENCES admin_users(email) ON DELETE CASCADE,
+  title text NOT NULL,
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  updated_by text NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS quant_threads_operator_updated_idx
+  ON quant_threads (operator_email, updated_at DESC, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS quant_messages (
+  id uuid PRIMARY KEY,
+  thread_id uuid NOT NULL REFERENCES quant_threads(id) ON DELETE CASCADE,
+  message_index integer NOT NULL,
+  role text NOT NULL,
+  document json NOT NULL,
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  UNIQUE (thread_id, message_index)
+);
+
+CREATE INDEX IF NOT EXISTS quant_messages_thread_index_idx
+  ON quant_messages (thread_id, message_index ASC);
+
+ALTER TABLE provider_configs
+  ADD COLUMN IF NOT EXISTS models jsonb NOT NULL DEFAULT '[]'::jsonb;
+`,
+  },
+  {
+    id: "0015_contract_quant_chat",
+    phase: "contract",
+    sql: `
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'quant_threads_operator_email_check'
+      AND conrelid = 'quant_threads'::regclass
+  ) THEN
+    ALTER TABLE quant_threads
+      ADD CONSTRAINT quant_threads_operator_email_check
+      CHECK (
+        length(operator_email) > 0
+        AND position('@' in operator_email) > 1
+      );
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'quant_threads_title_check'
+      AND conrelid = 'quant_threads'::regclass
+  ) THEN
+    ALTER TABLE quant_threads
+      ADD CONSTRAINT quant_threads_title_check
+      CHECK (length(title) > 0 AND length(title) <= 120);
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'quant_threads_timestamps_check'
+      AND conrelid = 'quant_threads'::regclass
+  ) THEN
+    ALTER TABLE quant_threads
+      ADD CONSTRAINT quant_threads_timestamps_check
+      CHECK (updated_at >= created_at);
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'quant_threads_updated_by_check'
+      AND conrelid = 'quant_threads'::regclass
+  ) THEN
+    ALTER TABLE quant_threads
+      ADD CONSTRAINT quant_threads_updated_by_check
+      CHECK (length(updated_by) > 0);
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'quant_messages_index_check'
+      AND conrelid = 'quant_messages'::regclass
+  ) THEN
+    ALTER TABLE quant_messages
+      ADD CONSTRAINT quant_messages_index_check
+      CHECK (message_index >= 0);
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'quant_messages_role_check'
+      AND conrelid = 'quant_messages'::regclass
+  ) THEN
+    ALTER TABLE quant_messages
+      ADD CONSTRAINT quant_messages_role_check
+      CHECK (role IN ('user', 'assistant'));
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'quant_messages_document_check'
+      AND conrelid = 'quant_messages'::regclass
+  ) THEN
+    ALTER TABLE quant_messages
+      ADD CONSTRAINT quant_messages_document_check
+      CHECK (
+        jsonb_typeof(document::jsonb) = 'object'
+        AND (document::jsonb ->> 'id') = id::text
+        AND (document::jsonb ->> 'role') = role
+      );
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'quant_messages_timestamps_check'
+      AND conrelid = 'quant_messages'::regclass
+  ) THEN
+    ALTER TABLE quant_messages
+      ADD CONSTRAINT quant_messages_timestamps_check
+      CHECK (updated_at >= created_at);
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'provider_configs_models_check'
+      AND conrelid = 'provider_configs'::regclass
+  ) THEN
+    ALTER TABLE provider_configs
+      ADD CONSTRAINT provider_configs_models_check
+      CHECK (
+        jsonb_typeof(models) = 'array'
+        AND jsonb_array_length(models) <= 256
+      );
+  END IF;
+END
+$$;
+`,
+  },
 ];
 
 export function planMigrations(appliedIds: ReadonlySet<string>): readonly Migration[] {

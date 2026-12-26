@@ -23,6 +23,7 @@ import {
   type ChartsLayoutBarNotice,
 } from "./ChartsLayoutBar";
 import { PineAddonPanel } from "./PineAddonPanel";
+import { QuantPanel } from "../quant/QuantPanel";
 import type { ChartWorkspacePersistenceNotice } from "./ChartWorkspaceSurface";
 import type { ChartWorkspaceSaveState } from "./ChartWorkspaceToolbar";
 import {
@@ -164,6 +165,7 @@ export default function ChartsWorkspace({
     useState<HTMLDivElement | null>(null);
   const [gridPanelHost, setGridPanelHost] =
     useState<HTMLDivElement | null>(null);
+  const [quantOpen, setQuantOpen] = useState(false);
 
   const updateWorkspace = useCallback(
     (mutator: (current: ChartWorkspaceState) => ChartWorkspaceState): void => {
@@ -540,6 +542,8 @@ export default function ChartsWorkspace({
       workspace={workspace}
       theme={theme}
       feedHub={feedHub}
+      quantOpen={quantOpen}
+      onToggleQuant={() => setQuantOpen((open) => !open)}
       saveState={saveState}
       persistenceNotice={effectiveNotice}
       toolbarHost={gridToolbarHost}
@@ -593,6 +597,19 @@ export default function ChartsWorkspace({
         data-testid="charts-grid-layout"
         data-layout={workspace.layout}
       >
+        {quantOpen ? (
+          <QuantPanel
+            {...(csrfToken === undefined ? {} : { csrfToken })}
+            context={{
+              symbol: activeCell.selection.symbol,
+              timeframe: activeCell.selection.timeframe,
+              rangePreset: activeCell.selection.rangePreset,
+            }}
+            onClose={() => setQuantOpen(false)}
+            {...(onRefreshSession === undefined ? {} : { onRefreshSession })}
+            {...(onNavigate === undefined ? {} : { onNavigate })}
+          />
+        ) : null}
         <div className="charts-grid-main">
           {workspace.layout === "grid" ? (
             <div

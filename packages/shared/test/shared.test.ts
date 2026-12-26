@@ -41,8 +41,10 @@ describe("provider registry and boundary schemas", () => {
       "fear_greed",
       "deribit",
       "deepseek",
+      "opencode_go",
       "openai_compatible",
       "ollama",
+      "vllm",
     ]);
     const byId = Object.fromEntries(
       PROVIDER_DEFINITIONS.map((definition) => [definition.id, definition]),
@@ -56,8 +58,27 @@ describe("provider registry and boundary schemas", () => {
     expect(byId.ollama).toMatchObject({
       authMode: "public",
       category: "ai",
-      testable: false,
+      testable: true,
     });
+    expect(byId.ollama?.configFields).toMatchObject([
+      { name: "base_url", required: true },
+    ]);
+    expect(byId.vllm).toMatchObject({
+      authMode: "optional_key",
+      category: "ai",
+      testable: true,
+    });
+    expect(byId.vllm?.configFields).toMatchObject([
+      { name: "base_url", required: true },
+    ]);
+    expect(byId.opencode_go).toMatchObject({
+      authMode: "byok",
+      category: "ai",
+      testable: true,
+    });
+    expect(byId.opencode_go?.configFields).toMatchObject([
+      { name: "base_url", required: false },
+    ]);
     expect(byId.alpaca?.credentialFields.map((field) => field.name)).toEqual([
       "api_key",
       "api_secret",
@@ -66,9 +87,18 @@ describe("provider registry and boundary schemas", () => {
       true,
     );
     expect(byId.deepseek?.credentialFields.map((field) => field.name)).toEqual(["api_key"]);
+    expect(byId.deepseek?.configFields.map((field) => field.name)).toEqual([
+      "base_url",
+    ]);
     expect(byId.openai_compatible?.configFields.map((field) => field.name)).toEqual([
       "base_url",
     ]);
+    expect(byId.deepseek?.capabilities[0]?.availability).toBe(
+      "requires_credentials",
+    );
+    expect(byId.ollama?.capabilities[0]?.availability).toBe(
+      "requires_configuration",
+    );
     for (const id of [
       "treasury",
       "fed_h10",
@@ -181,6 +211,7 @@ describe("provider registry and boundary schemas", () => {
       configured: false,
       stored: { fields: [], keyVersions: [], updatedAt: null },
       config: { baseUrl: null },
+      models: [],
       lastTest: null,
       capabilities: [
         {

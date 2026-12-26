@@ -589,8 +589,9 @@ green on the main PRs.
   stays a separate AGPL-3.0-only image/profile with its own lockfile, SBOM and
   notices, disabled by default and never in the core build/image.
 - [x] No mock production data path: `compose.yaml` and `compose.release.yaml`
-  use the official Coinbase endpoint; `compose.e2e.yaml` fixture service/script
-  is test-only and excluded from production/release Compose (asserted by
+  use the official Coinbase/AI provider endpoints and contain no AI fixture;
+  `compose.e2e.yaml` fixture services/scripts (Coinbase, macro, `ai-fixture`)
+  are test-only and excluded from production/release Compose (asserted by
   `tests/compose-stack.test.ts` and `tests/release.test.ts`).
 - [x] Live verification: protected GitHub environment `release` exists with
   custom deployment tag policy `v*`; GHCR package visibility is public and
@@ -598,6 +599,40 @@ green on the main PRs.
   `--expect-visibility public`; CodeQL is green on `main` after the auth
   rate-limiting and linear trailing-slash fixes; Cosign/SBOM verified in
   release run `51783063318`.
+
+## M3 Quant foundation (ticket 40, pre-v0.4.0)
+
+Ticket 40 lands the BYOK AI provider registry (DeepSeek direct, optional
+OpenCode Go, OpenAI-compatible, local-only Ollama/vLLM) on AI SDK 7, explicit
+model selection (Auto/Local-only/explicit), Settings model discovery, validated
+persistent `UIMessage`/data-part chat storage (`quant_threads`,
+`quant_messages`), SSE streaming with disconnect/error handling, the Charts
+toolbar Quant panel and deterministic stub/local-fixture tests. It does not
+bump the package version or publish v0.4.0 release notes; those belong to the
+M3 release ticket 45.
+
+- [x] Local gates: `pnpm verify` (typecheck, lint, full Vitest suite, build,
+  bundle budget, license boundary, secret scan). Latest measurements: shell +
+  Market Pulse **98,154 B** gzip (budget 300,000 B); lazy Chart route incl.
+  Quant panel **544,755 B** gzip (budget 650,000 B).
+- [x] Provider routing/security tests: catalog/Auto/Local-only/explicit
+  routing, no cloud fallback, failures stop without switching, missing/
+  invalid/vault-locked errors, secret-free responses/logs/audit/persisted chat,
+  config-only local saves and model discovery.
+- [x] Persistence/SSE stub tests: deterministic `MockLanguageModelV4` at the
+  AI SDK model boundary plus real AI SDK provider instances against a local
+  HTTP fixture; UIMessage/data-part validation, stable IDs, reload persistence,
+  disconnect/abort partial persistence; Postgres store integration test
+  (`packages/db/test/quant-chat.integration.test.ts`, runs when
+  `CHARTHEART_TEST_DATABASE_URL` is available in CI).
+- [x] Browser E2E: `e2e/charts-quant.spec.ts` (runs after `auth.spec.ts`) with
+  test-only `compose.e2e.yaml` `ai-fixture` service and
+  `scripts/ai-fixture-server.mjs`; covers unavailable/empty/streaming/error
+  states, Settings BYOK config/model discovery/invalid keys, SSE streaming,
+  reload persistence, provider/model metadata, Local-only no-fallback, theme/
+  viewport fit and no secret/external requests. Docker E2E is verified in CI.
+- [ ] M3 exit gates (Daily Brief, tools/audit, chart annotations, strategy/
+  approval/backtest, audit viewer/kill switch, v0.4.0 release): later tickets.
 
 ## Operations
 

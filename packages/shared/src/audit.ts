@@ -8,6 +8,7 @@ import { VAULT_LOCK_REASONS } from "./vault.js";
 
 export const AUDIT_ACTIONS = [
   "provider.credentials.saved",
+  "provider.configuration.saved",
   "provider.credentials.deleted",
   "provider.connection.tested",
   "vault.rotated",
@@ -17,6 +18,8 @@ export const AUDIT_ACTIONS = [
   "chart.workspace.saved",
   "chart.layout.saved",
   "chart.layout.deleted",
+  "quant.chat.completed",
+  "quant.chat.failed",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
@@ -67,6 +70,13 @@ export const auditMetadataSchema = z
       .optional(),
     layout: z.enum(["single", "grid"]).optional(),
     cellCount: z.number().int().min(1).max(4).optional(),
+    model: z
+      .string()
+      .min(1)
+      .max(128)
+      .regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/)
+      .optional(),
+    mode: z.enum(["auto", "local_only", "explicit"]).optional(),
   })
   .strict();
 

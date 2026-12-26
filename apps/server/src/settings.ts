@@ -12,6 +12,9 @@ import {
   loadVaultKeyring,
   openSecret,
   providerDefinition,
+  defaultAiBaseUrl,
+  isAiProviderId,
+  normalizeModelIds,
   providerDeleteResponseSchema,
   providerIdSchema,
   providerRetryGuidance,
@@ -78,6 +81,15 @@ interface ValidatedCredentials {
     readonly value: string;
   }>;
   readonly configBaseUrl?: string;
+  readonly configOnly: boolean;
+}
+
+export interface ProviderRuntimeConnection {
+  readonly provider: ProviderId;
+  readonly definition: ProviderDefinition;
+  readonly baseUrl: string | null;
+  readonly secrets: Readonly<Partial<Record<ProviderSecretField, string>>>;
+  readonly models: readonly string[];
 }
 
 const PRINTABLE_SECRET_PATTERN = /^[\x21-\x7E]{1,1024}$/;
@@ -162,7 +174,10 @@ function resolveProviderCapabilities(
       if (capability.availability === "planned") {
         state = "gap";
         note = capability.gapNote ?? capability.note;
-      } else if (capability.availability === "requires_credentials") {
+      } else if (
+        capability.availability === "requires_credentials" ||
+        capability.availability === "requires_configuration"
+      ) {
         if (usable) {
           state = "available";
           note = capability.note;
@@ -234,6 +249,7 @@ function buildProviderStatus(
           .sort()
           .at(-1) ?? null;
   const configBaseUrl = config?.baseUrl ?? null;
+  const models = normalizeModelIds(config?.models ?? []);
   const lastTest =
     config?.lastTestOutcome != null && config.lastTestedAt !== null
       ? {
@@ -293,8 +309,14 @@ function buildProviderStatus(
       `Stored credentials use key version ${unknownVersions.join(", ")} which is missing from the vault keyring. Restore the key version or delete and re-enter the credentials.`,
     );
   } else if (definition.authMode === "public") {
-    state = "available";
-    configured = true;
+    if (missingConfig) {
+      state = "missing_configuration";
+      configured = false;
+      uniquePush(gaps, seenGaps, `${definition.name} Base URL is not configured.`);
+    } else {
+      state = "available";
+      configured = true;
+    }
   } else if (definition.authMode === "optional_key") {
     if (missingConfig) {
       state = "missing_configuration";
@@ -388,6 +410,7 @@ function buildProviderStatus(
     config: {
       baseUrl: configBaseUrl,
     },
+    models,
     lastTest,
     capabilities,
     gaps,
@@ -468,7 +491,10 @@ export class ProviderSettingsService {
     definition: ProviderDefinition,
     body: unknown,
   ): ValidatedCredentials {
-    if (definition.credentialFields.length === 0) {
+    if (
+      definition.credentialFields.length === 0 &&
+      definition.configFields.length === 0
+    ) {
       throw new SettingsHttpError(
         400,
         "provider_not_configurable",
@@ -483,18 +509,19 @@ export class ProviderSettingsService {
         "Request body is invalid",
       );
     }
-    if (parsed.data.credentials === undefined) {
-      throw new SettingsHttpError(
-        400,
-        "validation_error",
-        "Credentials are required",
-      );
-    }
+    const credentialInput = parsed.data.credentials ?? {};
     const allowedFields = new Set<string>(
       definition.credentialFields.map((field) => field.name),
     );
-    for (const key of Object.keys(parsed.data.credentials)) {
+    for (const key of Object.keys(credentialInput)) {
       if (!allowedFields.has(key)) {
+        if (definition.credentialFields.length === 0) {
+          throw new SettingsHttpError(
+            400,
+            "provider_not_configurable",
+            `${definition.name} does not accept credentials`,
+          );
+        }
         throw new SettingsHttpError(
           400,
           "validation_error",
@@ -509,9 +536,22 @@ export class ProviderSettingsService {
       readonly value: string;
     }> = [];
     for (const field of definition.credentialFields) {
-      const value = parsed.data.credentials[field.name];
+      const value = credentialInput[field.name];
       if (value === undefined) {
         if (field.required) {
+          if (
+            parsed.data.credentials !== undefined &&
+            Object.keys(credentialInput).length > 0
+          ) {
+            throw new SettingsHttpError(
+              400,
+              "validation_error",
+              `Enter a valid ${field.label}`,
+            );
+          }
+          // Allow an existing stored required credential to be kept when only
+          // configuration is updated? Required-credential providers still need
+          // a full credential save in the MVP; reject missing credentials.
           throw new SettingsHttpError(
             400,
             "validation_error",
@@ -529,7 +569,9 @@ export class ProviderSettingsService {
       }
       values.push({ field: field.name, label: field.label, value });
     }
-    if (values.length === 0) {
+
+    const configOnly = values.length === 0;
+    if (configOnly && definition.configFields.length === 0) {
       throw new SettingsHttpError(
         400,
         "validation_error",
@@ -545,7 +587,7 @@ export class ProviderSettingsService {
           `${definition.name} does not accept configuration`,
         );
       }
-      return { values };
+      return { values, configOnly };
     }
 
     const baseUrlField = definition.configFields.find(
@@ -567,7 +609,14 @@ export class ProviderSettingsService {
           `${definition.name} Base URL is required`,
         );
       }
-      return { values };
+      if (configOnly) {
+        throw new SettingsHttpError(
+          400,
+          "validation_error",
+          "Enter at least one credential or configuration value",
+        );
+      }
+      return { values, configOnly };
     }
     const normalized = normalizeBaseUrl(rawBaseUrl);
     if (normalized === null) {
@@ -577,7 +626,7 @@ export class ProviderSettingsService {
         "Enter a valid Base URL (http or https)",
       );
     }
-    return { values, configBaseUrl: normalized };
+    return { values, configBaseUrl: normalized, configOnly };
   }
 
   async getSettings(): Promise<ProviderSettingsResponse> {
@@ -611,66 +660,92 @@ export class ProviderSettingsService {
     const now = this.#clock().toISOString();
     const keyring = await this.#requireKeyring(actor, definition.id, now);
 
-    const existing = await this.#vaultStore.getProviderSecrets(definition.id);
-    for (const row of existing) {
-      try {
-        openSecret({
-          keyring,
-          provider: row.provider,
-          secretType: row.secretType,
-          keyVersion: row.keyVersion,
-          nonce: row.nonce,
-          ciphertext: row.ciphertext,
-          authTag: row.authTag,
-        });
-      } catch (error) {
-        if (error instanceof VaultLockedError) {
-          return this.#denyLocked(
-            actor,
-            definition.id,
-            error.reason,
-            now,
-            "Existing stored credentials were left unchanged; delete them before saving replacements.",
-          );
-        }
-        throw error;
+    let saved: { readonly replaced: boolean };
+    let fields: readonly ProviderSecretField[];
+    if (validated.configOnly) {
+      if (validated.configBaseUrl === undefined) {
+        throw new SettingsHttpError(
+          400,
+          "validation_error",
+          "Enter at least one credential or configuration value",
+        );
       }
-    }
-
-    const secrets = validated.values.map(({ field, value }) => {
-      const sealed = sealSecret({
-        keyring,
+      saved = await this.#vaultStore.saveProviderConfig({
         provider: definition.id,
-        secretType: field,
-        plaintext: value,
+        baseUrl: validated.configBaseUrl,
+        now,
       });
-      return {
+      fields = [];
+      await this.#auditStore.append({
+        actor,
+        action: "provider.configuration.saved",
         provider: definition.id,
-        secretType: field,
-        keyVersion: sealed.keyVersion,
-        nonce: sealed.nonce,
-        ciphertext: sealed.ciphertext,
-        authTag: sealed.authTag,
-      };
-    });
+        outcome: saved.replaced ? "replaced" : "created",
+        occurredAt: now,
+        metadata: { fields: [...fields] },
+      });
+    } else {
+      const existing = await this.#vaultStore.getProviderSecrets(definition.id);
+      for (const row of existing) {
+        try {
+          openSecret({
+            keyring,
+            provider: row.provider,
+            secretType: row.secretType,
+            keyVersion: row.keyVersion,
+            nonce: row.nonce,
+            ciphertext: row.ciphertext,
+            authTag: row.authTag,
+          });
+        } catch (error) {
+          if (error instanceof VaultLockedError) {
+            return this.#denyLocked(
+              actor,
+              definition.id,
+              error.reason,
+              now,
+              "Existing stored credentials were left unchanged; delete them before saving replacements.",
+            );
+          }
+          throw error;
+        }
+      }
 
-    const saved = await this.#vaultStore.saveProviderSecrets({
-      provider: definition.id,
-      secrets,
-      now,
-      ...(validated.configBaseUrl === undefined
-        ? {}
-        : { configBaseUrl: validated.configBaseUrl }),
-    });
-    const fields = validated.values.map(({ field }) => field);
-    await this.#auditStore.append({
-      actor,
-      action: "provider.credentials.saved",
-      provider: definition.id,
-      outcome: saved.replaced ? "replaced" : "created",
-      occurredAt: now,
-      metadata: { fields },
-    });
+      const secrets = validated.values.map(({ field, value }) => {
+        const sealed = sealSecret({
+          keyring,
+          provider: definition.id,
+          secretType: field,
+          plaintext: value,
+        });
+        return {
+          provider: definition.id,
+          secretType: field,
+          keyVersion: sealed.keyVersion,
+          nonce: sealed.nonce,
+          ciphertext: sealed.ciphertext,
+          authTag: sealed.authTag,
+        };
+      });
+
+      saved = await this.#vaultStore.saveProviderSecrets({
+        provider: definition.id,
+        secrets,
+        now,
+        ...(validated.configBaseUrl === undefined
+          ? {}
+          : { configBaseUrl: validated.configBaseUrl }),
+      });
+      fields = validated.values.map(({ field }) => field);
+      await this.#auditStore.append({
+        actor,
+        action: "provider.credentials.saved",
+        provider: definition.id,
+        outcome: saved.replaced ? "replaced" : "created",
+        occurredAt: now,
+        metadata: { fields: [...fields] },
+      });
+    }
 
     const settings = await this.getSettings();
     const provider = settings.providers.find(
@@ -684,7 +759,7 @@ export class ProviderSettingsService {
       provider,
       result: {
         outcome: saved.replaced ? "replaced" : "created",
-        fields,
+        fields: [...fields],
         savedAt: now,
       },
     });
@@ -774,6 +849,9 @@ export class ProviderSettingsService {
         outcome,
         reason,
         testedAt,
+        ...(result.models === undefined
+          ? {}
+          : { models: normalizeModelIds(result.models) }),
       });
       await this.#auditStore.append({
         actor,
@@ -855,6 +933,70 @@ export class ProviderSettingsService {
       this.#transport,
     );
     return finish(result);
+  }
+
+  /**
+   * Resolves a provider's non-secret runtime metadata plus decrypted secrets
+   * for an outgoing server-side call. Secrets stay in this process and must
+   * never be serialized into responses, logs, audit metadata or chat context.
+   */
+  async getProviderRuntime(
+    actor: string,
+    rawProvider: unknown,
+  ): Promise<ProviderRuntimeConnection> {
+    const definition = this.#parseProvider(rawProvider);
+    const now = this.#clock().toISOString();
+    const inspection = this.#inspectKeyring();
+    if (inspection.keyring === null) {
+      return this.#denyLocked(
+        actor,
+        definition.id,
+        inspection.status.reason ?? "keyring_invalid",
+        now,
+      );
+    }
+    const keyring = inspection.keyring;
+    const [rows, config] = await Promise.all([
+      this.#vaultStore.getProviderSecrets(definition.id),
+      this.#vaultStore.getProviderConfig(definition.id),
+    ]);
+    const secrets: Partial<Record<ProviderSecretField, string>> = {};
+    for (const row of rows) {
+      try {
+        const plaintext = openSecret({
+          keyring,
+          provider: row.provider,
+          secretType: row.secretType,
+          keyVersion: row.keyVersion,
+          nonce: row.nonce,
+          ciphertext: row.ciphertext,
+          authTag: row.authTag,
+        });
+        if (
+          row.secretType === "api_key" ||
+          row.secretType === "api_secret"
+        ) {
+          secrets[row.secretType] = plaintext;
+        }
+      } catch (error) {
+        if (error instanceof VaultLockedError) {
+          return this.#denyLocked(actor, definition.id, error.reason, now);
+        }
+        throw error;
+      }
+    }
+    const baseUrl =
+      config?.baseUrl ??
+      (isAiProviderId(definition.id)
+        ? defaultAiBaseUrl(definition.id)
+        : null);
+    return {
+      provider: definition.id,
+      definition,
+      baseUrl,
+      secrets,
+      models: normalizeModelIds(config?.models ?? []),
+    };
   }
 }
 

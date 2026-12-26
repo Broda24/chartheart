@@ -19,9 +19,11 @@ export interface ChartWorkspaceToolbarProps {
   readonly canRedo: boolean;
   readonly indicatorPanelOpen: boolean;
   readonly activePanel: ChartWorkspacePanelId | null;
+  readonly quantOpen?: boolean;
   readonly saveState: ChartWorkspaceSaveState;
   readonly persistenceNotice: string | null;
   readonly persistenceNoticeKind: "info" | "warning" | "error";
+  readonly onToggleQuant?: () => void;
   readonly onToggleIndicatorPanel: () => void;
   readonly onSelectTool: (tool: string | null) => void;
   readonly onToggleMeasure: () => void;
@@ -77,9 +79,11 @@ export function ChartWorkspaceToolbar({
   canRedo,
   indicatorPanelOpen,
   activePanel,
+  quantOpen = false,
   saveState,
   persistenceNotice,
   persistenceNoticeKind,
+  onToggleQuant,
   onToggleIndicatorPanel,
   onSelectTool,
   onToggleMeasure,
@@ -97,6 +101,17 @@ export function ChartWorkspaceToolbar({
       aria-label="Chart tools and workspace panels"
     >
       <div className="charts-toolbar-cluster">
+        <button
+          type="button"
+          className="btn btn-sm charts-tool-button quant-toolbar-toggle"
+          aria-pressed={quantOpen}
+          aria-expanded={quantOpen}
+          aria-controls="quant-panel"
+          data-testid="quant-panel-toggle"
+          onClick={onToggleQuant}
+        >
+          <span aria-hidden="true">✦</span> Quant
+        </button>
         <button
           type="button"
           className="btn btn-sm charts-tool-button"

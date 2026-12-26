@@ -11,6 +11,7 @@ import { auditEventInputSchema } from "@chartheart/shared";
 import type {
   ProviderConfigRecord as DbProviderConfigRecord,
   RecordProviderTestInput,
+  SaveProviderConfigInput,
   SaveProviderSecretsInput,
   SecretVaultStore,
   StoredVaultSecret,
@@ -58,7 +59,7 @@ function cloneSecret(secret: StoredVaultSecret): StoredVaultSecret {
 }
 
 function cloneConfig(config: ProviderConfigRecord): DbProviderConfigRecord {
-  return { ...config };
+  return { ...config, models: [...config.models] };
 }
 
 export function createMemorySecretVaultStore(
@@ -133,6 +134,7 @@ export function createMemorySecretVaultStore(
             input.configBaseUrl === undefined
               ? existingConfig.baseUrl
               : input.configBaseUrl,
+          models: [],
           lastTestOutcome: null,
           lastTestReason: null,
           lastTestedAt: null,
@@ -142,6 +144,7 @@ export function createMemorySecretVaultStore(
         configs.set(input.provider, {
           provider: input.provider,
           baseUrl: input.configBaseUrl,
+          models: [],
           lastTestOutcome: null,
           lastTestReason: null,
           lastTestedAt: null,
@@ -149,6 +152,22 @@ export function createMemorySecretVaultStore(
         });
       }
       return { replaced: existing };
+    },
+
+    async saveProviderConfig(
+      input: SaveProviderConfigInput,
+    ): Promise<{ readonly replaced: boolean }> {
+      const existing = configs.get(input.provider);
+      configs.set(input.provider, {
+        provider: input.provider,
+        baseUrl: input.baseUrl,
+        models: [],
+        lastTestOutcome: null,
+        lastTestReason: null,
+        lastTestedAt: null,
+        updatedAt: input.now,
+      });
+      return { replaced: existing !== undefined };
     },
 
     async deleteProviderSecrets(provider: string, now: string): Promise<number> {
@@ -163,6 +182,7 @@ export function createMemorySecretVaultStore(
       if (existingConfig !== undefined) {
         configs.set(provider, {
           ...existingConfig,
+          models: [],
           lastTestOutcome: null,
           lastTestReason: null,
           lastTestedAt: null,
@@ -192,6 +212,10 @@ export function createMemorySecretVaultStore(
       const next: DbProviderConfigRecord = {
         provider: input.provider,
         baseUrl: existing?.baseUrl ?? null,
+        models:
+          input.models === undefined
+            ? [...(existing?.models ?? [])]
+            : [...input.models],
         lastTestOutcome: input.outcome,
         lastTestReason: input.reason,
         lastTestedAt: input.testedAt,

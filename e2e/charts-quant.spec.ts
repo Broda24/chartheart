@@ -1,0 +1,752 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+
+const baseURL = process.env.E2E_BASE_URL ?? "http://127.0.0.1:3000";
+const composeProject = process.env.E2E_COMPOSE_PROJECT ?? "chartheart-e2e";
+const aiFixtureURL = (
+  process.env.E2E_AI_FIXTURE_URL ?? "http://127.0.0.1:18083"
+).replace(/\/+$/, "");
+const keyringPath = resolve(
+  process.cwd(),
+  process.env.E2E_VAULT_KEYRING_PATH ?? "secrets/vault_keyring.json",
+);
+const ADMIN_EMAIL = "operator@chartheart.test";
+const ADMIN_PASSWORD = "chartheart-e2e-admin-password-25";
+const CLOUD_SECRET = "chartheart-e2e-cloud-secret-7f3a2c";
+const INVALID_SECRET = "invalid-chartheart-e2e-key";
+const CLOUD_BASE_URL = "http://ai-fixture:8080/v1";
+const OLLAMA_BASE_URL = "http://ai-fixture:8080/ollama/v1";
+const VLLM_BASE_URL = "http://ai-fixture:8080/vllm/v1";
+const VIEWPORTS = [
+  { width: 1366, height: 768 },
+  { width: 1920, height: 1080 },
+] as const;
+const THEMES = ["dark", "light"] as const;
+type Theme = (typeof THEMES)[number];
+
+interface AiFixtureRequest {
+  readonly method: string;
+  readonly path: string;
+  readonly pathKind: string;
+  readonly model: string | null;
+  readonly stream: boolean;
+  readonly messageCount: number;
+  readonly authorizationPresent: boolean;
+  readonly secretEcho: boolean;
+}
+
+interface AiFixtureState {
+  readonly config: {
+    readonly chunkDelayMs: number;
+    readonly chatMode: string;
+  };
+  readonly requestCount: number;
+  readonly requests: readonly AiFixtureRequest[];
+}
+
+function composeArgs(args: readonly string[]): string[] {
+  return ["compose", "-f", "compose.yaml", "-p", composeProject, ...args];
+}
+
+function psql(query: string): string {
+  return execFileSync(
+    "docker",
+    composeArgs([
+      "exec",
+      "-T",
+      "postgres",
+      "psql",
+      "-X",
+      "-v",
+      "ON_ERROR_STOP=1",
+      "-U",
+      "chartheart",
+      "-d",
+      "chartheart",
+      "-tAc",
+      query,
+    ]),
+    { cwd: process.cwd(), encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
+  ).trim();
+}
+
+function containerLogs(): string {
+  const result = spawnSync(
+    "docker",
+    composeArgs(["logs", "--no-color", "app", "worker"]),
+    { cwd: process.cwd(), encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  );
+  return `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
+}
+
+async function postFixture(
+  path: string,
+  body: Record<string, unknown> = {},
+): Promise<void> {
+  const response = await fetch(`${aiFixtureURL}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (response.status !== 200) {
+    throw new Error(
+      `AI fixture control ${path} failed with HTTP ${String(response.status)}`,
+    );
+  }
+}
+
+async function resetFixture(): Promise<void> {
+  await postFixture("/__fixture/reset");
+}
+
+async function configureFixture(
+  config: Record<string, unknown>,
+): Promise<void> {
+  await postFixture("/__fixture/config", config);
+}
+
+async function getFixtureState(): Promise<AiFixtureState> {
+  const response = await fetch(`${aiFixtureURL}/__fixture/state`, {
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (response.status !== 200) {
+    throw new Error(
+      `AI fixture state failed with HTTP ${String(response.status)}`,
+    );
+  }
+  return (await response.json()) as AiFixtureState;
+}
+
+function cleanupProviderAndChatState(): void {
+  psql("TRUNCATE quant_messages, quant_threads, vault_secrets, provider_configs CASCADE");
+  psql("DELETE FROM login_throttles");
+}
+
+async function loginThroughUi(page: Page): Promise<void> {
+  await page.goto("/");
+  const setupHeading = page.getByRole("heading", {
+    name: "Create the Admin account",
+    exact: true,
+  });
+  const loginHeading = page.getByRole("heading", {
+    name: "Sign in to Chartheart",
+    exact: true,
+  });
+  const workspaceHeading = page.getByRole("heading", {
+    name: "Market Pulse",
+    exact: true,
+  });
+  await expect(setupHeading.or(loginHeading).or(workspaceHeading)).toBeVisible();
+
+  if (await setupHeading.isVisible()) {
+    const token = process.env.E2E_SETUP_TOKEN;
+    if (token === undefined || token.length === 0) {
+      throw new Error("E2E_SETUP_TOKEN is required to initialize the stack");
+    }
+    await page.getByLabel("Setup token", { exact: true }).fill(token);
+    await page.getByLabel("Admin email", { exact: true }).fill(ADMIN_EMAIL);
+    await page.getByLabel("Password", { exact: true }).fill(ADMIN_PASSWORD);
+    await page.getByRole("button", { name: "Create Admin", exact: true }).click();
+    await expect(loginHeading).toBeVisible();
+    await expect(page).toHaveURL(/\/login$/);
+  }
+
+  if (await loginHeading.isVisible()) {
+    await page.getByLabel("Email", { exact: true }).fill(ADMIN_EMAIL);
+    await page.getByLabel("Password", { exact: true }).fill(ADMIN_PASSWORD);
+    const responsePromise = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/api/auth/login") &&
+        response.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    const response = await responsePromise;
+    if (response.status() !== 200) {
+      throw new Error(`E2E login failed with HTTP ${String(response.status())}`);
+    }
+  }
+  await expect(page).toHaveURL(/\/$/);
+  await expect(workspaceHeading).toBeVisible();
+}
+
+async function waitForChartReady(page: Page): Promise<void> {
+  const workspace = page.getByTestId("chart-workspace");
+  await expect(workspace).toHaveAttribute("data-chart-state", "ready", {
+    timeout: 30_000,
+  });
+  await expect(page.getByTestId("vela-workspace")).toHaveAttribute(
+    "data-vela-state",
+    "ready",
+    { timeout: 30_000 },
+  );
+  await expect(page.getByTestId("chart-stream-status")).toHaveAttribute(
+    "data-stream-state",
+    "live",
+    { timeout: 20_000 },
+  );
+}
+
+async function openChartsAndQuant(page: Page): Promise<void> {
+  await page.getByRole("link", { name: "Charts", exact: true }).click();
+  await expect(page).toHaveURL(/\/charts(?:\?|$)/);
+  await waitForChartReady(page);
+  await page.getByTestId("quant-panel-toggle").click();
+  await expect(page.getByTestId("quant-panel")).toBeVisible();
+}
+
+async function setTheme(page: Page, theme: Theme): Promise<void> {
+  const current = await page.evaluate(() => {
+    const scope = globalThis as unknown as {
+      document: { documentElement: { dataset: { theme?: string } } };
+    };
+    return scope.document?.documentElement.dataset.theme ?? "";
+  });
+  if (current !== theme) {
+    const label =
+      current === "dark" ? "Switch to light theme" : "Switch to dark theme";
+    await page.getByRole("button", { name: label, exact: true }).click();
+  }
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+}
+
+async function expectNoHorizontalOverflow(page: Page): Promise<void> {
+  const metrics = await page.evaluate(() => {
+    const scope = globalThis as unknown as {
+      document: { documentElement: { scrollWidth: number } };
+      window: { innerWidth: number };
+    };
+    return {
+      scrollWidth: scope.document.documentElement.scrollWidth,
+      innerWidth: scope.window.innerWidth,
+    };
+  });
+  expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.innerWidth + 1);
+}
+
+async function sendPromptAndWait(
+  page: Page,
+  prompt: string,
+  expectedAssistantCount: number,
+  expectedStatus: "complete" | "error",
+): Promise<void> {
+  await page.getByLabel("Ask Quant").fill(prompt);
+  await page.getByTestId("quant-send").click();
+  const assistants = page.getByTestId("quant-assistant-message");
+  await expect(assistants).toHaveCount(expectedAssistantCount, {
+    timeout: 20_000,
+  });
+  const last = assistants.last();
+  await expect(last).toHaveAttribute("data-message-status", expectedStatus, {
+    timeout: 20_000,
+  });
+}
+
+test.describe.configure({ mode: "serial" });
+
+test.beforeAll(async () => {
+  cleanupProviderAndChatState();
+  await resetFixture();
+});
+
+test.beforeEach(async () => {
+  psql("DELETE FROM login_throttles");
+  await resetFixture();
+});
+
+test.afterAll(async () => {
+  cleanupProviderAndChatState();
+  await resetFixture();
+});
+
+test("unavailable Quant state, Settings provider configuration, model discovery and invalid key errors", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  const requests: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") {
+      consoleErrors.push(message.text());
+    }
+  });
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("request", (request) => {
+    requests.push(request.url());
+  });
+
+  await loginThroughUi(page);
+  await openChartsAndQuant(page);
+  const panel = page.getByTestId("quant-panel");
+  await expect(panel).toHaveAttribute("data-state", "unavailable");
+  await expect(page.getByTestId("quant-unavailable")).toContainText(
+    "No AI provider is ready",
+  );
+  await expect(page.getByTestId("quant-unavailable")).toContainText(
+    "configured BYOK AI provider",
+  );
+  await expect(page.getByLabel("Ask Quant")).toBeDisabled();
+  await expect(page.getByTestId("quant-send")).toBeDisabled();
+
+  for (const theme of THEMES) {
+    await setTheme(page, theme);
+    await expectNoHorizontalOverflow(page);
+    await expect(page.getByTestId("quant-unavailable")).toBeVisible();
+  }
+  await setTheme(page, "dark");
+
+  await page.getByTestId("quant-settings-link").click();
+  await expect(page).toHaveURL(/\/settings$/);
+  await expect(
+    page.getByRole("heading", { name: "Provider settings", exact: true }),
+  ).toBeVisible();
+  for (const providerId of [
+    "deepseek",
+    "opencode_go",
+    "openai_compatible",
+    "ollama",
+    "vllm",
+  ]) {
+    await expect(page.locator(`[data-provider="${providerId}"]`)).toBeVisible();
+  }
+
+  const cloudCard = page.locator('[data-provider="openai_compatible"]');
+  await cloudCard
+    .getByLabel("OpenAI-compatible Base URL", { exact: true })
+    .fill(CLOUD_BASE_URL);
+  await cloudCard
+    .getByLabel("OpenAI-compatible API key", { exact: true })
+    .fill(INVALID_SECRET);
+  const invalidSavePromise = page.waitForResponse(
+    (response) =>
+      response
+        .url()
+        .endsWith("/api/settings/providers/openai_compatible/credentials") &&
+      response.request().method() === "PUT",
+  );
+  await cloudCard
+    .getByRole("button", { name: "Save credentials", exact: true })
+    .click();
+  expect((await invalidSavePromise).status()).toBe(200);
+  await expect(
+    page.getByText("OpenAI-compatible credentials saved.", { exact: true }),
+  ).toBeVisible();
+  const invalidTestPromise = page.waitForResponse(
+    (response) =>
+      response
+        .url()
+        .endsWith("/api/settings/providers/openai_compatible/test") &&
+      response.request().method() === "POST",
+  );
+  await cloudCard
+    .getByRole("button", { name: "Test connection", exact: true })
+    .click();
+  const invalidTestResponse = await invalidTestPromise;
+  expect(invalidTestResponse.status()).toBe(200);
+  const invalidTestBody = await invalidTestResponse.text();
+  expect(invalidTestBody).toContain('"reason":"invalid_credentials"');
+  expect(invalidTestBody).not.toContain(INVALID_SECRET);
+  await expect(
+    page.getByRole("alert").filter({ hasText: /connection test failed/ }),
+  ).toContainText("provider rejected the credentials");
+  expect((await page.content()).includes(INVALID_SECRET)).toBe(false);
+
+  await cloudCard
+    .getByLabel("OpenAI-compatible API key", { exact: true })
+    .fill(CLOUD_SECRET);
+  const validSavePromise = page.waitForResponse(
+    (response) =>
+      response
+        .url()
+        .endsWith("/api/settings/providers/openai_compatible/credentials") &&
+      response.request().method() === "PUT",
+  );
+  await cloudCard
+    .getByRole("button", { name: "Replace credentials", exact: true })
+    .click();
+  expect((await validSavePromise).status()).toBe(200);
+  await expect(
+    page.getByText("OpenAI-compatible credentials replaced.", { exact: true }),
+  ).toBeVisible();
+  const validTestPromise = page.waitForResponse(
+    (response) =>
+      response
+        .url()
+        .endsWith("/api/settings/providers/openai_compatible/test") &&
+      response.request().method() === "POST",
+  );
+  await cloudCard
+    .getByRole("button", { name: "Test connection", exact: true })
+    .click();
+  const validTestResponse = await validTestPromise;
+  expect(validTestResponse.status()).toBe(200);
+  expect(await validTestResponse.text()).toContain('"outcome":"success"');
+  await expect(
+    page.getByText("OpenAI-compatible connection test succeeded.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    cloudCard.getByTestId("provider-openai_compatible-models"),
+  ).toContainText("chartheart-cloud-model");
+
+  const ollamaCard = page.locator('[data-provider="ollama"]');
+  await ollamaCard
+    .getByLabel("Ollama Base URL", { exact: true })
+    .fill(OLLAMA_BASE_URL);
+  const ollamaSavePromise = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/settings/providers/ollama/credentials") &&
+      response.request().method() === "PUT",
+  );
+  await ollamaCard
+    .getByRole("button", { name: "Save configuration", exact: true })
+    .click();
+  expect((await ollamaSavePromise).status()).toBe(200);
+  await expect(
+    page.getByText("Ollama configuration saved.", { exact: true }),
+  ).toBeVisible();
+  const ollamaTestPromise = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/settings/providers/ollama/test") &&
+      response.request().method() === "POST",
+  );
+  await ollamaCard
+    .getByRole("button", { name: "Test connection", exact: true })
+    .click();
+  expect((await ollamaTestPromise).status()).toBe(200);
+  await expect(
+    ollamaCard.getByTestId("provider-ollama-models"),
+  ).toContainText("chartheart-local-model");
+  await expect(
+    ollamaCard.getByTestId("provider-ollama-models"),
+  ).toContainText("chartheart-fail-model");
+
+  const vllmCard = page.locator('[data-provider="vllm"]');
+  await vllmCard
+    .getByLabel("vLLM Base URL", { exact: true })
+    .fill(VLLM_BASE_URL);
+  const vllmSavePromise = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/settings/providers/vllm/credentials") &&
+      response.request().method() === "PUT",
+  );
+  await vllmCard
+    .getByRole("button", { name: "Save credentials", exact: true })
+    .click();
+  expect((await vllmSavePromise).status()).toBe(200);
+  await expect(
+    page.getByText("vLLM configuration saved.", { exact: true }),
+  ).toBeVisible();
+  const vllmTestPromise = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/settings/providers/vllm/test") &&
+      response.request().method() === "POST",
+  );
+  await vllmCard
+    .getByRole("button", { name: "Test connection", exact: true })
+    .click();
+  expect((await vllmTestPromise).status()).toBe(200);
+  await expect(
+    vllmCard.getByTestId("provider-vllm-models"),
+  ).toContainText("chartheart-vllm-model");
+
+  expect((await page.content()).includes(CLOUD_SECRET)).toBe(false);
+  for (const url of requests) {
+    if (url.startsWith("http")) {
+      expect(new URL(url).origin).toBe(new URL(baseURL).origin);
+    }
+  }
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test("explicit model selection streams over SSE, survives reload with provider metadata and fits both themes and viewports", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  const requests: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") {
+      consoleErrors.push(message.text());
+    }
+  });
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("request", (request) => {
+    requests.push(request.url());
+  });
+
+  await configureFixture({ chunkDelayMs: 450, chatMode: "ok" });
+  await loginThroughUi(page);
+  await openChartsAndQuant(page);
+  const panel = page.getByTestId("quant-panel");
+  await expect(panel).toHaveAttribute("data-state", "empty");
+  await expect(page.getByTestId("quant-welcome")).toContainText(
+    "Where do we start?",
+  );
+  for (const theme of THEMES) {
+    await setTheme(page, theme);
+    await expectNoHorizontalOverflow(page);
+    await expect(page.getByTestId("quant-welcome")).toBeVisible();
+  }
+  await setTheme(page, "dark");
+  const modelPill = page.getByTestId("quant-model-pill");
+  await expect(modelPill).toBeVisible();
+  await expect(modelPill.locator('option[value="auto"]')).toContainText(
+    "Auto ·",
+  );
+  await expect(modelPill.locator('option[value="local_only"]')).toContainText(
+    "Local-only ·",
+  );
+  await expect(
+    modelPill.locator(
+      'option[value="explicit:openai_compatible:chartheart-cloud-model"]',
+    ),
+  ).toContainText("OpenAI-compatible · chartheart-cloud-model");
+  await modelPill.selectOption("explicit:openai_compatible:chartheart-cloud-model");
+  await expect(panel).toHaveAttribute("data-provider", "openai_compatible");
+  await expect(panel).toHaveAttribute("data-model", "chartheart-cloud-model");
+  await expect(page.getByTestId("quant-selection-summary")).toHaveText(
+    "Explicit",
+  );
+
+  const prompt = "Explain the BTC setup";
+  await page.getByLabel("Ask Quant").fill(prompt);
+  await page.getByTestId("quant-send").click();
+  await expect(panel).toHaveAttribute("data-streaming", "true", {
+    timeout: 10_000,
+  });
+  await expect(page.getByTestId("quant-streaming")).toBeVisible();
+  const assistant = page.getByTestId("quant-assistant-message").last();
+  await expect(assistant).toHaveAttribute("data-message-status", "complete", {
+    timeout: 20_000,
+  });
+  await expect(assistant).toContainText(
+    `Fixture chartheart-cloud-model reply: ${prompt}`,
+  );
+  await expect(page.getByTestId("quant-user-message")).toContainText(prompt);
+  const meta = assistant.getByTestId("quant-assistant-meta");
+  await expect(meta).toHaveAttribute("data-provider", "openai_compatible");
+  await expect(meta).toHaveAttribute("data-model", "chartheart-cloud-model");
+  await expect(meta).toHaveAttribute("data-local", "false");
+  await expect(meta).toHaveAttribute("data-selection-mode", "explicit");
+  await expect(meta).toContainText("OpenAI-compatible");
+  await expect(meta).toContainText("chartheart-cloud-model");
+
+  const userId = await page
+    .getByTestId("quant-user-message")
+    .getAttribute("data-message-id");
+  const assistantId = await assistant.getAttribute("data-message-id");
+  const uuidPattern =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  expect(userId).toMatch(uuidPattern);
+  expect(assistantId).toMatch(uuidPattern);
+  expect(assistantId).not.toBe(userId);
+  expect((await page.content()).includes(CLOUD_SECRET)).toBe(false);
+
+  const fixtureState = await getFixtureState();
+  const chatRequests = fixtureState.requests.filter(
+    (request) => request.method === "POST",
+  );
+  expect(chatRequests.at(-1)).toMatchObject({
+    pathKind: "cloud",
+    model: "chartheart-cloud-model",
+    stream: true,
+    authorizationPresent: true,
+    secretEcho: false,
+  });
+  expect(psql("SELECT count(*) FROM quant_messages")).toBe("2");
+  expect(
+    psql(
+      "SELECT coalesce(bool_or(document::text LIKE '%chartheart-e2e-cloud-secret%'), false) FROM quant_messages",
+    ),
+  ).toBe("f");
+  expect(
+    psql(
+      "SELECT coalesce(bool_or(metadata::text LIKE '%chartheart-e2e-cloud-secret%'), false) FROM audit_events",
+    ),
+  ).toBe("f");
+
+  await page.reload();
+  await waitForChartReady(page);
+  await page.getByTestId("quant-panel-toggle").click();
+  await expect(page.getByTestId("quant-panel")).toHaveAttribute(
+    "data-state",
+    "thread",
+  );
+  const reloadedAssistant = page.getByTestId("quant-assistant-message").last();
+  await expect(reloadedAssistant).toHaveAttribute(
+    "data-message-status",
+    "complete",
+  );
+  await expect(reloadedAssistant).toContainText(
+    `Fixture chartheart-cloud-model reply: ${prompt}`,
+  );
+  await expect(
+    page.getByTestId("quant-user-message").last(),
+  ).toHaveAttribute("data-message-id", userId ?? "");
+  await expect(reloadedAssistant).toHaveAttribute(
+    "data-message-id",
+    assistantId ?? "",
+  );
+  await expect(
+    reloadedAssistant.getByTestId("quant-assistant-meta"),
+  ).toHaveAttribute("data-model", "chartheart-cloud-model");
+
+  for (const viewport of VIEWPORTS) {
+    await page.setViewportSize(viewport);
+    for (const theme of THEMES) {
+      await setTheme(page, theme);
+      await expectNoHorizontalOverflow(page);
+      await expect(page.getByTestId("quant-panel")).toBeVisible();
+      await expect(reloadedAssistant).toBeVisible();
+      const panelBox = await page.getByTestId("quant-panel").boundingBox();
+      const chartBox = await page.getByTestId("chart-workspace").boundingBox();
+      if (panelBox === null || chartBox === null) {
+        throw new Error("Quant panel or chart bounding box unavailable");
+      }
+      expect(panelBox.x + panelBox.width).toBeLessThanOrEqual(chartBox.x + 2);
+      expect(panelBox.x).toBeLessThan(chartBox.x);
+      const bodyBackground = await page.evaluate(() => {
+        const scope = globalThis as unknown as {
+          getComputedStyle: (element: unknown) => {
+            getPropertyValue: (name: string) => string;
+          };
+          document: { documentElement: unknown };
+        };
+        return scope
+          .getComputedStyle(scope.document.documentElement)
+          .getPropertyValue("--bg")
+          .trim();
+      });
+      expect(bodyBackground).toBe(theme === "dark" ? "#131722" : "#ffffff");
+    }
+  }
+
+  const toggle = page.getByTestId("quant-panel-toggle");
+  await toggle.click();
+  await expect(page.getByTestId("quant-panel")).toHaveCount(0);
+  await toggle.click();
+  await expect(page.getByTestId("quant-panel")).toBeVisible();
+
+  for (const url of requests) {
+    if (url.startsWith("http")) {
+      expect(new URL(url).origin).toBe(new URL(baseURL).origin);
+    }
+  }
+  expect(requests.some((url) => url.includes("ai-fixture"))).toBe(false);
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+
+  const keyringText = readFileSync(keyringPath, "utf8");
+  const keyring = JSON.parse(keyringText) as { keys?: Record<string, string> };
+  const logs = containerLogs();
+  for (const secret of [
+    CLOUD_SECRET,
+    INVALID_SECRET,
+    ...Object.values(keyring.keys ?? {}),
+  ]) {
+    expect(secret.length > 0).toBe(true);
+    expect(logs.includes(secret)).toBe(false);
+  }
+});
+
+test("Local-only never falls back to cloud and provider failures stop with explicit errors", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") {
+      consoleErrors.push(message.text());
+    }
+  });
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  await configureFixture({ chunkDelayMs: 0, chatMode: "ok" });
+  await loginThroughUi(page);
+  await openChartsAndQuant(page);
+  const panel = page.getByTestId("quant-panel");
+  await expect(panel).toHaveAttribute("data-state", "thread");
+  await page.getByTestId("quant-new-thread").click();
+  await expect(panel).toHaveAttribute("data-state", "empty");
+  const modelPill = page.getByTestId("quant-model-pill");
+  await modelPill.selectOption("local_only");
+  await expect(page.getByTestId("quant-selection-summary")).toContainText(
+    "Local-only · no cloud fallback",
+  );
+
+  const cloudChatCount = async (): Promise<number> => {
+    const state = await getFixtureState();
+    return state.requests.filter(
+      (request) => request.method === "POST" && request.pathKind === "cloud",
+    ).length;
+  };
+  const localChatCount = async (): Promise<number> => {
+    const state = await getFixtureState();
+    return state.requests.filter(
+      (request) =>
+        request.method === "POST" &&
+        (request.pathKind === "ollama" || request.pathKind === "vllm"),
+    ).length;
+  };
+
+  const cloudBeforeLocal = await cloudChatCount();
+  await sendPromptAndWait(page, "Local mode check", 1, "complete");
+  const localAssistant = page.getByTestId("quant-assistant-message").last();
+  await expect(localAssistant).toContainText(
+    "Fixture chartheart-local-model reply: Local mode check",
+  );
+  const localMeta = localAssistant.getByTestId("quant-assistant-meta");
+  await expect(localMeta).toHaveAttribute("data-provider", "ollama");
+  await expect(localMeta).toHaveAttribute("data-model", "chartheart-local-model");
+  await expect(localMeta).toHaveAttribute("data-local", "true");
+  await expect(localMeta).toHaveAttribute("data-selection-mode", "local_only");
+  await expect(localMeta).toContainText("Local-only");
+  expect(await cloudChatCount()).toBe(cloudBeforeLocal);
+  const localChatsAfterSuccess = await localChatCount();
+  const stateAfterLocal = await getFixtureState();
+  expect(stateAfterLocal.requests.at(-1)).toMatchObject({
+    method: "POST",
+    pathKind: "ollama",
+    model: "chartheart-local-model",
+  });
+
+  await configureFixture({ chatMode: "error" });
+  await sendPromptAndWait(page, "Local failure check", 2, "error");
+  const localError = page.getByTestId("quant-assistant-message").last();
+  await expect(localError.getByTestId("quant-message-error")).toContainText(
+    "Ollama returned an error (HTTP 500). Check the provider status and try again.",
+  );
+  await expect(localError.getByTestId("quant-message-error")).toBeVisible();
+  expect(await cloudChatCount()).toBe(cloudBeforeLocal);
+  expect(await localChatCount()).toBe(localChatsAfterSuccess + 1);
+
+  const localBeforeCloudFailure = await localChatCount();
+  const cloudBeforeCloudFailure = await cloudChatCount();
+  await modelPill.selectOption("explicit:openai_compatible:chartheart-cloud-model");
+  await sendPromptAndWait(page, "Cloud failure check", 3, "error");
+  const cloudError = page.getByTestId("quant-assistant-message").last();
+  await expect(cloudError.getByTestId("quant-message-error")).toContainText(
+    "OpenAI-compatible returned an error (HTTP 500). Check the provider status and try again.",
+  );
+  expect(await localChatCount()).toBe(localBeforeCloudFailure);
+  expect(await cloudChatCount()).toBe(cloudBeforeCloudFailure + 1);
+
+  for (const theme of THEMES) {
+    await setTheme(page, theme);
+    await expectNoHorizontalOverflow(page);
+    await expect(cloudError.getByTestId("quant-message-error")).toBeVisible();
+  }
+
+  await configureFixture({ chatMode: "ok" });
+  expect((await page.content()).includes(CLOUD_SECRET)).toBe(false);
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});

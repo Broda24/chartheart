@@ -16,6 +16,10 @@
     "./catalog": {
       "types": "./dist/catalog.d.ts",
       "import": "./dist/catalog.js"
+    },
+    "./quant": {
+      "types": "./dist/quant.d.ts",
+      "import": "./dist/quant.js"
     }
   },
   "dependencies": {

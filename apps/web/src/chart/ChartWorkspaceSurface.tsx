@@ -330,6 +330,8 @@ export interface ChartWorkspaceSurfaceProps {
   readonly streamState: ChartStreamUiState;
   readonly controls: ReactNode;
   readonly workspace: ChartWorkspaceState;
+  readonly quantOpen?: boolean;
+  readonly onToggleQuant?: () => void;
   readonly saveState: ChartWorkspaceSaveState;
   readonly persistenceNotice: ChartWorkspacePersistenceNotice | null;
   readonly csrfToken?: string;
@@ -357,6 +359,8 @@ export function ChartWorkspaceSurface({
   streamState,
   controls,
   workspace,
+  quantOpen = false,
+  onToggleQuant,
   saveState,
   persistenceNotice,
   csrfToken,
@@ -1288,9 +1292,11 @@ export function ChartWorkspaceSurface({
         canRedo={drawingUi.canRedo}
         indicatorPanelOpen={indicatorPanelOpen}
         activePanel={activePanel}
+        quantOpen={quantOpen}
         saveState={saveState}
         persistenceNotice={persistenceNotice?.message ?? null}
         persistenceNoticeKind={persistenceNotice?.kind ?? "info"}
+        {...(onToggleQuant === undefined ? {} : { onToggleQuant })}
         onToggleIndicatorPanel={() => setIndicatorPanelOpen((open) => !open)}
         onSelectTool={selectTool}
         onToggleMeasure={toggleMeasure}

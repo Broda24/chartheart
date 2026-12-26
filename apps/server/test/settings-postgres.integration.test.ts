@@ -410,11 +410,15 @@ describe.skipIf(databaseUrl === undefined)("Provider settings against real Postg
     expect(providerSaveResponseSchema.parse(save.json()).provider.config).toEqual({
       baseUrl: "https://llm.fixture.test/v1",
     });
-    const configRows = await pool.query<{ base_url: string; last_tested_at: Date | null }>(
-      "SELECT base_url, last_tested_at FROM provider_configs WHERE provider = 'openai_compatible'",
+    const configRows = await pool.query<{
+      base_url: string;
+      last_tested_at: Date | null;
+      models: readonly string[];
+    }>(
+      "SELECT base_url, last_tested_at, models FROM provider_configs WHERE provider = 'openai_compatible'",
     );
     expect(configRows.rows).toEqual([
-      { base_url: "https://llm.fixture.test/v1", last_tested_at: null },
+      { base_url: "https://llm.fixture.test/v1", last_tested_at: null, models: [] },
     ]);
 
     const tested = await harness.app.inject({
@@ -440,14 +444,16 @@ describe.skipIf(databaseUrl === undefined)("Provider settings against real Postg
       base_url: string;
       last_test_outcome: string;
       last_test_reason: string | null;
+      models: readonly string[];
     }>(
-      "SELECT base_url, last_test_outcome, last_test_reason FROM provider_configs WHERE provider = 'openai_compatible'",
+      "SELECT base_url, last_test_outcome, last_test_reason, models FROM provider_configs WHERE provider = 'openai_compatible'",
     );
     expect(configAfter.rows).toEqual([
       {
         base_url: "https://llm.fixture.test/v1",
         last_test_outcome: "success",
         last_test_reason: null,
+        models: ["fixture-model"],
       },
     ]);
   });

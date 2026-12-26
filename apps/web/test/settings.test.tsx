@@ -18,6 +18,7 @@ function providerStatus(
     configured: false,
     stored: { fields: [], keyVersions: [], updatedAt: null },
     config: { baseUrl: null },
+    models: [],
     lastTest: null,
     capabilities: [],
     gaps: [],
@@ -95,7 +96,7 @@ function readySettings(): ProviderSettingsResponse {
         id: "openai_compatible",
         name: "OpenAI-compatible",
         category: "ai",
-        description: "Placeholder OpenAI-compatible endpoint; AI features arrive in Ticket 40.",
+        description: "Custom OpenAI-compatible AI endpoint (BYOK).",
         credentialFields: [
           { name: "api_key", label: "API key", description: "API key sent as a Bearer token.", required: true },
         ],
@@ -108,21 +109,27 @@ function readySettings(): ProviderSettingsResponse {
           },
         ],
         testable: true,
-        state: "missing_credentials",
-        configured: false,
+        state: "configured",
+        configured: true,
         config: { baseUrl: "https://llm.example.test/v1" },
+        models: ["chartheart-fixture-model"],
+        stored: {
+          fields: ["api_key"],
+          keyVersions: [1],
+          updatedAt: "2026-12-25T10:00:00.000Z",
+        },
         capabilities: [
           {
             id: "openai_compatible_ai",
             label: "OpenAI-compatible AI endpoint",
-            state: "gap",
-            note: "AI chat and Daily Brief arrive in Ticket 40.",
+            state: "available",
+            note: "Quant chat uses the configured endpoint and models discovered by Test connection.",
             assetClasses: [],
             delayTier: null,
             historyDepth: null,
           },
         ],
-        gaps: ["OpenAI-compatible API key is not configured."],
+        gaps: [],
       }),
     ],
   };
@@ -172,6 +179,9 @@ describe("Provider settings view", () => {
     expect(html).toContain("Stored encrypted; existing values are never displayed");
     expect(html).toContain('for="openai_compatible-base_url"');
     expect(html).toContain('aria-label="OpenAI-compatible Base URL"');
+    expect(html).toContain('data-testid="provider-openai_compatible-models"');
+    expect(html).toContain("chartheart-fixture-model");
+    expect(html).toContain("Replace credentials");
     expect(html).toContain("Save credentials");
     expect(html).toContain("Test connection");
     const coinbaseCard =
@@ -405,6 +415,65 @@ describe("Provider settings view", () => {
     expect(html).toContain("Delete credentials");
     expect(html).not.toContain("Masked");
     expect(html).not.toContain("•••");
+  });
+
+  it("renders config-only local AI providers with a Base URL form and Save configuration", () => {
+    const settings = readySettings();
+    const html = renderToStaticMarkup(
+      <SettingsPanel
+        settings={{
+          ...settings,
+          providers: [
+            ...settings.providers,
+            providerStatus({
+              id: "ollama",
+              name: "Ollama",
+              category: "ai",
+              authMode: "public",
+              description:
+                "Local-only Ollama inference via its OpenAI-compatible endpoint.",
+              configFields: [
+                {
+                  name: "base_url",
+                  label: "Base URL",
+                  required: true,
+                  placeholder: "http://host.docker.internal:11434/v1",
+                },
+              ],
+              testable: true,
+              state: "missing_configuration",
+              configured: false,
+              capabilities: [
+                {
+                  id: "local_ai",
+                  label: "Local-only Quant chat with Ollama",
+                  state: "gap",
+                  note: "Local-only Quant chat models.",
+                  assetClasses: [],
+                  delayTier: null,
+                  historyDepth: null,
+                },
+              ],
+              gaps: ["Ollama Base URL is not configured."],
+            }),
+          ],
+        }}
+        drafts={{ ollama: { base_url: "" } }}
+        pending={null}
+        notice={null}
+        error={null}
+        onDraftChange={noop}
+        onSave={noop}
+        onDelete={noop}
+        onTest={noop}
+      />,
+    );
+    expect(html).toContain('data-provider="ollama"');
+    expect(html).toContain('for="ollama-base_url"');
+    expect(html).toContain('aria-label="Ollama Base URL"');
+    expect(html).toContain("Save configuration");
+    expect(html).toContain("No API key or secret is required");
+    expect(html).toContain("Missing configuration");
   });
 
   it("renders a loading state before provider settings resolve", () => {

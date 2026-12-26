@@ -43,6 +43,7 @@ export interface SaveProviderSecretsInput {
 export interface ProviderConfigRecord {
   readonly provider: string;
   readonly baseUrl: string | null;
+  readonly models: readonly string[];
   readonly lastTestOutcome: ProviderTestOutcome | null;
   readonly lastTestReason: ProviderTestReason | null;
   readonly lastTestedAt: string | null;
@@ -54,6 +55,13 @@ export interface RecordProviderTestInput {
   readonly outcome: ProviderTestOutcome;
   readonly reason: ProviderTestReason | null;
   readonly testedAt: string;
+  readonly models?: readonly string[];
+}
+
+export interface SaveProviderConfigInput {
+  readonly provider: string;
+  readonly baseUrl: string;
+  readonly now: string;
 }
 
 export interface SecretVaultStore {
@@ -61,6 +69,9 @@ export interface SecretVaultStore {
   getProviderSecrets(provider: string): Promise<readonly StoredVaultSecret[]>;
   saveProviderSecrets(
     input: SaveProviderSecretsInput,
+  ): Promise<{ readonly replaced: boolean }>;
+  saveProviderConfig(
+    input: SaveProviderConfigInput,
   ): Promise<{ readonly replaced: boolean }>;
   deleteProviderSecrets(provider: string, now: string): Promise<number>;
   listProviderConfigs(): Promise<readonly ProviderConfigRecord[]>;
@@ -82,6 +93,7 @@ interface SecretRow {
 interface ConfigRow {
   provider: string;
   base_url: string | null;
+  models: unknown;
   last_test_outcome: string | null;
   last_test_reason: string | null;
   last_tested_at: Date | string | null;
@@ -133,10 +145,18 @@ function mapSecretMetadata(row: SecretRow): VaultSecretMetadata {
   };
 }
 
+function toModels(value: unknown): readonly string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter((entry): entry is string => typeof entry === "string");
+}
+
 function mapConfigRow(row: ConfigRow): ProviderConfigRecord {
   return {
     provider: row.provider,
     baseUrl: row.base_url,
+    models: toModels(row.models),
     lastTestOutcome: toTestOutcome(row.last_test_outcome),
     lastTestReason: toTestReason(row.last_test_reason),
     lastTestedAt: toIsoOrNull(row.last_tested_at),
@@ -176,6 +196,7 @@ const SECRET_COLUMNS = `
 const CONFIG_COLUMNS = `
   provider,
   base_url,
+  models,
   last_test_outcome,
   last_test_reason,
   last_tested_at,
@@ -245,6 +266,7 @@ export function createPostgresSecretVaultStore(pool: Pool): SecretVaultStore {
         const updated = await client.query(
           `UPDATE provider_configs
            SET base_url = CASE WHEN $2::boolean THEN $3 ELSE base_url END,
+               models = '[]'::jsonb,
                last_test_outcome = NULL,
                last_test_reason = NULL,
                last_tested_at = NULL,
@@ -259,11 +281,42 @@ export function createPostgresSecretVaultStore(pool: Pool): SecretVaultStore {
         );
         if ((updated.rowCount ?? 0) === 0 && configProvided) {
           await client.query(
-            `INSERT INTO provider_configs (provider, base_url, updated_at)
-             VALUES ($1, $2, $3)`,
+            `INSERT INTO provider_configs (provider, base_url, models, updated_at)
+             VALUES ($1, $2, '[]'::jsonb, $3)`,
             [input.provider, input.configBaseUrl ?? null, input.now],
           );
         }
+        return { replaced };
+      });
+    },
+
+    async saveProviderConfig(
+      input: SaveProviderConfigInput,
+    ): Promise<{ readonly replaced: boolean }> {
+      return withTransaction(pool, async (client) => {
+        const existing = await client.query<{ provider: string }>(
+          `SELECT provider
+           FROM provider_configs
+           WHERE provider = $1
+           FOR UPDATE`,
+          [input.provider],
+        );
+        const replaced = existing.rowCount !== null && existing.rowCount > 0;
+        await client.query(
+          `INSERT INTO provider_configs (
+             provider, base_url, models, last_test_outcome, last_test_reason,
+             last_tested_at, updated_at
+           )
+           VALUES ($1, $2, '[]'::jsonb, NULL, NULL, NULL, $3)
+           ON CONFLICT (provider) DO UPDATE SET
+             base_url = EXCLUDED.base_url,
+             models = '[]'::jsonb,
+             last_test_outcome = NULL,
+             last_test_reason = NULL,
+             last_tested_at = NULL,
+             updated_at = EXCLUDED.updated_at`,
+          [input.provider, input.baseUrl, input.now],
+        );
         return { replaced };
       });
     },
@@ -276,7 +329,8 @@ export function createPostgresSecretVaultStore(pool: Pool): SecretVaultStore {
         );
         await client.query(
           `UPDATE provider_configs
-           SET last_test_outcome = NULL,
+           SET models = '[]'::jsonb,
+               last_test_outcome = NULL,
                last_test_reason = NULL,
                last_tested_at = NULL,
                updated_at = $2
@@ -310,20 +364,29 @@ export function createPostgresSecretVaultStore(pool: Pool): SecretVaultStore {
     async recordProviderTest(
       input: RecordProviderTestInput,
     ): Promise<ProviderConfigRecord> {
+      const modelsJson =
+        input.models === undefined ? null : JSON.stringify([...input.models]);
       const result = await pool.query<ConfigRow>(
         `INSERT INTO provider_configs (
-           provider, base_url, last_test_outcome, last_test_reason,
+           provider, base_url, models, last_test_outcome, last_test_reason,
            last_tested_at, updated_at
          )
-         VALUES ($1, NULL, $2, $3, $4, $4)
+         VALUES ($1, NULL, COALESCE($5::jsonb, '[]'::jsonb), $2, $3, $4, $4)
          ON CONFLICT (provider)
          DO UPDATE SET
+           models = COALESCE($5::jsonb, provider_configs.models),
            last_test_outcome = EXCLUDED.last_test_outcome,
            last_test_reason = EXCLUDED.last_test_reason,
            last_tested_at = EXCLUDED.last_tested_at,
            updated_at = EXCLUDED.updated_at
          RETURNING ${CONFIG_COLUMNS}`,
-        [input.provider, input.outcome, input.reason, input.testedAt],
+        [
+          input.provider,
+          input.outcome,
+          input.reason,
+          input.testedAt,
+          modelsJson,
+        ],
       );
       const row = result.rows[0];
       if (row === undefined) {
