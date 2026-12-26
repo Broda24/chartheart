@@ -624,7 +624,13 @@ test("explicit model selection streams over SSE, survives reload with provider m
           .getPropertyValue("--bg")
           .trim();
       });
-      expect(bodyBackground).toBe(theme === "dark" ? "#131722" : "#ffffff");
+      const normalizedBackground =
+        bodyBackground.toLowerCase() === "#fff"
+          ? "#ffffff"
+          : bodyBackground.toLowerCase();
+      expect(normalizedBackground).toBe(
+        theme === "dark" ? "#131722" : "#ffffff",
+      );
     }
   }
 
