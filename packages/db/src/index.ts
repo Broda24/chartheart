@@ -73,11 +73,21 @@ export {
   type RotateVaultSecretsOptions,
   type RotateVaultSecretsResult,
   type SaveEncryptedSecretInput,
+  type SaveProviderConfigInput,
   type SaveProviderSecretsInput,
   type SecretVaultStore,
   type StoredVaultSecret,
   type VaultSecretMetadata,
 } from "./vault.js";
+
+export {
+  createPostgresQuantChatStore,
+  type AppendQuantMessageInput,
+  type CreateQuantThreadInput,
+  type QuantChatStore,
+  type QuantMessageRecord,
+  type QuantThreadRecord,
+} from "./quant-chat.js";
 
 export {
   createPostgresMacroCacheStore,

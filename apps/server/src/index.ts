@@ -9,6 +9,7 @@ import type {
   AuthStore,
   ChartLayoutStore,
   ChartWorkspaceStore,
+  QuantChatStore,
   SecretVaultStore,
   WatchlistStore,
 } from "@chartheart/db";
@@ -32,6 +33,9 @@ import { registerMarketDataRoutes } from "./marketdata/routes.js";
 import type { MarketDataService } from "./marketdata/service.js";
 import { isPinetsProxyPath, registerPinetsRoutes } from "./pinets/routes.js";
 import type { ProviderTransport } from "./providers.js";
+import { registerQuantRoutes } from "./quant/routes.js";
+import { QuantChatService } from "./quant/service.js";
+import type { QuantModelFactory } from "./quant/models.js";
 import { ProviderSettingsService, registerSettingsRoutes } from "./settings.js";
 
 export const SERVER_SERVICE_ID = "app" as const;
@@ -69,6 +73,28 @@ export type {
   ProviderConnectionTestResult,
 } from "./provider/index.js";
 export { MarketDataService } from "./marketdata/service.js";
+export {
+  QUANT_CHAT_SYSTEM_PROMPT,
+  QuantChatService,
+  type QuantChatServiceOptions,
+  type QuantStreamResult,
+  type QuantUiMessage,
+} from "./quant/service.js";
+export {
+  QuantModelSetupError,
+  buildQuantModelCatalog,
+  createAiSdkModelFactory,
+  resolveQuantModelSelection,
+  type QuantModelFactory,
+  type QuantModelFactoryInput,
+  type ResolvedQuantModelSelection,
+} from "./quant/models.js";
+export {
+  QuantHttpError,
+  sanitizeQuantProviderError,
+  type QuantProviderErrorCode,
+  type SanitizedQuantProviderError,
+} from "./quant/errors.js";
 export type {
   ChartHistoryLookup,
   ChartHistoryRequestOptions,
@@ -127,6 +153,8 @@ export interface BuildServerOptions {
   readonly watchlistStore?: WatchlistStore;
   readonly chartWorkspaceStore?: ChartWorkspaceStore;
   readonly chartLayoutStore?: ChartLayoutStore;
+  readonly quantChatStore?: QuantChatStore;
+  readonly quantModelFactory?: QuantModelFactory;
   readonly marketDataService?: MarketDataService;
   readonly pinetsAddonUrl?: string;
   readonly pinetsAddonTimeoutMs?: number;
@@ -241,6 +269,20 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
       clock,
       logger,
     });
+  }
+
+  if (options.quantChatStore !== undefined) {
+    const quantChatService = new QuantChatService({
+      store: options.quantChatStore,
+      settingsService,
+      auditStore: options.auditStore,
+      clock,
+      logger,
+      ...(options.quantModelFactory === undefined
+        ? {}
+        : { modelFactory: options.quantModelFactory }),
+    });
+    registerQuantRoutes(app, { service: quantChatService, logger });
   }
 
   if (options.marketDataService !== undefined && options.watchlistStore !== undefined) {

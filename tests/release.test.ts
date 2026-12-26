@@ -408,6 +408,7 @@ describe("release Compose stack", () => {
     expect(base.services["pinets-worker"]?.profiles).toEqual(["pinets"]);
     expect(releaseText).not.toContain("compose.e2e");
     expect(releaseText).not.toContain("coinbase-fixture");
+    expect(releaseText).not.toContain("ai-fixture");
     expect(releaseText).toContain("https://api.coinbase.com");
   });
 

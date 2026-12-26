@@ -1,7 +1,8 @@
 # Test/E2E-only override. Never use this file for production deployments.
-# It adds a deterministic Coinbase public endpoint fixture on the core network
-# and points the app's Coinbase adapter at it. The production compose.yaml
-# default remains the official https://api.coinbase.com endpoint.
+# It adds deterministic Coinbase/macro endpoint fixtures and a deterministic
+# OpenAI-compatible AI provider fixture (ai-fixture) on the core network.
+# The production compose.yaml defaults remain the official provider endpoints;
+# no AI fixture or test base URL exists in production Compose.
 services:
   coinbase-fixture:
     image: node:26-alpine
@@ -55,6 +56,33 @@ services:
     memswap_limit: 128m
     stop_grace_period: 5s
 
+  ai-fixture:
+    image: node:26-alpine
+    restart: "no"
+    command: ["node", "/fixture/ai-fixture-server.mjs"]
+    environment:
+      PORT: "8080"
+      FIXTURE_CHUNK_DELAY_MS: "20"
+    volumes:
+      - ./scripts/ai-fixture-server.mjs:/fixture/ai-fixture-server.mjs:ro
+    ports:
+      - "127.0.0.1:${CHARTHEART_AI_FIXTURE_PORT:-18083}:8080"
+    networks:
+      - core
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8080/__fixture/state').then((response) => { if (!response.ok) process.exit(1); }).catch(() => process.exit(1))"
+      interval: 1s
+      timeout: 2s
+      retries: 20
+      start_period: 2s
+    mem_limit: 128m
+    memswap_limit: 128m
+    stop_grace_period: 5s
+
   app:
     environment:
       CHARTHEART_COINBASE_BASE_URL: http://coinbase-fixture:8080
@@ -82,4 +110,6 @@ services:
       coinbase-fixture:
         condition: service_healthy
       macro-fixture:
+        condition: service_healthy
+      ai-fixture:
         condition: service_healthy

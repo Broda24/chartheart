@@ -94,6 +94,34 @@ describe("expand/contract migration plan", () => {
     expect(contract?.sql).toMatch(/chart_layouts_timestamps_check/);
   });
 
+  it("describes the versioned 0014/0015 Quant chat and provider model migrations", () => {
+    const expand = MIGRATIONS.find(
+      (migration) => migration.id === "0014_expand_quant_chat",
+    );
+    const contract = MIGRATIONS.find(
+      (migration) => migration.id === "0015_contract_quant_chat",
+    );
+    expect(expand?.phase).toBe("expand");
+    expect(expand?.sql).toMatch(/CREATE TABLE IF NOT EXISTS quant_threads/);
+    expect(expand?.sql).toMatch(/operator_email text NOT NULL REFERENCES admin_users/);
+    expect(expand?.sql).toMatch(/CREATE TABLE IF NOT EXISTS quant_messages/);
+    expect(expand?.sql).toMatch(/message_index integer NOT NULL/);
+    expect(expand?.sql).toMatch(/document json NOT NULL/);
+    expect(expand?.sql).toMatch(/UNIQUE \(thread_id, message_index\)/);
+    expect(expand?.sql).toMatch(
+      /ALTER TABLE provider_configs\s+ADD COLUMN IF NOT EXISTS models jsonb NOT NULL DEFAULT '\[\]'::jsonb/,
+    );
+    expect(expand?.sql).toMatch(/quant_threads_operator_updated_idx/);
+    expect(expand?.sql).toMatch(/quant_messages_thread_index_idx/);
+    expect(contract?.phase).toBe("contract");
+    expect(contract?.sql).toMatch(/quant_threads_operator_email_check/);
+    expect(contract?.sql).toMatch(/quant_threads_title_check/);
+    expect(contract?.sql).toMatch(/quant_messages_document_check/);
+    expect(contract?.sql).toMatch(/quant_messages_role_check/);
+    expect(contract?.sql).toMatch(/provider_configs_models_check/);
+    expect(contract?.sql).toMatch(/quant_messages_timestamps_check/);
+  });
+
   it("plans only migrations that are not yet recorded", () => {
     const allIds = MIGRATIONS.map((migration) => migration.id);
     expect(planMigrations(new Set()).map((migration) => migration.id)).toEqual(allIds);

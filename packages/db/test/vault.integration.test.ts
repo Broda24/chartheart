@@ -240,6 +240,7 @@ describe.skipIf(databaseUrl === undefined)("Postgres Secret Vault, rotation and 
     expect(recorded).toEqual({
       provider: "openai_compatible",
       baseUrl: "https://llm.fixture.test/v1",
+      models: [],
       lastTestOutcome: "failed",
       lastTestReason: "invalid_credentials",
       lastTestedAt: "2026-12-25T10:07:00.000Z",
@@ -256,6 +257,7 @@ describe.skipIf(databaseUrl === undefined)("Postgres Secret Vault, rotation and 
     const clearedConfig = await store.getProviderConfig("openai_compatible");
     expect(clearedConfig).toMatchObject({
       baseUrl: "https://llm.fixture.test/v1",
+      models: [],
       lastTestOutcome: null,
       lastTestReason: null,
       lastTestedAt: null,

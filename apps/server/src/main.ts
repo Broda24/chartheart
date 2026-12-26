@@ -6,6 +6,7 @@ import {
   createPostgresChartLayoutStore,
   createPostgresChartWorkspaceStore,
   createPostgresMacroCacheStore,
+  createPostgresQuantChatStore,
   createPostgresSecretVaultStore,
   createPostgresWatchlistStore,
   runMigrations,
@@ -26,6 +27,7 @@ import {
 } from "./marketdata/config.js";
 import { MarketDataService } from "./marketdata/service.js";
 import { createFetchProviderTransport } from "./providers.js";
+import { createAiSdkModelFactory } from "./quant/models.js";
 
 function formatConfigError(error: unknown): string {
   if (
@@ -113,6 +115,7 @@ async function main(): Promise<void> {
   const watchlistStore = createPostgresWatchlistStore(pool);
   const chartWorkspaceStore = createPostgresChartWorkspaceStore(pool);
   const chartLayoutStore = createPostgresChartLayoutStore(pool);
+  const quantChatStore = createPostgresQuantChatStore(pool);
   const providerTransport = createFetchProviderTransport();
   const macroService = new MacroRegimeService({
     endpoints: macroConfig.endpoints,
@@ -164,6 +167,8 @@ async function main(): Promise<void> {
     watchlistStore,
     chartWorkspaceStore,
     chartLayoutStore,
+    quantChatStore,
+    quantModelFactory: createAiSdkModelFactory(),
     marketDataService,
     chartStreamPollIntervalMs: config.chartStreamPollIntervalMs,
     chartStreamLookaheadMs: config.chartStreamLookaheadMs,

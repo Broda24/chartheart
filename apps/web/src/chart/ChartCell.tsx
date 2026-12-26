@@ -166,6 +166,8 @@ export interface ChartCellProps {
   readonly workspace: ChartWorkspaceState;
   readonly theme: ChartTheme;
   readonly feedHub: ChartFeedHub;
+  readonly quantOpen?: boolean;
+  readonly onToggleQuant?: () => void;
   readonly saveState: ChartWorkspaceSaveState;
   readonly persistenceNotice: ChartWorkspacePersistenceNotice | null;
   readonly toolbarHost: HTMLElement | null;
@@ -192,6 +194,8 @@ export function ChartCell({
   workspace,
   theme,
   feedHub,
+  quantOpen = false,
+  onToggleQuant,
   saveState,
   persistenceNotice,
   toolbarHost,
@@ -535,6 +539,8 @@ export function ChartCell({
       streamState={streamState}
       controls={controlsFor(display)}
       workspace={workspaceForCell}
+      quantOpen={quantOpen}
+      {...(onToggleQuant === undefined ? {} : { onToggleQuant })}
       saveState={saveState}
       persistenceNotice={persistenceNotice}
       {...(csrfToken === undefined ? {} : { csrfToken })}

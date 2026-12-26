@@ -265,9 +265,11 @@ describe("provider settings API and vault boundaries", () => {
         "fear_greed",
         "fed_h10",
         "ollama",
+        "opencode_go",
         "openai_compatible",
         "rss",
         "treasury",
+        "vllm",
       ].sort(),
     );
     expect(byId.coinbase).toMatchObject({
@@ -336,8 +338,30 @@ describe("provider settings API and vault boundaries", () => {
         true,
       );
     }
-    expect(byId.ollama).toMatchObject({ authMode: "public", state: "available" });
+    expect(byId.ollama).toMatchObject({
+      authMode: "public",
+      state: "missing_configuration",
+      configured: false,
+      testable: true,
+      configFields: [{ name: "base_url", required: true }],
+    });
+    expect(byId.ollama?.capabilities[0]).toMatchObject({
+      id: "local_ai",
+      state: "gap",
+    });
+    expect(byId.vllm).toMatchObject({
+      authMode: "optional_key",
+      state: "missing_configuration",
+      configured: false,
+      testable: true,
+    });
     expect(byId.deepseek).toMatchObject({
+      state: "missing_credentials",
+      configured: false,
+      credentialFields: [{ name: "api_key", label: "API key", required: true }],
+      models: [],
+    });
+    expect(byId.opencode_go).toMatchObject({
       state: "missing_credentials",
       configured: false,
       credentialFields: [{ name: "api_key", label: "API key", required: true }],
@@ -569,6 +593,7 @@ describe("provider settings API and vault boundaries", () => {
       id: "openai_compatible",
       state: "configured",
       config: { baseUrl: "https://llm.fixture.test/v1" },
+      models: [],
     });
 
     const test = await harness.app.inject({
@@ -577,7 +602,19 @@ describe("provider settings API and vault boundaries", () => {
       headers: authHeaders(harness),
       payload: {},
     });
-    expect(providerTestResponseSchema.parse(test.json()).result.outcome).toBe("success");
+    const testBody = providerTestResponseSchema.parse(test.json());
+    expect(testBody.result.outcome).toBe("success");
+    expect(testBody.provider.models).toEqual(["chartheart-fixture-model"]);
+    const settingsAfterTest = await harness.app.inject({
+      method: "GET",
+      url: "/api/settings/providers",
+      headers: { cookie: harness.cookie },
+    });
+    expect(
+      providerSettingsResponseSchema
+        .parse(settingsAfterTest.json())
+        .providers.find((entry) => entry.id === "openai_compatible")?.models,
+    ).toEqual(["chartheart-fixture-model"]);
     expect(requests[0]).toEqual({
       url: "https://llm.fixture.test/v1/models",
       method: "GET",
@@ -636,6 +673,82 @@ describe("provider settings API and vault boundaries", () => {
     expect(JSON.stringify(audit)).not.toContain(apiKey);
   });
 
+  it("saves config-only local providers and discovers models through Test connection", async () => {
+    const requests: ProviderHttpRequest[] = [];
+    const transport: ProviderTransport = {
+      async request(input): Promise<ProviderHttpResponse> {
+        requests.push(input);
+        return {
+          status: 200,
+          body: {
+            object: "list",
+            data: [{ id: "local-ollama-model", object: "model" }],
+          },
+        };
+      },
+    };
+    const harness = await createHarness({ transport });
+    const missingConfig = await harness.app.inject({
+      method: "POST",
+      url: "/api/settings/providers/ollama/test",
+      headers: authHeaders(harness),
+      payload: {},
+    });
+    expect(missingConfig.statusCode).toBe(200);
+    expect(providerTestResponseSchema.parse(missingConfig.json()).result).toMatchObject({
+      outcome: "failed",
+      reason: "missing_configuration",
+    });
+    const rejectedCredentials = await harness.app.inject({
+      method: "PUT",
+      url: "/api/settings/providers/ollama/credentials",
+      headers: authHeaders(harness),
+      payload: { credentials: { api_key: syntheticSecret("ollama-unused") } },
+    });
+    expect(rejectedCredentials.statusCode).toBe(400);
+    expect(rejectedCredentials.json()).toMatchObject({
+      error: { code: "provider_not_configurable" },
+    });
+
+    const save = await harness.app.inject({
+      method: "PUT",
+      url: "/api/settings/providers/ollama/credentials",
+      headers: authHeaders(harness),
+      payload: { config: { base_url: "http://ollama.fixture.test:11434/v1/" } },
+    });
+    expect(save.statusCode).toBe(200);
+    const saved = providerSaveResponseSchema.parse(save.json());
+    expect(saved.provider).toMatchObject({
+      id: "ollama",
+      state: "available",
+      configured: true,
+      config: { baseUrl: "http://ollama.fixture.test:11434/v1" },
+      models: [],
+    });
+    expect(saved.result).toMatchObject({ outcome: "replaced", fields: [] });
+    expect(harness.auditStore.snapshotEvents().at(-1)).toMatchObject({
+      action: "provider.configuration.saved",
+      provider: "ollama",
+      outcome: "replaced",
+    });
+
+    const test = await harness.app.inject({
+      method: "POST",
+      url: "/api/settings/providers/ollama/test",
+      headers: authHeaders(harness),
+      payload: {},
+    });
+    expect(test.statusCode).toBe(200);
+    const tested = providerTestResponseSchema.parse(test.json());
+    expect(tested.result.outcome).toBe("success");
+    expect(tested.provider.models).toEqual(["local-ollama-model"]);
+    expect(requests.at(-1)).toEqual({
+      url: "http://ollama.fixture.test:11434/v1/models",
+      method: "GET",
+      headers: { accept: "application/json" },
+    });
+  });
+
   it("rejects invalid provider input without echoing values or touching the vault", async () => {
     const harness = await createHarness();
     const secret = syntheticSecret("input-secret");
@@ -670,16 +783,6 @@ describe("provider settings API and vault boundaries", () => {
     expect(publicSave.statusCode).toBe(400);
     expect(publicSave.json()).toMatchObject({
       error: { code: "provider_not_configurable" },
-    });
-    const untestable = await harness.app.inject({
-      method: "POST",
-      url: "/api/settings/providers/ollama/test",
-      headers: authHeaders(harness),
-      payload: {},
-    });
-    expect(untestable.statusCode).toBe(400);
-    expect(untestable.json()).toMatchObject({
-      error: { code: "provider_not_testable" },
     });
     const unknown = await harness.app.inject({
       method: "GET",

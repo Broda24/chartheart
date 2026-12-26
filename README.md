@@ -6,18 +6,20 @@ auditable AI Quant without order execution. This repository holds the pnpm
 TypeScript monorepo that will deliver the Docker Compose stack milestone by
 milestone.
 
-> **Status:** **v0.3.0 M2 Chart Workspace release candidate** (tag, final CI
-> evidence, immutable GHCR digests and GitHub Release publication are
-> finalized by the orchestrator after integration; see
-> [`docs/releases/v0.3.0.md`](docs/releases/v0.3.0.md)). M2 adds the lazy Vela™
-> chart workspace with validated Coinbase/Alpaca bridges, live SSE, cross-market
-> search, indicators/drawings/object tree, Watchlist/Data Window/News panels,
+> **Status:** **v0.3.0 M2 Chart Workspace released; M3 Quant foundation in
+> progress** (ticket 40 adds the AI SDK 7 BYOK provider registry, validated
+> persistent Quant chat, SSE streaming and Quant panel UI; v0.4.0 release
+> gates remain for later M3 tickets). M2 adds the lazy Vela™ chart workspace
+> with validated Coinbase/Alpaca bridges, live SSE, cross-market search,
+> indicators/drawings/object tree, Watchlist/Data Window/News panels,
 > per-Operator Postgres workspace persistence, 2×2 multi-chart grid with shared
 > feed and named saved layouts, and the optional **AGPL-3.0-only PineTS
 > add-on** (`addons/pinets`, separate `pinets-worker` image/profile disabled
 > by default, opt-in browser `PineWorkerEngine` preview with sample Pine v6
 > EMA indicator/strategy markers, self-hosted worker under `worker-src 'self'`,
-> strict license/SBOM separation and separate SPDX SBOM).
+> strict license/SBOM separation and separate SPDX SBOM). See
+> [`docs/releases/v0.3.0.md`](docs/releases/v0.3.0.md) for the M2 release
+> record.
 >
 > **v0.2.0 M1 Market Pulse released** on 2026-12-25
 > ([GitHub Release v0.2.0](https://github.com/Broda24/chartheart/releases/tag/v0.2.0),
@@ -275,15 +277,18 @@ run and to `/login` otherwise; `/health` stays public.
   keyless public Coinbase, US Treasury FiscalData, Fed H.10, official Federal
   Reserve RSS, Alternative.me Fear & Greed and Deribit (DVOL/funding); BYOK
   Alpaca; optional-key BLS and BEA (keyless access still works with lower
-  public limits); and placeholder DeepSeek, OpenAI-compatible and Ollama AI
-  providers with explicit capability gaps. Every card shows its state/auth
-  mode/category, capability metadata (asset classes, live/delayed/EOD delay
-  tier, history depth), test-connection action and visible key-missing or
-  capability gaps. Responses/UI show only status, metadata (stored field names,
-  key versions, timestamps) and validation results — never stored secret
-  values. Use **Save/Replace credentials**, **Test connection** (deterministic
-  provider-contract fixtures in tests; no live external network) and **Delete
-  credentials**. Connection tests normalize `invalid_credentials`,
+  public limits); and the AI providers DeepSeek, OpenCode Go, OpenAI-compatible
+  (BYOK) plus local-only Ollama (public config) and vLLM (optional key) with
+  explicit capability gaps. Every card shows its state/auth mode/category,
+  capability metadata (asset classes, live/delayed/EOD delay tier, history
+  depth), test-connection action and visible key-missing or capability gaps;
+  configured providers also show models discovered from the provider's
+  `/models` list. Responses/UI show only status, metadata (stored field names,
+  key versions, timestamps, model IDs) and validation results — never stored
+  secret values. Use **Save/Replace credentials** (or **Save configuration**
+  for config-only local providers), **Test connection** (deterministic
+  provider-contract fixtures in tests; no live external network in CI) and
+  **Delete credentials**. Connection tests normalize `invalid_credentials`,
   `rate_limited`, `provider_unavailable`, `invalid_response`, `network_error`
   and `timeout` failures and return retry guidance (`Retry-After` seconds for
   rate limits); the UI displays the guidance separately from provider gaps.
@@ -317,6 +322,82 @@ run and to `/login` otherwise; `/health` stays public.
   provider, outcome, safe reason/key-version/field names — never secret values
   or raw provider payloads. An Admin audit viewer/export/retention UI is a later
   ticket.
+
+### AI provider registry, BYOK Quant chat and Quant panel (M3 foundation)
+
+Ticket 40 adds the Quant chat foundation on **Vercel AI SDK 7** (`ai@7.1.20`,
+`@ai-sdk/deepseek@3.0.105`, `@ai-sdk/openai-compatible@3.0.112`, exact pins)
+with explicit provider instances and no Vercel AI Gateway default:
+
+- **AI providers & BYOK settings**: `deepseek` (direct `@ai-sdk/deepseek`,
+  API key required, optional Base URL), `opencode_go` (optional OpenAI-compatible
+  endpoint with API key and a stable `x-opencode-session` per chat thread),
+  `openai_compatible` (Base URL + API key required), `ollama` (local-only
+  public provider with required OpenAI-compatible Base URL) and `vllm`
+  (local-only provider with required Base URL and optional API key). Keys are
+  encrypted in the existing AES-256-GCM Secret Vault and decrypted only in the
+  server process for the outgoing provider call; Settings shows only status,
+  models and validation metadata. **Test connection** calls `/models` (or the
+  provider Base URL override) and persists discovered model IDs in
+  `provider_configs.models` (`0014_expand_quant_chat` /
+  `0015_contract_quant_chat`); missing/invalid keys and missing configuration
+  produce explicit provider gaps/errors. Config-only saves update Base URLs
+  without touching stored vault secrets and emit
+  `provider.configuration.saved`.
+- **Model selection & routing**: the Quant panel model pill offers **Auto**
+  (first usable configured provider in priority DeepSeek → OpenCode Go → Ollama
+  → vLLM → OpenAI-compatible), **Local-only** (only Ollama/vLLM; never falls
+  back to a cloud provider) and explicit provider/model choices. DeepSeek and
+  OpenCode Go start with curated model defaults plus discovered models; custom
+  OpenAI-compatible/local providers use models discovered by Test connection.
+  A provider failure produces an explicit sanitized error and stops; there is
+  no silent provider switch or fallback. Assistant messages render provider
+  label, model, selection mode and local badge in their header.
+- **Quant panel UI**: the Quant is a toolbar toggle inside Charts (no
+  top-level nav tab) that opens/closes the Quant panel to the left of the
+  chart. The panel renders loading, unavailable (naming Settings and the
+  missing provider dependency), welcome/empty, thread, streaming, error and
+  interrupted states with a model pill, composer (Enter send, Shift+Enter
+  newline, Stop), New thread action and accessible labels; it uses the dark/
+  light design tokens and fits 1366×768 and 1920×1080 without horizontal
+  overflow. No settings, audit or other chats are sent as model context, and
+  no order-execution tools exist.
+- **Persistent validated chat & SSE**: `quant_threads` and `quant_messages`
+  persist messages as AI SDK `UIMessage` documents (`json` column preserving
+  key order) with stable UUID message IDs and a typed
+  `data-quant-provider` data part plus strict metadata. Every incoming and
+  persisted message is validated with shared Zod schemas and AI SDK
+  `validateUIMessages`; invalid stored rows are skipped with an explicit
+  count. `GET /api/quant/chat` returns the latest thread, validated messages
+  and model catalog; `POST /api/quant/chat/threads` creates a new empty
+  thread; `POST /api/quant/chat` (Admin session, Origin/`Sec-Fetch-Site`/CSRF,
+  no-store) streams AI SDK UI message chunks over SSE
+  (`text/event-stream`, `x-vercel-ai-ui-message-stream: v1`, keep-alive),
+  persists the user and assistant messages with provider/model/status/usage
+  metadata, aborts the provider call on client disconnect and persists the
+  partial answer as `aborted`. Provider errors are mapped to fixed secret-free
+  messages; logs/audit (`quant.chat.completed` / `quant.chat.failed`, metadata
+  model/mode only) and API responses never contain API keys or raw chat text.
+- **Stub seam & tests**: `QuantChatService` takes an injectable
+  `QuantModelFactory` at the AI SDK model boundary. Server tests use
+  deterministic `MockLanguageModelV4` stubs for streaming, persistence,
+  routing, Auto/Local-only no-fallback, missing/invalid/vault-locked errors,
+  disconnect persistence, validation and secret redaction, plus real AI SDK
+  provider instances against a local OpenAI-compatible/DeepSeek HTTP fixture.
+  `compose.e2e.yaml` adds the test-only `ai-fixture` service
+  (`scripts/ai-fixture-server.mjs`) on the core network with localhost-only
+  control port (`CHARTHEART_AI_FIXTURE_PORT`, default 18083); production
+  `compose.yaml`/`compose.release.yaml` contain no AI fixture or test base
+  URLs. `e2e/charts-quant.spec.ts` covers unavailable state, Settings provider
+  configuration/config-only local providers, invalid-key errors, explicit SSE
+  streaming, reload persistence/stable IDs, provider/model metadata,
+  Local-only no-fallback, provider failure stop, both themes/viewports and no
+  secret or external-network leaks. Live provider calls remain optional manual
+  smoke tests.
+- **Migrations**: `0014_expand_quant_chat` creates `quant_threads`,
+  `quant_messages` and `provider_configs.models`; `0015_contract_quant_chat`
+  adds idempotent document/role/index/timestamp/model constraints. Existing
+  provider and chat data remain compatible (expand/contract).
 
 ### Coinbase live quote on minimal Market Pulse
 

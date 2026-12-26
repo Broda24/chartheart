@@ -219,9 +219,11 @@ jobs:
       E2E_VAULT_KEYRING_PATH: secrets/vault_keyring.json
       CHARTHEART_FIXTURE_PORT: "18080"
       CHARTHEART_MACRO_FIXTURE_PORT: "18081"
+      CHARTHEART_AI_FIXTURE_PORT: "18083"
       CHARTHEART_PINETS_ADDON_URL: http://pinets-worker:8090
       E2E_COINBASE_FIXTURE_URL: http://127.0.0.1:18080
       E2E_MACRO_FIXTURE_URL: http://127.0.0.1:18081
+      E2E_AI_FIXTURE_URL: http://127.0.0.1:18083
       E2E_STARTPAGE_BUDGET_MS: "2500"
     steps:
       - uses: actions/checkout@v7

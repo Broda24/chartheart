@@ -190,9 +190,20 @@ function ProviderCard({
     !providerLocked &&
     pending === null;
   const disableMutations = pending !== null || vaultLocked || providerLocked;
-  const saveLabel = hasStoredCredentials
-    ? "Replace credentials"
-    : "Save credentials";
+  const configOnlyProvider =
+    provider.credentialFields.length === 0 &&
+    provider.configFields.length > 0;
+  const hasConfig = (provider.config.baseUrl ?? "").length > 0;
+  const saveLabel =
+    provider.credentialFields.length > 0
+      ? hasStoredCredentials
+        ? "Replace credentials"
+        : "Save credentials"
+      : hasConfig
+        ? "Replace configuration"
+        : "Save configuration";
+  const hasForm =
+    provider.credentialFields.length > 0 || provider.configFields.length > 0;
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
@@ -277,6 +288,22 @@ function ProviderCard({
             {provider.config.baseUrl === null ? null : (
               <p className="small mono">Base URL: {provider.config.baseUrl}</p>
             )}
+            {provider.models.length > 0 ? (
+              <p
+                className="small"
+                data-testid={`provider-${provider.id}-models`}
+              >
+                Models:{" "}
+                <span className="mono">{provider.models.join(", ")}</span>
+              </p>
+            ) : provider.category === "ai" && provider.configured ? (
+              <p
+                className="hint"
+                data-testid={`provider-${provider.id}-models-empty`}
+              >
+                Run Test connection to discover available models.
+              </p>
+            ) : null}
             {provider.lastTest === null ? null : (
               <>
                 <p
@@ -360,7 +387,7 @@ function ProviderCard({
           </div>
         ) : null}
 
-        {provider.credentialFields.length === 0 ? (
+        {!hasForm ? (
           <>
             <p className="hint provider-public-note">
               No API key or secret is required for this provider.
@@ -371,6 +398,12 @@ function ProviderCard({
           </>
         ) : (
           <form className="provider-form" onSubmit={handleSubmit} noValidate>
+            {configOnlyProvider ? (
+              <p className="hint provider-public-note">
+                No API key or secret is required for this provider. Save the
+                local Base URL, then run Test connection to discover models.
+              </p>
+            ) : null}
             {provider.credentialFields.map((field) => {
               const inputId = `${provider.id}-${field.name}`;
               const hintId = `${inputId}-hint`;
@@ -431,8 +464,8 @@ function ProviderCard({
                   />
                   <p id={hintId} className="hint">
                     {field.required
-                      ? "Required HTTP(S) endpoint base URL; /models is appended for the connection test."
-                      : "Optional HTTP(S) endpoint base URL."}
+                      ? "Required HTTP(S) endpoint base URL (OpenAI-compatible /v1 root); /models is appended for the connection test."
+                      : "Optional HTTP(S) endpoint base URL override; leave empty to use the provider default."}
                   </p>
                 </div>
               );
@@ -446,7 +479,8 @@ function ProviderCard({
                 {pendingAction === "save" ? "Saving…" : saveLabel}
               </button>
               {testButton}
-              {hasStoredCredentials ? (
+              {hasStoredCredentials &&
+              provider.credentialFields.length > 0 ? (
                 <button
                   type="button"
                   className="btn btn-danger"
@@ -685,9 +719,13 @@ export function SettingsPage({
         }
         credentials[field.name] = value;
       }
+      const savingCredentials =
+        provider.credentialFields.length > 0 &&
+        Object.keys(credentials).length > 0;
       if (
         provider.credentialFields.length > 0 &&
-        Object.keys(credentials).length === 0
+        !savingCredentials &&
+        provider.configFields.length === 0
       ) {
         setError({
           providerId: provider.id,
@@ -702,7 +740,7 @@ export function SettingsPage({
       }
       let config: Record<string, string> | undefined;
       if (provider.configFields.length > 0) {
-        config = {};
+        const nextConfig: Record<string, string> = {};
         for (const field of provider.configFields) {
           const value = (providerDraft[field.name] ?? "").trim();
           if (field.required && value.length === 0) {
@@ -718,9 +756,19 @@ export function SettingsPage({
             return;
           }
           if (value.length > 0) {
-            config[field.name] = value;
+            nextConfig[field.name] = value;
           }
         }
+        if (Object.keys(nextConfig).length > 0) {
+          config = nextConfig;
+        }
+      }
+      if (!savingCredentials && config === undefined) {
+        setError({
+          providerId: provider.id,
+          message: `Enter a ${provider.credentialFields[0]?.label ?? provider.configFields[0]?.label ?? "credential or configuration value"} before saving ${provider.name}.`,
+        });
+        return;
       }
 
       setPending({ providerId: provider.id, action: "save" });
@@ -731,15 +779,17 @@ export function SettingsPage({
           provider.id,
           csrfToken,
           {
-            credentials,
+            ...(savingCredentials ? { credentials } : {}),
             ...(config === undefined ? {} : { config }),
           },
         );
         applyProviderUpdate(response.vault, response.provider, true);
+        const replacement =
+          response.result.outcome === "replaced" ? "replaced" : "saved";
         setNotice(
-          response.result.outcome === "replaced"
-            ? `${provider.name} credentials replaced.`
-            : `${provider.name} credentials saved.`,
+          savingCredentials
+            ? `${provider.name} credentials ${replacement}.`
+            : `${provider.name} configuration ${replacement}.`,
         );
       } catch (saveError) {
         if (saveError instanceof ApiError && saveError.code === "unauthenticated") {

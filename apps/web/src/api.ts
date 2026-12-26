@@ -90,6 +90,7 @@ export interface ProviderStatus {
     readonly updatedAt: string | null;
   };
   readonly config: { readonly baseUrl: string | null };
+  readonly models: readonly string[];
   readonly lastTest: ProviderLastTest | null;
   readonly capabilities: readonly ProviderCapability[];
   readonly gaps: readonly string[];
@@ -211,6 +212,10 @@ async function parseErrorResponse(response: Response): Promise<ApiError> {
     "request_failed",
     `Request failed with status ${response.status}`,
   );
+}
+
+export async function parseApiErrorResponse(response: Response): Promise<ApiError> {
+  return parseErrorResponse(response);
 }
 
 export async function requestJson(path: string, init: RequestInit): Promise<unknown> {
@@ -436,6 +441,7 @@ function parseProviderStatus(value: unknown): ProviderStatus | null {
       })
     : null;
   const gaps = parseStringArray(value.gaps);
+  const models = parseStringArray(value.models);
   if (
     typeof value.id !== "string" ||
     typeof value.name !== "string" ||
@@ -461,6 +467,7 @@ function parseProviderStatus(value: unknown): ProviderStatus | null {
     (value.stored.updatedAt !== null && typeof value.stored.updatedAt !== "string") ||
     !isRecord(value.config) ||
     (value.config.baseUrl !== null && typeof value.config.baseUrl !== "string") ||
+    models === null ||
     (value.lastTest !== null &&
       (!isRecord(value.lastTest) ||
         (value.lastTest.outcome !== "success" && value.lastTest.outcome !== "failed") ||
@@ -495,6 +502,7 @@ function parseProviderStatus(value: unknown): ProviderStatus | null {
       updatedAt: stored.updatedAt as string | null,
     },
     config: { baseUrl: config.baseUrl as string | null },
+    models,
     lastTest:
       lastTest === null
         ? null
