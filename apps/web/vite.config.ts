@@ -15,6 +15,9 @@ export default defineConfig({
       "@chartheart/shared/quant": fileURLToPath(
         new URL("../../packages/shared/src/quant.ts", import.meta.url),
       ),
+      "@chartheart/shared/daily-brief": fileURLToPath(
+        new URL("../../packages/shared/src/daily-brief.ts", import.meta.url),
+      ),
     },
   },
   build: {

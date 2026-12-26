@@ -488,6 +488,7 @@ describe("container build and CI smoke guards", () => {
     expect(e2e?.env?.E2E_AI_FIXTURE_URL).toBe("http://127.0.0.1:18083");
     expect(String(e2e?.env?.E2E_STARTPAGE_BUDGET_MS)).toBe("2500");
     expect(existsSync(join(repoRoot, "e2e", "charts-quant.spec.ts"))).toBe(true);
+    expect(existsSync(join(repoRoot, "e2e", "daily-brief.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "auth.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "settings.spec.ts"))).toBe(true);
     expect(existsSync(join(repoRoot, "e2e", "market-pulse.spec.ts"))).toBe(true);

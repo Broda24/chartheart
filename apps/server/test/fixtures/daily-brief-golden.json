@@ -1,0 +1,180 @@
+{
+  "schemaVersion": 1,
+  "snapshot": {
+    "snapshotHash": "28f65128897abc736e38de3f60772023ccd9f35659e7d931016c3e77bca3bfb7",
+    "snapshotId": "sha256:28f65128897abc736e38de3f60772023ccd9f35659e7d931016c3e77bca3bfb7",
+    "macroSnapshotId": "sha256:ec89914a78a6a78232041245be275823e35eb0f5ff1a4c6d75905f6d57367618",
+    "macroSnapshotHash": "ec89914a78a6a78232041245be275823e35eb0f5ff1a4c6d75905f6d57367618",
+    "macroComputedAt": "2026-12-25T10:00:00.000Z",
+    "macroRuleSetVersion": "1.0.0",
+    "macroStatus": "partial",
+    "macroScore": 60,
+    "macroLabel": "Risk-on",
+    "marketSnapshotHash": "1a386d4b5519a785ae20c6e33074fe6c612047d57fdf327ba5d6953cf317c850",
+    "marketTileCount": 6,
+    "marketReadyTileCount": 3,
+    "marketGapTileCount": 3
+  },
+  "revision": 1,
+  "status": "ready",
+  "title": "Market Pulse Daily Brief: Risk-on 60",
+  "markdown": "# AI Daily Brief\n\n## Macro-Regime-Score\n\nThe deterministic Macro-Regime-Score is **60 (Risk-on)** with status partial. Rule set v1.0.0, 3 of 5 inputs available (60% of 100% weight). The score is computed deterministically by the server and is explained here, never replaced by AI.\n\n### Macro inputs and weights\n\n- **Yield curve 2s10y** — validated value 0.42 percentage_points; per-input score 57; weight 25%; source US Treasury (treasury); freshness stale; as of 2026-12-24T00:00:00.000Z [C1].\n- **US Dollar (broad H.10)** — validated value -0.31 percent_change; per-input score 66; weight 20%; source Fed H.10 (fed_h10); freshness stale; as of 2026-12-24T00:00:00.000Z [C2].\n- **Realized volatility (20D)** — Gap: Realized volatility is unavailable: no validated US equity/ETF price history source is configured yet; the input is excluded from the weighted score. Weight 20%; this missing input is excluded from the weighted score and is not filled in.\n- **Market breadth** — Gap: Market breadth is unavailable: no validated US equity constituent price history source is configured yet; the input is excluded from the weighted score. Weight 20%; this missing input is excluded from the weighted score and is not filled in.\n- **Crypto sentiment (Fear & Greed)** — validated value 57 sentiment_index; per-input score 57; weight 15%; source Alternative.me Fear & Greed (fear_greed); freshness stale; as of 2026-12-24T00:00:00.000Z [C3].\n\n| Macro input | Weight | Validated value or gap | Per-input score |\n| --- | --- | --- | --- |\n| Yield curve 2s10y | 25% | 0.42 percentage_points | 57 |\n| US Dollar (broad H.10) | 20% | -0.31 percent_change | 66 |\n| Realized volatility (20D) | 20% | Gap | Gap |\n| Market breadth | 20% | Gap | Gap |\n| Crypto sentiment (Fear & Greed) | 15% | 57 sentiment_index | 57 |\n\n### Official macro readings\n\n- **US 10-year Treasury yield** — 4.18 percent; source US Treasury (treasury); freshness stale; as of 2026-12-24T00:00:00.000Z [C1].\n- **Broad US dollar index (H.10)** — 103.11 index; source Fed H.10 (fed_h10); freshness stale; as of 2026-12-24T00:00:00.000Z [C2].\n- **US CPI (CPI-U)** — 324.054 index; source BLS (bls); freshness stale; as of 2026-11-30T00:00:00.000Z [C4].\n- **US unemployment rate** — 4.2 percent; source BLS (bls); freshness stale; as of 2026-11-30T00:00:00.000Z [C4].\n- **US real GDP growth** — Gap: BEA unavailable: BEA API UserID is not configured; BEA national accounts are unavailable.\n- **BTC volatility index (DVOL)** — 52.75 index; source Deribit (deribit); freshness stale; as of 2026-12-24T00:00:00.000Z [C5].\n- **BTC perpetual funding (8h)** — 0.00125 percent_funding; source Deribit (deribit); freshness stale; as of 2026-12-24T00:00:00.000Z [C5].\n\n## Market snapshot\n\n- **US indices** — Gap: Alpaca US index data unavailable: Alpaca API key ID and API secret are not configured. Add them in Settings to load US equities.\n- **Crypto majors** — BTC-USD 96123.45, change 1.18%, source Coinbase (coinbase), freshness live, as of 2026-12-25T09:00:00.000Z [C6]; ETH-USD 3456.78, change 1.67%, source Coinbase (coinbase), freshness live, as of 2026-12-25T09:00:00.000Z [C6]; SOL-USD 174.50, change -3.06%, source Coinbase (coinbase), freshness live, as of 2026-12-25T09:00:00.000Z [C6]; XRP-USD 2.3456, change -2.27%, source Coinbase (coinbase), freshness live, as of 2026-12-25T09:00:00.000Z [C6].\n- **US 10Y yield** — US10Y 4.15%, source US Treasury (treasury), freshness delayed, as of 2026-12-24T00:00:00.000Z [C1].\n- **DXY proxy** — DXY_PROXY 121.35, source Federal Reserve H.10 (fed_h10), freshness delayed, as of 2026-12-24T00:00:00.000Z [C2].\n- **Realized volatility** — Gap: Realized volatility unavailable: Alpaca API key ID and API secret are not configured. Add them in Settings to load US equities.\n- **Market breadth** — Gap: Market breadth unavailable: Alpaca API key ID and API secret are not configured. Add them in Settings to load US equities.\n\n## Explicit data gaps\n\nThe following validated gaps are reported explicitly; no missing input or tile was estimated or filled in by the model.\n\n- Gap code source_unavailable (us_equity_market_data): Realized volatility is unavailable: no validated US equity/ETF price history source is configured yet; the input is excluded from the weighted score.\n- Gap code source_unavailable (us_equity_breadth): Market breadth is unavailable: no validated US equity constituent price history source is configured yet; the input is excluded from the weighted score.\n- Gap code missing_credentials (bea): BEA unavailable: BEA API UserID is not configured; BEA national accounts are unavailable.\n- Gap code optional_key_unconfigured (bls): BLS optional API key is not configured; keyless BLS public API v1 access is used with lower limits.\n- Gap code not_configured (us_indices): Alpaca US index data unavailable: Alpaca API key ID and API secret are not configured. Add them in Settings to load US equities.\n- Gap code not_configured (us_indices): Alpaca API key ID and API secret are not configured. Add them in Settings to load US equities.\n- Gap code not_configured (realized_volatility): Realized volatility unavailable: Alpaca API key ID and API secret are not configured. Add them in Settings to load US equities.\n- Gap code not_configured (realized_volatility): Alpaca API key ID and API secret are not configured. Add them in Settings to load US equities.\n- Gap code not_configured (breadth): Market breadth unavailable: Alpaca API key ID and API secret are not configured. Add them in Settings to load US equities.\n- Gap code not_configured (breadth): Alpaca API key ID and API secret are not configured. Add them in Settings to load US equities.\n\n## Sources and citations\n\n- [C1] US Treasury (treasury); as of 2026-12-24T00:00:00.000Z; freshness stale.\n- [C2] Fed H.10 (fed_h10); as of 2026-12-24T00:00:00.000Z; freshness stale.\n- [C3] Alternative.me Fear & Greed (fear_greed); as of 2026-12-24T00:00:00.000Z; freshness stale.\n- [C4] BLS (bls); as of 2026-11-30T00:00:00.000Z; freshness stale.\n- [C5] Deribit (deribit); as of 2026-12-24T00:00:00.000Z; freshness stale.\n- [C6] Coinbase (coinbase); as of 2026-12-25T09:00:00.000Z; freshness live.\n- [C7] US Treasury (treasury); as of 2026-12-24T00:00:00.000Z; freshness delayed.\n- [C8] Federal Reserve H.10 (fed_h10); as of 2026-12-24T00:00:00.000Z; freshness delayed.",
+  "citations": [
+    {
+      "id": "C1",
+      "sourceId": "treasury",
+      "sourceLabel": "US Treasury",
+      "url": null,
+      "asOf": "2026-12-24T00:00:00.000Z",
+      "freshness": "stale",
+      "gap": null
+    },
+    {
+      "id": "C2",
+      "sourceId": "fed_h10",
+      "sourceLabel": "Fed H.10",
+      "url": null,
+      "asOf": "2026-12-24T00:00:00.000Z",
+      "freshness": "stale",
+      "gap": null
+    },
+    {
+      "id": "C3",
+      "sourceId": "fear_greed",
+      "sourceLabel": "Alternative.me Fear & Greed",
+      "url": null,
+      "asOf": "2026-12-24T00:00:00.000Z",
+      "freshness": "stale",
+      "gap": null
+    },
+    {
+      "id": "C4",
+      "sourceId": "bls",
+      "sourceLabel": "BLS",
+      "url": null,
+      "asOf": "2026-11-30T00:00:00.000Z",
+      "freshness": "stale",
+      "gap": null
+    },
+    {
+      "id": "C5",
+      "sourceId": "deribit",
+      "sourceLabel": "Deribit",
+      "url": null,
+      "asOf": "2026-12-24T00:00:00.000Z",
+      "freshness": "stale",
+      "gap": null
+    },
+    {
+      "id": "C6",
+      "sourceId": "coinbase",
+      "sourceLabel": "Coinbase",
+      "url": null,
+      "asOf": "2026-12-25T09:00:00.000Z",
+      "freshness": "live",
+      "gap": null
+    },
+    {
+      "id": "C7",
+      "sourceId": "treasury",
+      "sourceLabel": "US Treasury",
+      "url": null,
+      "asOf": "2026-12-24T00:00:00.000Z",
+      "freshness": "delayed",
+      "gap": null
+    },
+    {
+      "id": "C8",
+      "sourceId": "fed_h10",
+      "sourceLabel": "Federal Reserve H.10",
+      "url": null,
+      "asOf": "2026-12-24T00:00:00.000Z",
+      "freshness": "delayed",
+      "gap": null
+    }
+  ],
+  "gaps": [
+    {
+      "code": "source_unavailable",
+      "sourceId": "us_equity_market_data",
+      "message": "Realized volatility is unavailable: no validated US equity/ETF price history source is configured yet; the input is excluded from the weighted score."
+    },
+    {
+      "code": "source_unavailable",
+      "sourceId": "us_equity_breadth",
+      "message": "Market breadth is unavailable: no validated US equity constituent price history source is configured yet; the input is excluded from the weighted score."
+    },
+    {
+      "code": "missing_credentials",
+      "sourceId": "bea",
+      "message": "BEA unavailable: BEA API UserID is not configured; BEA national accounts are unavailable."
+    },
+    {
+      "code": "optional_key_unconfigured",
+      "sourceId": "bls",
+      "message": "BLS optional API key is not configured; keyless BLS public API v1 access is used with lower limits."
+    },
+    {
+      "code": "not_configured",
+      "sourceId": "us_indices",
+      "message": "Alpaca US index data unavailable: Alpaca API key ID and API secret are not configured. Add them in Settings to load US equities."
+    },
+    {
+      "code": "not_configured",
+      "sourceId": "us_indices",
+      "message": "Alpaca API key ID and API secret are not configured. Add them in Settings to load US equities."
+    },
+    {
+      "code": "not_configured",
+      "sourceId": "realized_volatility",
+      "message": "Realized volatility unavailable: Alpaca API key ID and API secret are not configured. Add them in Settings to load US equities."
+    },
+    {
+      "code": "not_configured",
+      "sourceId": "realized_volatility",
+      "message": "Alpaca API key ID and API secret are not configured. Add them in Settings to load US equities."
+    },
+    {
+      "code": "not_configured",
+      "sourceId": "breadth",
+      "message": "Market breadth unavailable: Alpaca API key ID and API secret are not configured. Add them in Settings to load US equities."
+    },
+    {
+      "code": "not_configured",
+      "sourceId": "breadth",
+      "message": "Alpaca API key ID and API secret are not configured. Add them in Settings to load US equities."
+    }
+  ],
+  "run": {
+    "runId": "00000000-0000-4000-8000-000000000000",
+    "provider": "openai_compatible",
+    "providerLabel": "OpenAI-compatible",
+    "model": "chartheart-cloud-model",
+    "mode": "auto",
+    "local": false,
+    "durationMs": 0,
+    "usage": {
+      "inputTokens": 12,
+      "outputTokens": 8
+    },
+    "toolCalls": [
+      {
+        "toolName": "macro_regime",
+        "status": "success",
+        "durationMs": 0,
+        "citationCount": 5,
+        "gapCount": 4
+      },
+      {
+        "toolName": "market_snapshot",
+        "status": "success",
+        "durationMs": 0,
+        "citationCount": 3,
+        "gapCount": 6
+      }
+    ]
+  },
+  "createdAt": "2026-12-25T10:00:00.000Z",
+  "updatedAt": "2026-12-25T10:00:00.000Z",
+  "replacedAt": null
+}

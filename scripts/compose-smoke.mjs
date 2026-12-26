@@ -1374,6 +1374,28 @@ async function main(providerFixture) {
     fail("macro regime endpoint was accessible without a session");
   }
 
+  step("checking AI Daily Brief unavailable state without a configured provider");
+  const dailyBriefUnauth = await fetchText(`${baseUrl}/api/quant/daily-brief`);
+  if (dailyBriefUnauth.status !== 401) {
+    fail("AI Daily Brief endpoint was accessible without a session");
+  }
+  const dailyBriefResponse = await fetchText(`${baseUrl}/api/quant/daily-brief`, {
+    headers: { cookie: activeCookie },
+  });
+  if (dailyBriefResponse.status !== 200) {
+    fail(`AI Daily Brief endpoint failed with status ${dailyBriefResponse.status}`);
+  }
+  const dailyBrief = parseJson(dailyBriefResponse.body, "AI Daily Brief");
+  if (
+    dailyBrief.status !== "unavailable" ||
+    dailyBrief.snapshot !== null ||
+    dailyBrief.brief !== null ||
+    !String(dailyBrief.reason ?? "").includes("AI provider") ||
+    !String(dailyBrief.reason ?? "").includes("Settings")
+  ) {
+    fail("AI Daily Brief did not return an explicit unavailable state without a provider");
+  }
+
   step("checking official news and macro-release calendar against the fixture");
   const calendarUnauth = await fetchText(`${baseUrl}/api/news/calendar`);
   if (calendarUnauth.status !== 401) {

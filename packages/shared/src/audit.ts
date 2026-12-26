@@ -27,6 +27,9 @@ export const AUDIT_ACTIONS = [
   "quant.tool.completed",
   "quant.tool.failed",
   "quant.tool.blocked",
+  "quant.daily_brief.completed",
+  "quant.daily_brief.failed",
+  "quant.daily_brief.unavailable",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
@@ -113,6 +116,20 @@ export const auditMetadataSchema = z
     stepCount: z.number().int().min(0).max(128).optional(),
     toolCallCount: z.number().int().min(0).max(256).optional(),
     costUsd: z.number().finite().min(0).max(1_000_000).optional(),
+    snapshotHash: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+    revision: z.number().int().min(1).max(1_000_000).optional(),
+    failureCode: z
+      .string()
+      .min(1)
+      .max(64)
+      .regex(/^[a-z][a-z0-9_]*$/)
+      .optional(),
+    citationCount: z.number().int().min(0).max(64).optional(),
+    gapCount: z.number().int().min(0).max(64).optional(),
+    markdownChars: z.number().int().min(0).max(20_000).optional(),
   })
   .strict();
 

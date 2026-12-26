@@ -20,6 +20,10 @@
     "./quant": {
       "types": "./dist/quant.d.ts",
       "import": "./dist/quant.js"
+    },
+    "./daily-brief": {
+      "types": "./dist/daily-brief.d.ts",
+      "import": "./dist/daily-brief.js"
     }
   },
   "dependencies": {

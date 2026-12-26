@@ -24,6 +24,7 @@ import { SnapshotTiles } from "./SnapshotTiles";
 import { TopMovers } from "./TopMovers";
 import { WatchlistPanel } from "./WatchlistPanel";
 import { NewsCalendar } from "./NewsCalendar";
+import { DailyBriefCard } from "./DailyBriefCard";
 
 export type MarketPulsePanelState =
   | { readonly kind: "loading" }
@@ -633,6 +634,11 @@ export function MarketPulse({
             <MarketPulsePanel state={state} onRetry={retry} />
           </div>
         </div>
+        <DailyBriefCard
+          {...(csrfToken === undefined ? {} : { csrfToken })}
+          onRefreshSession={onRefreshSession}
+          {...(onNavigate === undefined ? {} : { onNavigate })}
+        />
         <SnapshotTiles onRefreshSession={onRefreshSession} />
         <div className="mp-activity-grid">
           <WatchlistPanel

@@ -1638,6 +1638,8 @@ export interface QuantToolSessionRuntime {
   readonly chartContext: QuantChartContext | null;
   readonly getStep: () => number | null;
   readonly onReceipt: (receipt: QuantToolReceipt) => void | Promise<void>;
+  /** Set false for internal snapshot reads that should not emit tool audit rows. */
+  readonly auditToolCalls?: boolean;
 }
 
 export interface QuantToolSession {
@@ -1656,6 +1658,12 @@ export interface QuantToolSession {
     readonly toolName: string;
     readonly input: string;
   } | null>;
+  readonly runReadOnlyTool: (input: {
+    readonly name: QuantAutoToolName;
+    readonly input: unknown;
+    readonly toolCallId: string;
+    readonly abortSignal?: AbortSignal;
+  }) => Promise<QuantToolEnvelope>;
 }
 
 interface PendingRejection {
@@ -1743,6 +1751,9 @@ export class QuantToolRegistry {
       readonly receipt: QuantToolReceipt;
       readonly auditStatus: "completed" | "failed" | "denied";
     }): Promise<void> => {
+      if (runtime.auditToolCalls === false) {
+        return;
+      }
       try {
         await runtime.auditStore.append({
           actor: runtime.actor,
@@ -1854,7 +1865,7 @@ export class QuantToolRegistry {
       rawInput: unknown,
       toolCallId: string,
       options: { readonly abortSignal?: AbortSignal },
-    ): Promise<unknown> => {
+    ): Promise<QuantToolEnvelope> => {
       const startedMs = clock().getTime();
       const definition = AUTO_TOOL_DEFINITIONS[name];
       const safeName = sanitizeQuantToolName(name);
@@ -2130,6 +2141,12 @@ export class QuantToolRegistry {
     return {
       aiSdkTools: aiSdkTools as ToolSet,
       repairToolCall,
+      runReadOnlyTool: (input) =>
+        runAutoTool(input.name, input.input, input.toolCallId, {
+          ...(input.abortSignal === undefined
+            ? {}
+            : { abortSignal: input.abortSignal }),
+        }),
     };
   }
 }

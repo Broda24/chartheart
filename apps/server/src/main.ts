@@ -7,6 +7,7 @@ import {
   createPostgresChartWorkspaceStore,
   createPostgresMacroCacheStore,
   createPostgresQuantChatStore,
+  createPostgresQuantDailyBriefStore,
   createPostgresSecretVaultStore,
   createPostgresWatchlistStore,
   runMigrations,
@@ -116,6 +117,7 @@ async function main(): Promise<void> {
   const chartWorkspaceStore = createPostgresChartWorkspaceStore(pool);
   const chartLayoutStore = createPostgresChartLayoutStore(pool);
   const quantChatStore = createPostgresQuantChatStore(pool);
+  const quantDailyBriefStore = createPostgresQuantDailyBriefStore(pool);
   const providerTransport = createFetchProviderTransport();
   const macroService = new MacroRegimeService({
     endpoints: macroConfig.endpoints,
@@ -168,6 +170,7 @@ async function main(): Promise<void> {
     chartWorkspaceStore,
     chartLayoutStore,
     quantChatStore,
+    quantDailyBriefStore,
     quantModelFactory: createAiSdkModelFactory(),
     marketDataService,
     chartStreamPollIntervalMs: config.chartStreamPollIntervalMs,

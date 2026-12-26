@@ -934,6 +934,7 @@ describe("M0 gate scripts and documentation", () => {
       "utf8",
     );
     expect(smokeScript).toContain("/api/news/calendar");
+    expect(smokeScript).toContain("/api/quant/daily-brief");
     expect(smokeScript).toContain("/api/market/chart/workspace");
     expect(smokeScript).toContain("chart_workspaces");
     expect(smokeScript).toContain("BLS optional API key is not configured");

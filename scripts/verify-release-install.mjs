@@ -349,6 +349,32 @@ async function main() {
   if (!["live", "stale", "empty", "error"].includes(quote.status)) {
     fail(`release Market Pulse endpoint returned unexpected status ${String(quote.status)}`);
   }
+  const dailyBriefUnauth = await fetchText(`${baseUrl}/api/quant/daily-brief`);
+  if (dailyBriefUnauth.status !== 401) {
+    fail("release AI Daily Brief endpoint is accessible without a session");
+  }
+  const dailyBriefResponse = await fetchText(
+    `${baseUrl}/api/quant/daily-brief`,
+    { headers: { cookie: loginCookie } },
+  );
+  if (dailyBriefResponse.status !== 200) {
+    fail(
+      `release AI Daily Brief endpoint failed with status ${dailyBriefResponse.status}`,
+    );
+  }
+  const releaseDailyBrief = parseJson(
+    dailyBriefResponse.body,
+    "release AI Daily Brief",
+  );
+  if (
+    releaseDailyBrief.status !== "unavailable" ||
+    releaseDailyBrief.snapshot !== null ||
+    releaseDailyBrief.brief !== null ||
+    !String(releaseDailyBrief.reason ?? "").includes("AI provider") ||
+    !String(releaseDailyBrief.reason ?? "").includes("Settings")
+  ) {
+    fail("release AI Daily Brief did not return an explicit unavailable state without a provider");
+  }
   const newsCalendarUnauth = await fetchText(`${baseUrl}/api/news/calendar`);
   if (newsCalendarUnauth.status !== 401) {
     fail("release news calendar endpoint is accessible without a session");

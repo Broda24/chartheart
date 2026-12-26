@@ -600,7 +600,7 @@ green on the main PRs.
   rate-limiting and linear trailing-slash fixes; Cosign/SBOM verified in
   release run `51783063318`.
 
-## M3 Quant foundation (tickets 40–41, pre-v0.4.0)
+## M3 Quant foundation (tickets 40–42, pre-v0.4.0)
 
 Ticket 40 lands the BYOK AI provider registry (DeepSeek direct, optional
 OpenCode Go, OpenAI-compatible, local-only Ollama/vLLM) on AI SDK 7, explicit
@@ -609,9 +609,12 @@ persistent `UIMessage`/data-part chat storage (`quant_threads`,
 `quant_messages`), SSE streaming with disconnect/error handling, the Charts
 toolbar Quant panel and deterministic stub/local-fixture tests. Ticket 41 adds
 the server-enforced tool registry, read-only grounded tools, typed tool
-receipts/plan cards and append-only run/step/tool audit records. These tickets
-do not bump the package version or publish v0.4.0 release notes; those belong
-to the M3 release ticket 45.
+receipts/plan cards and append-only run/step/tool audit records. Ticket 42 adds
+the validated, source-cited AI Daily Brief on Market Pulse with explicit
+no-provider unavailable state, safe Markdown, per-snapshot Postgres persistence
+and deterministic regenerate/replace semantics. These tickets do not bump the
+package version or publish v0.4.0 release notes; those belong to the M3 release
+ticket 45.
 
 - [x] Local gates: `pnpm verify` (typecheck, lint, full Vitest suite, build,
   bundle budget, license boundary, secret scan). Latest measurements: shell +
@@ -667,6 +670,55 @@ to the M3 release ticket 45.
     Market Pulse **98,154 B** gzip (budget 300,000 B); lazy Chart route incl.
     Quant tool receipts/plan cards **547,092 B** gzip (budget 650,000 B).
     Docker Postgres/E2E jobs run in CI.
+- [x] **Ticket 42 — AI Daily Brief on Market Pulse**:
+  - [x] Strict shared contracts for brief snapshot identity, citations, run
+    metadata, bounded safe Markdown, citations/gaps, model output and current/
+    generate responses; server derives the snapshot from validated read-only
+    `macro_regime` + `market_snapshot` tools and passes only validated data,
+    citation IDs and gaps to the model (never secrets/settings/audit/other
+    chats/provider payloads).
+  - [x] Deterministic server validation rejects raw HTML, unsafe links,
+    unknown/mismatched citation IDs or markers, invented/fabricated numeric
+    values, forecast/recommendation language, missing current score/labels/
+    inputs/tiles and missing gap descriptions; one repair attempt is allowed
+    and rejected output is never persisted or shown, audited as
+    `quant.daily_brief.failed`.
+  - [x] `GET /api/quant/daily-brief` returns explicit `unavailable` when no AI
+    provider is ready (no persisted row/model call), `empty` for the current
+    snapshot, or persisted `ready`; `POST /api/quant/daily-brief/generate`
+    supports idempotent `generate` and atomic `regenerate` replacement
+    (`quant_daily_briefs`, `0016_expand_quant_daily_briefs` /
+    `0017_contract_quant_daily_briefs`, one active row per `snapshot_hash`,
+    revision/created/replaced timestamps, concurrent guard `409
+    brief_generation_in_progress`), Admin/Origin/CSRF/no-store protected and
+    audited via `quant.daily_brief.completed/failed/unavailable` metadata
+    without raw Markdown/prompts/secrets.
+  - [x] Market Pulse AI Daily Brief card renders loading, unavailable (reason
+    + Settings link), empty, generating, error, ready (safe dependency-free
+    Markdown without `dangerouslySetInnerHTML`, citations, explicit gaps,
+    provider/model/mode/revision/snapshot/run metadata) and regenerate/replace
+    action in dark/light themes at 1366×768 and 1920×1080 without changing
+    deterministic Market Pulse or navigation.
+  - [x] Test coverage: shared contract tests, validation/repair/gap/no-fabrication
+    and unavailable/error/concurrency service tests
+    (`apps/server/test/daily-brief.test.ts`), real AI SDK 7 + test-fixture
+    provider HTTP test against committed golden snapshot
+    (`apps/server/test/daily-brief-http.test.ts`,
+    `apps/server/test/fixtures/daily-brief-golden.json`), fixture-server
+    scenario tests, Postgres store integration
+    (`packages/db/test/daily-brief.integration.test.ts`), safe Markdown/panel
+    web tests and self-contained Playwright `e2e/daily-brief.spec.ts` covering
+    no-provider unavailable Market Pulse, stub-model generate/citations/gaps/
+    Markdown/reload/regenerate/invalid rejection, themes/viewports, audit and
+    no secret/external requests. Compose smoke/release verifiers check the
+    protected unavailable state; production Compose remains fixture-free.
+  - [x] Local gates: `pnpm verify` (typecheck, lint, full Vitest suite, build,
+    bundle budget, license boundary, secret scan). Local run: 76 test files /
+    540 tests passed (11 Postgres integration files skipped without
+    `CHARTHEART_TEST_DATABASE_URL`); shell + Market Pulse **128,787 B** gzip
+    (budget 300,000 B) and lazy Chart route **547,091 B** gzip (budget
+    650,000 B); license-boundary and secret-scan PASS. Docker Postgres
+    integration and Playwright E2E are verified in CI.
 - [ ] M3 exit gates (Daily Brief, tools/audit, chart annotations, strategy/
   approval/backtest, audit viewer/kill switch, v0.4.0 release): later tickets.
 

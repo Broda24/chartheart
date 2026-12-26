@@ -122,6 +122,32 @@ describe("expand/contract migration plan", () => {
     expect(contract?.sql).toMatch(/quant_messages_timestamps_check/);
   });
 
+  it("describes the versioned 0016/0017 AI Daily Brief persistence migrations", () => {
+    const expand = MIGRATIONS.find(
+      (migration) => migration.id === "0016_expand_quant_daily_briefs",
+    );
+    const contract = MIGRATIONS.find(
+      (migration) => migration.id === "0017_contract_quant_daily_briefs",
+    );
+    expect(expand?.phase).toBe("expand");
+    expect(expand?.sql).toMatch(/CREATE TABLE IF NOT EXISTS quant_daily_briefs/);
+    expect(expand?.sql).toMatch(/snapshot_hash text PRIMARY KEY/);
+    expect(expand?.sql).toMatch(/run_id uuid NOT NULL UNIQUE/);
+    expect(expand?.sql).toMatch(/revision integer NOT NULL DEFAULT 1/);
+    expect(expand?.sql).toMatch(/markdown text NOT NULL/);
+    expect(expand?.sql).toMatch(/citations jsonb NOT NULL/);
+    expect(expand?.sql).toMatch(/gaps jsonb NOT NULL/);
+    expect(expand?.sql).toMatch(/created_at timestamptz NOT NULL/);
+    expect(expand?.sql).toMatch(/replaced_at timestamptz/);
+    expect(expand?.sql).toMatch(/quant_daily_briefs_updated_at_idx/);
+    expect(contract?.phase).toBe("contract");
+    expect(contract?.sql).toMatch(/quant_daily_briefs_snapshot_hash_check/);
+    expect(contract?.sql).toMatch(/quant_daily_briefs_revision_check/);
+    expect(contract?.sql).toMatch(/quant_daily_briefs_identity_check/);
+    expect(contract?.sql).toMatch(/quant_daily_briefs_content_check/);
+    expect(contract?.sql).toMatch(/quant_daily_briefs_timestamps_check/);
+  });
+
   it("plans only migrations that are not yet recorded", () => {
     const allIds = MIGRATIONS.map((migration) => migration.id);
     expect(planMigrations(new Set()).map((migration) => migration.id)).toEqual(allIds);
